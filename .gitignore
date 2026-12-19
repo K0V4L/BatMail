@@ -9,3 +9,6 @@
 node_modules/
 target/
 dist/
+
+# Tauri
+/src-tauri/gen/schemas

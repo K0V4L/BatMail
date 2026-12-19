@@ -1,0 +1,10 @@
+[package]
+name = "batmail-core"
+description = "BatMail mail core: signature/template rules engine (later: IMAP/SMTP sync, SQLite cache)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
