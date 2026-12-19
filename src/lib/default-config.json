@@ -1,0 +1,36 @@
+{
+  "globals": {
+    "company_name": "Przykładowa Sp. z o.o.",
+    "website": "https://firma.pl",
+    "phone_main": "+48 12 345 67 89"
+  },
+  "aliases": {
+    "alias_main": { "email": "jan.kowalski@firma.pl", "name": "Jan Kowalski", "role": "Właściciel", "phone": "+48 12 345 67 89" },
+    "alias_sales": { "email": "oferta@firma.pl", "name": "Jan Kowalski", "role": "Dział Handlowy", "phone": "+48 500 111 222" },
+    "alias_support": { "email": "pomoc@firma.pl", "name": "Support Firma", "role": "Wsparcie Techniczne", "phone": "+48 500 999 000" }
+  },
+  "signatures": {
+    "sig_full_pl": {
+      "name": "Pełna firmowa (PL)",
+      "text": "Pozdrawiam,\n{{ sender.name }}\n{{ sender.role }} | {{ globals.company_name }}\ntel. {{ sender.phone }} | {{ globals.website }}",
+      "html": "<div style='font-family:Arial,sans-serif;font-size:12px;color:#1e293b;'><strong>Pozdrawiam, {{ sender.name }}</strong><br><span style='color:#475569;'>{{ sender.role }} | {{ globals.company_name }}</span><br><span style='color:#64748b;'>tel. {{ sender.phone }} &middot; <a href='{{ globals.website }}' style='color:#2563eb;'>{{ globals.website }}</a></span><div style='margin-top:6px;display:inline-block;padding:2px 6px;border:1px solid #cbd5e1;border-radius:4px;font-size:10px;color:#334155;'>[LOGO cid:company_logo]</div></div>"
+    },
+    "sig_short_re": {
+      "name": "Krótka do odpowiedzi (Re:)",
+      "text": "Pozdrawiam,\n{{ sender.name }} · {{ sender.phone }}",
+      "html": "<div style='font-family:Arial,sans-serif;font-size:12px;color:#334155;'>Pozdrawiam, <strong>{{ sender.name }}</strong> &middot; {{ sender.phone }}</div>"
+    },
+    "sig_internal": {
+      "name": "Minimalna wewnętrzna (@firma.pl)",
+      "text": "Dzięki,\n{{ sender.name }}",
+      "html": "<div style='font-family:Arial,sans-serif;font-size:12px;color:#475569;'>Dzięki, {{ sender.name }}</div>"
+    }
+  },
+  "default_signature_id": "sig_full_pl",
+  "rules": [
+    { "id": "rule_internal_only", "priority": 100, "enabled": true, "match": { "all_recipients_match_domain": ["firma.pl"] }, "apply": { "signature_id": "sig_internal", "placement": "above_quote" } },
+    { "id": "rule_sales_compose", "priority": 90, "enabled": true, "match": { "alias_id": "alias_sales", "actions": ["compose"], "recipient_domains_exclude": ["firma.pl"] }, "apply": { "signature_id": "sig_full_pl", "placement": "above_quote" } },
+    { "id": "rule_external_reply", "priority": 80, "enabled": true, "match": { "actions": ["reply", "reply_all"], "recipient_domains_exclude": ["firma.pl"] }, "apply": { "signature_id": "sig_short_re", "placement": "above_quote" } },
+    { "id": "rule_default_full", "priority": 10, "enabled": true, "match": {}, "apply": { "signature_id": "sig_full_pl", "placement": "above_quote" } }
+  ]
+}
