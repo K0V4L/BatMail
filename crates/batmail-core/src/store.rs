@@ -440,10 +440,15 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    pub fn outbox_count(&self) -> Result<i64> {
-        Ok(self
+    /// Pending local changes, oldest first: `(id, kind, payload_json)`.
+    pub fn outbox(&self) -> Result<Vec<(i64, String, String)>> {
+        let mut stmt = self
             .conn
-            .query_row("SELECT COUNT(*) FROM outbox_mutations", [], |r| r.get(0))?)
+            .prepare("SELECT id, kind, payload_json FROM outbox_mutations ORDER BY id")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     pub fn message_count(&self) -> Result<i64> {

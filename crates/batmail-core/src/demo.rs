@@ -117,4 +117,34 @@ mod tests {
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[1].references, vec!["<int103@firma.pl>"]);
     }
+
+    #[test]
+    fn outbox_round_trip_and_state_changes() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
+        sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+        store
+            .queue_outbox(acc, "send_message", r#"{"subject":"x"}"#)
+            .unwrap();
+        assert_eq!(
+            store.outbox().unwrap(),
+            vec![(
+                1,
+                "send_message".to_string(),
+                r#"{"subject":"x"}"#.to_string()
+            )]
+        );
+
+        store.set_thread_seen(acc, 101, true).unwrap();
+        assert!(!store
+            .list_threads(acc, "INBOX", None, 10)
+            .unwrap()
+            .iter()
+            .any(|t| t.gm_thrid == 101 && t.unread));
+        store.set_thread_starred(acc, 102, true).unwrap();
+        assert_eq!(
+            store.list_threads(acc, "STARRED", None, 10).unwrap().len(),
+            2
+        );
+    }
 }
