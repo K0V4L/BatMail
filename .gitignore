@@ -1,0 +1,11 @@
+.DS_Store
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.eml
+*.mbox
+.env
+.env.*
+node_modules/
+target/
+dist/
