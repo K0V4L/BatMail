@@ -35,3 +35,11 @@ body {
 .dark .bg-slate-800 { background-color: #4a4a4a; }
 .dark .bg-slate-900.border, .dark textarea.bg-slate-900 { border-color: #3a3a3a; }
 .dark { color: #e8e8e8; }
+.menu-item.open { color: #fff; background: #3a3a3a; }
+.menu-item { padding: 2px 6px; border-radius: 3px; }
+.menu-pop { position: fixed; z-index: 50; min-width: 15rem; background: #2d2d2d; border: 1px solid #4a4a4a; border-radius: 4px; padding: 3px 0; box-shadow: 0 8px 24px rgba(0,0,0,.5); font-size: 12px; }
+.menu-entry { display: flex; justify-content: space-between; gap: 2rem; width: 100%; text-align: left; padding: 4px 14px; color: #e8e8e8; }
+.menu-entry:hover:not(:disabled) { background: #264f78; }
+.menu-entry:disabled { color: #777; }
+.menu-hint { color: #9a9a9a; }
+.menu-sep { border: 0; border-top: 1px solid #444; margin: 3px 0; }
