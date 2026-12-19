@@ -8,3 +8,6 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }
+mail-parser = "1.0"
+thiserror = "2"

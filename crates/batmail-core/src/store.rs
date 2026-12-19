@@ -1,0 +1,510 @@
+//! Local SQLite cache (WAL) with an FTS5 index. Gmail model: one canonical copy of each message
+//! (identified by `X-GM-MSGID`), labels in `message_labels`, threads from `X-GM-THRID`.
+
+use crate::{parse::ParsedMessage, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS accounts (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS folders (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    uidvalidity INTEGER NOT NULL DEFAULT 0,
+    last_uid INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (account_id, name)
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+    uid INTEGER NOT NULL,
+    gm_msgid INTEGER NOT NULL,
+    gm_thrid INTEGER NOT NULL,
+    rfc_message_id TEXT NOT NULL DEFAULT '',
+    in_reply_to TEXT NOT NULL DEFAULT '',
+    references_json TEXT NOT NULL DEFAULT '[]',
+    subject TEXT NOT NULL DEFAULT '',
+    from_name TEXT NOT NULL DEFAULT '',
+    from_email TEXT NOT NULL DEFAULT '',
+    date_ts INTEGER NOT NULL DEFAULT 0,
+    snippet TEXT NOT NULL DEFAULT '',
+    body_text TEXT NOT NULL DEFAULT '',
+    body_html TEXT,
+    has_attachments INTEGER NOT NULL DEFAULT 0,
+    seen INTEGER NOT NULL DEFAULT 0,
+    starred INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (account_id, gm_msgid)
+);
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(account_id, gm_thrid, date_ts);
+CREATE INDEX IF NOT EXISTS idx_messages_folder_uid ON messages(folder_id, uid);
+CREATE TABLE IF NOT EXISTS message_labels (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    PRIMARY KEY (message_id, label)
+);
+CREATE INDEX IF NOT EXISTS idx_labels_label ON message_labels(label);
+CREATE TABLE IF NOT EXISTS message_recipients (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('to','cc','bcc')),
+    name TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL,
+    domain TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recipients_message ON message_recipients(message_id);
+CREATE TABLE IF NOT EXISTS outbox_mutations (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+-- Text is folded in Rust (`fold`) before insert: unicode61 strips accents but does not map ł to l.
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    subject, sender, body,
+    tokenize='unicode61 remove_diacritics 2'
+);
+"#;
+
+const SCHEMA_VERSION: i64 = 1;
+
+pub struct Store {
+    conn: Connection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ThreadSummary {
+    pub gm_thrid: i64,
+    pub subject: String,
+    pub snippet: String,
+    pub last_date_ts: i64,
+    pub message_count: i64,
+    pub unread: bool,
+    pub starred: bool,
+    pub labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StoredMessage {
+    pub id: i64,
+    pub gm_thrid: i64,
+    pub rfc_message_id: String,
+    pub references: Vec<String>,
+    pub subject: String,
+    pub from_name: String,
+    pub from_email: String,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub date_ts: i64,
+    pub body_text: String,
+    pub has_attachments: bool,
+    pub seen: bool,
+    pub starred: bool,
+}
+
+/// Gmail attributes fetched next to the raw message.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GmailMeta {
+    pub uid: u32,
+    pub gm_msgid: u64,
+    pub gm_thrid: u64,
+    pub labels: Vec<String>,
+    pub seen: bool,
+    pub starred: bool,
+}
+
+/// Outcome of `Store::upsert_message`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Upserted {
+    Inserted(i64),
+    Updated(i64),
+}
+
+impl Store {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.execute_batch(SCHEMA)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(Self { conn })
+    }
+
+    pub fn ensure_account(&self, email: &str, display_name: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO accounts(email, display_name) VALUES (?1, ?2)
+             ON CONFLICT(email) DO UPDATE SET display_name = excluded.display_name",
+            params![email, display_name],
+        )?;
+        Ok(self
+            .conn
+            .query_row("SELECT id FROM accounts WHERE email = ?1", [email], |r| {
+                r.get(0)
+            })?)
+    }
+
+    pub fn ensure_folder(&self, account_id: i64, name: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO folders(account_id, name) VALUES (?1, ?2)",
+            params![account_id, name],
+        )?;
+        Ok(self.conn.query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND name = ?2",
+            params![account_id, name],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// `(uidvalidity, last_uid)` of a folder.
+    pub fn folder_state(&self, folder_id: i64) -> Result<(u32, u32)> {
+        Ok(self.conn.query_row(
+            "SELECT uidvalidity, last_uid FROM folders WHERE id = ?1",
+            [folder_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    pub fn set_folder_state(&self, folder_id: i64, uidvalidity: u32, last_uid: u32) -> Result<()> {
+        self.conn.execute(
+            "UPDATE folders SET uidvalidity = ?2, last_uid = ?3 WHERE id = ?1",
+            params![folder_id, uidvalidity, last_uid],
+        )?;
+        Ok(())
+    }
+
+    /// UIDVALIDITY changed: every cached UID is meaningless, so drop the folder's messages.
+    pub fn reset_folder(&mut self, folder_id: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE folder_id = ?1)",
+            [folder_id],
+        )?;
+        tx.execute("DELETE FROM messages WHERE folder_id = ?1", [folder_id])?;
+        tx.execute("UPDATE folders SET last_uid = 0 WHERE id = ?1", [folder_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Inserts a message, or refreshes only its mutable state (labels, flags, UID) when
+    /// the same `X-GM-MSGID` is already cached.
+    pub fn upsert_message(
+        &mut self,
+        account_id: i64,
+        folder_id: i64,
+        meta: &GmailMeta,
+        msg: &ParsedMessage,
+    ) -> Result<Upserted> {
+        let tx = self.conn.transaction()?;
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+                params![account_id, meta.gm_msgid as i64],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let (id, inserted) = match existing {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE messages SET uid = ?2, folder_id = ?3, seen = ?4, starred = ?5 WHERE id = ?1",
+                    params![id, meta.uid, folder_id, meta.seen, meta.starred],
+                )?;
+                (id, false)
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO messages(account_id, folder_id, uid, gm_msgid, gm_thrid, rfc_message_id,
+                        in_reply_to, references_json, subject, from_name, from_email, date_ts, snippet,
+                        body_text, body_html, has_attachments, seen, starred)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                    params![
+                        account_id,
+                        folder_id,
+                        meta.uid,
+                        meta.gm_msgid as i64,
+                        meta.gm_thrid as i64,
+                        msg.message_id,
+                        msg.in_reply_to,
+                        serde_json::to_string(&msg.references).unwrap_or_else(|_| "[]".into()),
+                        msg.subject,
+                        msg.from_name,
+                        msg.from_email,
+                        msg.date_ts,
+                        msg.snippet(),
+                        msg.body_text,
+                        msg.body_html,
+                        msg.has_attachments,
+                        meta.seen,
+                        meta.starred,
+                    ],
+                )?;
+                let id = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO messages_fts(rowid, subject, sender, body) VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        id,
+                        fold(&msg.subject),
+                        fold(&format!("{} {}", msg.from_name, msg.from_email)),
+                        fold(&msg.body_text)
+                    ],
+                )?;
+                for (kind, list) in [("to", &msg.to), ("cc", &msg.cc)] {
+                    for a in list {
+                        tx.execute(
+                            "INSERT INTO message_recipients(message_id, kind, name, email, domain)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![id, kind, a.name, a.email, a.domain()],
+                        )?;
+                    }
+                }
+                (id, true)
+            }
+        };
+        tx.execute("DELETE FROM message_labels WHERE message_id = ?1", [id])?;
+        for label in &meta.labels {
+            tx.execute(
+                "INSERT OR IGNORE INTO message_labels(message_id, label) VALUES (?1, ?2)",
+                params![id, label],
+            )?;
+        }
+        tx.commit()?;
+        Ok(if inserted {
+            Upserted::Inserted(id)
+        } else {
+            Upserted::Updated(id)
+        })
+    }
+
+    /// Threads carrying `label`, newest first. `query` is a plain user string matched via FTS5.
+    pub fn list_threads(
+        &self,
+        account_id: i64,
+        label: &str,
+        query: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<ThreadSummary>> {
+        let fts = query.and_then(fts_query);
+        let mut stmt = self.conn.prepare(
+            "SELECT m.gm_thrid,
+                    (SELECT subject FROM messages f WHERE f.account_id = m.account_id AND f.gm_thrid = m.gm_thrid ORDER BY f.date_ts ASC LIMIT 1),
+                    (SELECT snippet FROM messages l WHERE l.account_id = m.account_id AND l.gm_thrid = m.gm_thrid ORDER BY l.date_ts DESC LIMIT 1),
+                    MAX(m.date_ts), COUNT(*), MIN(m.seen) = 0, MAX(m.starred)
+             FROM messages m
+             WHERE m.account_id = ?1
+               AND (?2 = 'STARRED' OR EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = ?2))
+               AND (?2 <> 'STARRED' OR m.starred = 1)
+               AND (?3 IS NULL OR m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?3))
+             GROUP BY m.gm_thrid
+             ORDER BY MAX(m.date_ts) DESC
+             LIMIT ?4",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id, label, fts, limit], |r| {
+                Ok(ThreadSummary {
+                    gm_thrid: r.get(0)?,
+                    subject: r.get(1)?,
+                    snippet: r.get(2)?,
+                    last_date_ts: r.get(3)?,
+                    message_count: r.get(4)?,
+                    unread: r.get(5)?,
+                    starred: r.get(6)?,
+                    labels: Vec::new(),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for mut t in rows {
+            t.labels = self.thread_labels(account_id, t.gm_thrid)?;
+            out.push(t);
+        }
+        Ok(out)
+    }
+
+    fn thread_labels(&self, account_id: i64, gm_thrid: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT ml.label FROM message_labels ml JOIN messages m ON m.id = ml.message_id
+             WHERE m.account_id = ?1 AND m.gm_thrid = ?2 ORDER BY ml.label",
+        )?;
+        let v = stmt
+            .query_map(params![account_id, gm_thrid], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        Ok(v)
+    }
+
+    pub fn thread_messages(&self, account_id: i64, gm_thrid: i64) -> Result<Vec<StoredMessage>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, gm_thrid, rfc_message_id, references_json, subject, from_name, from_email,
+                    date_ts, body_text, has_attachments, seen, starred
+             FROM messages WHERE account_id = ?1 AND gm_thrid = ?2 ORDER BY date_ts ASC, id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id, gm_thrid], |r| {
+                let refs: String = r.get(3)?;
+                Ok(StoredMessage {
+                    id: r.get(0)?,
+                    gm_thrid: r.get(1)?,
+                    rfc_message_id: r.get(2)?,
+                    references: serde_json::from_str(&refs).unwrap_or_default(),
+                    subject: r.get(4)?,
+                    from_name: r.get(5)?,
+                    from_email: r.get(6)?,
+                    to: Vec::new(),
+                    cc: Vec::new(),
+                    date_ts: r.get(7)?,
+                    body_text: r.get(8)?,
+                    has_attachments: r.get(9)?,
+                    seen: r.get(10)?,
+                    starred: r.get(11)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for mut m in rows {
+            let mut stmt = self.conn.prepare(
+                "SELECT kind, email FROM message_recipients WHERE message_id = ?1 ORDER BY rowid",
+            )?;
+            let rcpts = stmt
+                .query_map([m.id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            for (kind, email) in rcpts {
+                if kind == "cc" {
+                    m.cc.push(email)
+                } else {
+                    m.to.push(email)
+                }
+            }
+            out.push(m);
+        }
+        Ok(out)
+    }
+
+    /// Unread thread counts per label, for the sidebar.
+    pub fn unread_counts(&self, account_id: i64) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ml.label, COUNT(DISTINCT m.gm_thrid) FROM message_labels ml
+             JOIN messages m ON m.id = ml.message_id
+             WHERE m.account_id = ?1 AND m.seen = 0 GROUP BY ml.label ORDER BY ml.label",
+        )?;
+        let v = stmt
+            .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(v)
+    }
+
+    pub fn set_seen(&self, message_id: i64, seen: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET seen = ?2 WHERE id = ?1",
+            params![message_id, seen],
+        )?;
+        Ok(())
+    }
+
+    /// Marks every message of a thread read or unread.
+    pub fn set_thread_seen(&self, account_id: i64, gm_thrid: i64, seen: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET seen = ?3 WHERE account_id = ?1 AND gm_thrid = ?2",
+            params![account_id, gm_thrid, seen],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_thread_starred(&self, account_id: i64, gm_thrid: i64, starred: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET starred = ?3 WHERE account_id = ?1 AND gm_thrid = ?2",
+            params![account_id, gm_thrid, starred],
+        )?;
+        Ok(())
+    }
+
+    /// Queues a local change to be pushed to the server (send, flag, move).
+    pub fn queue_outbox(&self, account_id: i64, kind: &str, payload_json: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO outbox_mutations(account_id, kind, payload_json) VALUES (?1, ?2, ?3)",
+            params![account_id, kind, payload_json],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Pending local changes, oldest first: `(id, kind, payload_json)`.
+    pub fn outbox(&self) -> Result<Vec<(i64, String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, kind, payload_json FROM outbox_mutations ORDER BY id")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn message_count(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?)
+    }
+}
+
+/// Turns user input into a safe FTS5 query: each word becomes a quoted prefix term.
+/// Returns `None` for blank input.
+pub fn fts_query(input: &str) -> Option<String> {
+    let terms: Vec<String> = input
+        .split_whitespace()
+        .map(|w| fold(&w.replace('"', "")))
+        .filter(|w| !w.is_empty())
+        .map(|w| format!("\"{w}\"*"))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+impl Store {
+    /// Refreshes labels/flags of an already cached message. Returns whether it exists.
+    pub fn update_state(&mut self, account_id: i64, meta: &GmailMeta) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+                params![account_id, meta.gm_msgid as i64],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else { return Ok(false) };
+        tx.execute(
+            "UPDATE messages SET uid = ?2, seen = ?3, starred = ?4 WHERE id = ?1",
+            params![id, meta.uid, meta.seen, meta.starred],
+        )?;
+        tx.execute("DELETE FROM message_labels WHERE message_id = ?1", [id])?;
+        for label in &meta.labels {
+            tx.execute(
+                "INSERT OR IGNORE INTO message_labels(message_id, label) VALUES (?1, ?2)",
+                params![id, label],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+}
+
+/// Lower-cases and maps the Polish ł/Ł, which Unicode decomposition leaves alone, to plain l.
+pub fn fold(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'ł' | 'Ł' => 'l',
+            c => c,
+        })
+        .collect::<String>()
+        .to_lowercase()
+}
