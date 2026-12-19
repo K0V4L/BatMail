@@ -1,6 +1,6 @@
 // In-memory stand-in for the Rust store, used only when the UI runs in a plain browser (`npm run dev`).
 // Same data as crates/batmail-core/src/demo.rs.
-import type { Contact, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
+import type { SavedContact, Contact, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
 
 interface MockMessage extends StoredMessage { labels: string[] }
 
@@ -24,6 +24,8 @@ const messages: MockMessage[] = [
 ];
 
 const outboxRows: OutboxEntry[] = [];
+const contacts: SavedContact[] = [];
+let contactSeq = 0;
 const fold = (s: string) => s.replace(/[łŁ]/g, "l").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 const matches = (x: MockMessage, label: string, q: string) =>
@@ -70,16 +72,46 @@ export const mockBackend = {
       for (const [name, email] of [[x.from_name, x.from_email], ...x.to.map((e) => ["", e]), ...x.cc.map((e) => ["", e])]) {
         const key = email.toLowerCase();
         if (skip.has(key)) continue;
-        const c = byEmail.get(key) ?? { name: "", email, count: 0 };
+        const c = byEmail.get(key) ?? { name: "", email, count: 0, saved: false };
         c.count += 1;
         if (!c.name && name) c.name = name;
         byEmail.set(key, c);
       }
     }
+    for (const c of contacts) {
+      const key = c.email.toLowerCase();
+      if (skip.has(key)) continue;
+      const m = byEmail.get(key) ?? { name: "", email: c.email, count: 0, saved: false };
+      m.saved = true;
+      if (c.name) m.name = c.name;
+      byEmail.set(key, m);
+    }
     const q = fold(prefix.trim());
     return [...byEmail.values()]
-      .filter((c) => !q || fold(`${c.name} ${c.email}`).split(/[^a-z0-9]+/).some((w) => w.startsWith(q)) || fold(c.email).includes(`@${q}`))
-      .sort((a, b) => b.count - a.count || a.email.localeCompare(b.email)).slice(0, 6);
+      .filter((c) => !q || fold(`${c.name} ${c.email}`).split(/[^a-z0-9]+/).some((w) => w.startsWith(q)) || fold(c.email).includes(`@${q}`) || fold(c.email).startsWith(q))
+      .sort((a, b) => Number(b.saved) - Number(a.saved) || b.count - a.count || a.email.localeCompare(b.email)).slice(0, 6);
+  },
+  async listContacts(): Promise<SavedContact[]> {
+    return [...contacts].sort((a, b) => a.name.localeCompare(b.name, "pl") || a.email.localeCompare(b.email));
+  },
+  async saveContact(id: number | null, name: string, email: string, note: string): Promise<SavedContact> {
+    email = email.trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error(`niepoprawny adres e-mail: „${email}”`);
+    const dup = contacts.find((c) => c.email.toLowerCase() === email.toLowerCase());
+    if (dup && dup.id !== id) throw new Error(`kontakt ${email} już istnieje`);
+    if (id === null) {
+      const c = { id: ++contactSeq, name: name.trim(), email, note: note.trim() };
+      contacts.push(c);
+      return c;
+    }
+    const c = contacts.find((x) => x.id === id);
+    if (!c) throw new Error("nie ma takiego kontaktu");
+    Object.assign(c, { name: name.trim(), email, note: note.trim() });
+    return c;
+  },
+  async deleteContact(id: number): Promise<void> {
+    const i = contacts.findIndex((c) => c.id === id);
+    if (i >= 0) contacts.splice(i, 1);
   },
   async importMail(): Promise<never> { throw new Error("Import działa tylko w aplikacji (silnik w Rust)"); },
   async runFilters(): Promise<never> { throw new Error("Sorting Office działa tylko w aplikacji (silnik w Rust)"); },

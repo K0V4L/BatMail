@@ -3,7 +3,7 @@ use batmail_core::{
     filters::Filter,
     import::{import_into, ImportReport},
     signatures::{self, ComposeContext, ResolvedSignature, SignatureConfig},
-    store::{Contact, FilterReport, LabelInfo, MessageRow, Store, StoredMessage},
+    store::{Contact, FilterReport, LabelInfo, MessageRow, SavedContact, Store, StoredMessage},
     sync::sync_folder,
     templates::{self, Expanded, MacroContext},
 };
@@ -98,6 +98,42 @@ fn suggest_contacts(
     let store = state.store.lock().map_err(err)?;
     store
         .suggest_contacts(state.account_id, &prefix, &exclude, 6)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn list_contacts(state: State<AppState>) -> CmdResult<Vec<SavedContact>> {
+    state
+        .store
+        .lock()
+        .map_err(err)?
+        .list_contacts(state.account_id)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn save_contact(
+    state: State<AppState>,
+    id: Option<i64>,
+    name: String,
+    email: String,
+    note: String,
+) -> CmdResult<SavedContact> {
+    state
+        .store
+        .lock()
+        .map_err(err)?
+        .save_contact(state.account_id, id, &name, &email, &note)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn delete_contact(state: State<AppState>, id: i64) -> CmdResult<()> {
+    state
+        .store
+        .lock()
+        .map_err(err)?
+        .delete_contact(state.account_id, id)
         .map_err(err)
 }
 
@@ -215,6 +251,9 @@ pub fn run() {
             run_filters,
             import_mail,
             suggest_contacts,
+            list_contacts,
+            save_contact,
+            delete_contact,
             list_messages,
             list_labels,
             get_message,

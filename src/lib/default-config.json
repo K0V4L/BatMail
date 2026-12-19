@@ -184,5 +184,12 @@
         }
       ]
     }
-  ]
+  ],
+  "alias_templates": {
+    "alias_support": {
+      "compose": "Dzień dobry,\n\n%Cursor\n\n%Signature",
+      "reply": "Dzień dobry %OFromName,\n\ndziękujemy za wiadomość.\n\n%Cursor\n\n%Signature\n\n%Quotes",
+      "reply_all": "Dzień dobry %OFromName,\n\ndziękujemy za wiadomość.\n\n%Cursor\n\n%Signature\n\n%Quotes"
+    }
+  }
 }

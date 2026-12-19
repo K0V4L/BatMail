@@ -13,7 +13,9 @@ Plan i porównanie z The Bat!: [BatMail: przegląd repo i plan klienta macOS](ht
 - Sorting Office: filtry (warunki Od/Odbiorcy/Temat/Treść/załącznik, tryb wszystkie/dowolny, negacja, `stop`) z akcjami: dodaj/usuń etykietę, przeczytane, gwiazdka, grupa kolorów. Przycisk „Uruchom Sorting Office” w zakładce JSON (tylko w aplikacji; silnik jest w Rust).
 - Import `.eml` i `.mbox` (przycisk „Importuj…”): wątki z `References`, bez duplikatów przy ponownym imporcie, od razu przepuszczane przez Sorting Office.
 - Książka adresowa zbierana z poczty (nadawcy i odbiorcy), podpowiedzi w polu „Do” po imieniu, adresie lub domenie, bez względu na polskie znaki.
-- Lista filtrów z włączaniem w zakładce JSON.
+- Zakładka „Książka adresowa”: ręcznie dodawane i edytowane kontakty (zapisane mają ★ w podpowiedziach), przycisk „Dodaj nadawcę do kontaktów” w czytniku.
+- Wizualny edytor filtrów Sorting Office (warunki, akcje, kolejność, włączanie) w zakładce reguł.
+- Szablony per konto (alias): `alias_templates` w konfiguracji nadpisuje szablony globalne.
 - Brak: logowanie do Gmaila, IMAP, SMTP (odłożone do czasu ukończenia prototypu).
 
 ## Struktura
