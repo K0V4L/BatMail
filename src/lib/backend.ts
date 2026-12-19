@@ -3,7 +3,7 @@ import { mockBackend } from "./mock-db";
 import { resolveSignatureLocal } from "./signatures";
 import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
 import type {
-  ComposeContext, FilterReport, LabelInfo, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
+  ComposeContext, Contact, FilterReport, ImportReport, LabelInfo, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
 
 export interface Backend {
@@ -15,6 +15,8 @@ export interface Backend {
   queueSend(payloadJson: string): Promise<number>;
   outbox(): Promise<OutboxEntry[]>;
   runFilters(filters: unknown[]): Promise<FilterReport>;
+  importMail(data: Uint8Array, label: string): Promise<ImportReport>;
+  suggestContacts(prefix: string, exclude: string[]): Promise<Contact[]>;
 }
 
 /** Rust store inside the app; in-memory TypeScript stand-in in a plain browser. */
@@ -27,6 +29,9 @@ const tauriBackend: Backend = {
   queueSend: (payloadJson) => invoke("queue_send", { payloadJson }),
   outbox: () => invoke("outbox"),
   runFilters: (filters) => invoke("run_filters", { filters }),
+  // A raw body avoids JSON-encoding megabytes of mbox; the label travels in a header.
+  importMail: (data, label) => invoke("import_mail", data, { headers: { label: encodeURIComponent(label) } }),
+  suggestContacts: (prefix, exclude) => invoke("suggest_contacts", { prefix, exclude }),
 };
 
 export const backend: Backend = isTauri() ? tauriBackend : mockBackend;

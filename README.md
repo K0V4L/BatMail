@@ -11,6 +11,9 @@ Plan i porównanie z The Bat!: [BatMail: przegląd repo i plan klienta macOS](ht
 - Stopki wybierane regułami (alias, akcja, domeny odbiorców) i wstawiane w `%Signature` albo przed/za cytatem.
 - Szablony z makrami: `%Quotes`, `%Text`, `%OFromName`, `%OFromAddr`, `%OSubj`, `%ODate`, `%OTime`, `%OMsgID`, `%FromName`, `%FromAddr`, `%ToName`, `%ToAddr`, `%Subject`, `%Date`, `%Time`, `%Cursor`, `%Signature`, `%%` (lista wzorowana na The Bat!, do zweryfikowania z jego pomocą). Szablony i filtry edytuje się w zakładce JSON.
 - Sorting Office: filtry (warunki Od/Odbiorcy/Temat/Treść/załącznik, tryb wszystkie/dowolny, negacja, `stop`) z akcjami: dodaj/usuń etykietę, przeczytane, gwiazdka, grupa kolorów. Przycisk „Uruchom Sorting Office” w zakładce JSON (tylko w aplikacji; silnik jest w Rust).
+- Import `.eml` i `.mbox` (przycisk „Importuj…”): wątki z `References`, bez duplikatów przy ponownym imporcie, od razu przepuszczane przez Sorting Office.
+- Książka adresowa zbierana z poczty (nadawcy i odbiorcy), podpowiedzi w polu „Do” po imieniu, adresie lub domenie, bez względu na polskie znaki.
+- Lista filtrów z włączaniem w zakładce JSON.
 - Brak: logowanie do Gmaila, IMAP, SMTP (odłożone do czasu ukończenia prototypu).
 
 ## Struktura
@@ -36,6 +39,6 @@ npm run tauri build    # BatMail.app + .dmg w target/release/bundle/
 
 Aplikacja czyta pocztę z lokalnej bazy `batmail.sqlite` (katalog danych aplikacji). Do czasu logowania do Gmaila przy pierwszym uruchomieniu baza jest wypełniana skrzynką demonstracyjną tą samą ścieżką synchronizacji, której użyje IMAP.
 
-Testy: `npm test` (TypeScript) i `cargo test -p batmail-core` (Rust).
+Testy: `npm test` (TypeScript) i `cargo test -p batmail-core` (Rust). Test end-to-end prawdziwej aplikacji na Linuksie (tauri-driver): `tests/e2e/import_e2e.py` (opis w nagłówku pliku).
 
 Aplikacja nie jest jeszcze podpisana. Przy pierwszym uruchomieniu zbudowanej wersji: prawy klik na BatMail.app → Otwórz.

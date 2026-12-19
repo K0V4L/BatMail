@@ -1,6 +1,6 @@
 // In-memory stand-in for the Rust store, used only when the UI runs in a plain browser (`npm run dev`).
 // Same data as crates/batmail-core/src/demo.rs.
-import type { LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
+import type { Contact, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
 
 interface MockMessage extends StoredMessage { labels: string[] }
 
@@ -63,5 +63,24 @@ export const mockBackend = {
     return id;
   },
   async outbox(): Promise<OutboxEntry[]> { return outboxRows; },
+  async suggestContacts(prefix: string, exclude: string[]): Promise<Contact[]> {
+    const skip = new Set(exclude.map((e) => e.toLowerCase()));
+    const byEmail = new Map<string, Contact>();
+    for (const x of messages) {
+      for (const [name, email] of [[x.from_name, x.from_email], ...x.to.map((e) => ["", e]), ...x.cc.map((e) => ["", e])]) {
+        const key = email.toLowerCase();
+        if (skip.has(key)) continue;
+        const c = byEmail.get(key) ?? { name: "", email, count: 0 };
+        c.count += 1;
+        if (!c.name && name) c.name = name;
+        byEmail.set(key, c);
+      }
+    }
+    const q = fold(prefix.trim());
+    return [...byEmail.values()]
+      .filter((c) => !q || fold(`${c.name} ${c.email}`).split(/[^a-z0-9]+/).some((w) => w.startsWith(q)) || fold(c.email).includes(`@${q}`))
+      .sort((a, b) => b.count - a.count || a.email.localeCompare(b.email)).slice(0, 6);
+  },
+  async importMail(): Promise<never> { throw new Error("Import działa tylko w aplikacji (silnik w Rust)"); },
   async runFilters(): Promise<never> { throw new Error("Sorting Office działa tylko w aplikacji (silnik w Rust)"); },
 };

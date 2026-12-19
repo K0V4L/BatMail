@@ -73,3 +73,5 @@ export interface StoredMessage {
   starred: boolean;
 }
 export interface OutboxEntry { id: number; kind: string; payload: unknown }
+export interface ImportReport { found: number; added: number; duplicates: number; skipped: number }
+export interface Contact { name: string; email: string; count: number }
