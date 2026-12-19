@@ -1,5 +1,7 @@
 // Mirrors crates/batmail-core/src/signatures.rs (serde field names).
 
+import type { Templates } from "./templates";
+
 export type ComposeAction = "compose" | "reply" | "reply_all" | "forward";
 export type Placement = "above_quote" | "below_quote";
 
@@ -24,7 +26,12 @@ export interface SignatureConfig {
   signatures: Record<string, Signature>;
   rules?: Rule[];
   default_signature_id?: string;
+  /** Message templates with %Macros, per compose action. */
+  templates?: Templates;
+  /** Sorting Office filters; evaluated by the Rust core (see crates/batmail-core/src/filters.rs). */
+  filters?: unknown[];
 }
+export interface FilterReport { processed: number; changed: number }
 export interface ComposeContext { alias_id: string; action: ComposeAction; recipients: string[] }
 export interface ResolvedSignature {
   rule_id: string | null;
@@ -35,16 +42,20 @@ export interface ResolvedSignature {
 }
 
 // Mirrors crates/batmail-core/src/store.rs.
-export interface ThreadSummary {
+export interface MessageRow {
+  id: number;
   gm_thrid: number;
+  from_name: string;
+  from_email: string;
   subject: string;
+  date_ts: number;
   snippet: string;
-  last_date_ts: number;
-  message_count: number;
-  unread: boolean;
+  has_attachments: boolean;
+  seen: boolean;
   starred: boolean;
-  labels: string[];
+  color: string | null;
 }
+export interface LabelInfo { label: string; total: number; unread: number }
 export interface StoredMessage {
   id: number;
   gm_thrid: number;
@@ -61,5 +72,4 @@ export interface StoredMessage {
   seen: boolean;
   starred: boolean;
 }
-export interface LabelCount { label: string; count: number }
 export interface OutboxEntry { id: number; kind: string; payload: unknown }

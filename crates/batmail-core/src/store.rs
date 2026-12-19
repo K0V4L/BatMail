@@ -1,7 +1,11 @@
 //! Local SQLite cache (WAL) with an FTS5 index. Gmail model: one canonical copy of each message
 //! (identified by `X-GM-MSGID`), labels in `message_labels`, threads from `X-GM-THRID`.
 
-use crate::{parse::ParsedMessage, Result};
+use crate::{
+    filters::{evaluate, Filter, MessageFacts},
+    parse::ParsedMessage,
+    Result,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -40,6 +44,7 @@ CREATE TABLE IF NOT EXISTS messages (
     has_attachments INTEGER NOT NULL DEFAULT 0,
     seen INTEGER NOT NULL DEFAULT 0,
     starred INTEGER NOT NULL DEFAULT 0,
+    color TEXT,
     UNIQUE (account_id, gm_msgid)
 );
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(account_id, gm_thrid, date_ts);
@@ -72,7 +77,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 pub struct Store {
     conn: Connection,
@@ -88,6 +93,28 @@ pub struct ThreadSummary {
     pub unread: bool,
     pub starred: bool,
     pub labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MessageRow {
+    pub id: i64,
+    pub gm_thrid: i64,
+    pub from_name: String,
+    pub from_email: String,
+    pub subject: String,
+    pub date_ts: i64,
+    pub snippet: String,
+    pub has_attachments: bool,
+    pub seen: bool,
+    pub starred: bool,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LabelInfo {
+    pub label: String,
+    pub total: i64,
+    pub unread: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -140,6 +167,13 @@ impl Store {
     fn init(conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
+        // v2: colour groups. Databases created by v1 lack the column.
+        let has_color = conn
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'color'")?
+            .exists([])?;
+        if !has_color {
+            conn.execute_batch("ALTER TABLE messages ADD COLUMN color TEXT")?;
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn })
     }
@@ -406,6 +440,100 @@ impl Store {
         Ok(v)
     }
 
+    /// Messages carrying `label` (or starred ones for `STARRED`), newest first, one row per message.
+    /// `query` is plain user text matched via FTS5.
+    pub fn list_messages(
+        &self,
+        account_id: i64,
+        label: &str,
+        query: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<MessageRow>> {
+        let fts = query.and_then(fts_query);
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, m.gm_thrid, m.from_name, m.from_email, m.subject, m.date_ts, m.snippet,
+                    m.has_attachments, m.seen, m.starred, m.color
+             FROM messages m
+             WHERE m.account_id = ?1
+               AND (CASE WHEN ?2 = 'STARRED' THEN m.starred = 1
+                    ELSE EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = ?2) END)
+               AND (?3 IS NULL OR m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?3))
+             ORDER BY m.date_ts DESC, m.id DESC
+             LIMIT ?4",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id, label, fts, limit], |r| {
+                Ok(MessageRow {
+                    id: r.get(0)?,
+                    gm_thrid: r.get(1)?,
+                    from_name: r.get(2)?,
+                    from_email: r.get(3)?,
+                    subject: r.get(4)?,
+                    date_ts: r.get(5)?,
+                    snippet: r.get(6)?,
+                    has_attachments: r.get(7)?,
+                    seen: r.get(8)?,
+                    starred: r.get(9)?,
+                    color: r.get(10)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Every label with message and unread counts, plus the virtual `STARRED`.
+    pub fn list_labels(&self, account_id: i64) -> Result<Vec<LabelInfo>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ml.label, COUNT(*), SUM(m.seen = 0) FROM message_labels ml
+             JOIN messages m ON m.id = ml.message_id
+             WHERE m.account_id = ?1 GROUP BY ml.label ORDER BY ml.label",
+        )?;
+        let mut out = stmt
+            .query_map([account_id], |r| {
+                Ok(LabelInfo {
+                    label: r.get(0)?,
+                    total: r.get(1)?,
+                    unread: r.get(2)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let (total, unread): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(seen = 0), 0) FROM messages WHERE account_id = ?1 AND starred = 1",
+            [account_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        out.push(LabelInfo {
+            label: "STARRED".into(),
+            total,
+            unread,
+        });
+        Ok(out)
+    }
+
+    pub fn get_message(&self, account_id: i64, message_id: i64) -> Result<Option<StoredMessage>> {
+        let thrid: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT gm_thrid FROM messages WHERE account_id = ?1 AND id = ?2",
+                params![account_id, message_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(thrid) = thrid else { return Ok(None) };
+        Ok(self
+            .thread_messages(account_id, thrid)?
+            .into_iter()
+            .find(|m| m.id == message_id))
+    }
+
+    pub fn set_message_starred(&self, message_id: i64, starred: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET starred = ?2 WHERE id = ?1",
+            params![message_id, starred],
+        )?;
+        Ok(())
+    }
+
     pub fn set_seen(&self, message_id: i64, seen: bool) -> Result<()> {
         self.conn.execute(
             "UPDATE messages SET seen = ?2 WHERE id = ?1",
@@ -507,4 +635,84 @@ pub fn fold(s: &str) -> String {
         })
         .collect::<String>()
         .to_lowercase()
+}
+
+/// What `Store::run_filters` did.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterReport {
+    pub processed: u32,
+    pub changed: u32,
+}
+
+impl Store {
+    /// Runs Sorting Office filters over every message of the account and stores the result.
+    /// Idempotent: a second run changes nothing. Filters only add (labels, star, read, colour)
+    /// or remove labels; they never touch a message no filter matched.
+    pub fn run_filters(&mut self, account_id: i64, filters: &[Filter]) -> Result<FilterReport> {
+        let ids: Vec<i64> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM messages WHERE account_id = ?1 ORDER BY id")?;
+            let v = stmt
+                .query_map([account_id], |r| r.get(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            v
+        };
+        let mut report = FilterReport::default();
+        for id in ids {
+            let Some(msg) = self.get_message(account_id, id)? else {
+                continue;
+            };
+            report.processed += 1;
+            let facts = MessageFacts {
+                from_name: msg.from_name.clone(),
+                from_email: msg.from_email.clone(),
+                recipients: msg.to.iter().chain(msg.cc.iter()).cloned().collect(),
+                subject: msg.subject.clone(),
+                body: msg.body_text.clone(),
+                has_attachments: msg.has_attachments,
+            };
+            let out = evaluate(filters, &facts);
+            if out.matched.is_empty() {
+                continue;
+            }
+            let tx = self.conn.transaction()?;
+            let mut changed = 0;
+            for label in &out.add_labels {
+                changed += tx.execute(
+                    "INSERT OR IGNORE INTO message_labels(message_id, label) VALUES (?1, ?2)",
+                    params![id, label],
+                )?;
+            }
+            for label in &out.remove_labels {
+                changed += tx.execute(
+                    "DELETE FROM message_labels WHERE message_id = ?1 AND label = ?2",
+                    params![id, label],
+                )?;
+            }
+            if out.mark_read {
+                changed += tx.execute(
+                    "UPDATE messages SET seen = 1 WHERE id = ?1 AND seen = 0",
+                    [id],
+                )?;
+            }
+            if out.star {
+                changed += tx.execute(
+                    "UPDATE messages SET starred = 1 WHERE id = ?1 AND starred = 0",
+                    [id],
+                )?;
+            }
+            if let Some(color) = &out.color {
+                changed += tx.execute(
+                    "UPDATE messages SET color = ?2 WHERE id = ?1 AND color IS NOT ?2",
+                    params![id, color],
+                )?;
+            }
+            tx.commit()?;
+            if changed > 0 {
+                report.changed += 1;
+            }
+        }
+        Ok(report)
+    }
 }

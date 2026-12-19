@@ -4,6 +4,15 @@ Klient pocztowy dla macOS wzorowany na **The Bat!** (Windows). Aplikacja desktop
 
 Plan i porównanie z The Bat!: [BatMail: przegląd repo i plan klienta macOS](https://claude.ai/artifact/6Yvn48F8ybGg1QdTzFGQ4P).
 
+## Co już działa (prototyp na danych demonstracyjnych)
+
+- Układ jak w The Bat!: drzewo folderów (etykiety Gmaila), tabela wiadomości z sortowaniem po kolumnach, panel podglądu; strzałki, ⌘N, ⌘R, ⇧⌘R, ⌘J, ⌘F.
+- Wyszukiwanie pełnotekstowe (FTS5) bez względu na polskie znaki.
+- Stopki wybierane regułami (alias, akcja, domeny odbiorców) i wstawiane w `%Signature` albo przed/za cytatem.
+- Szablony z makrami: `%Quotes`, `%Text`, `%OFromName`, `%OFromAddr`, `%OSubj`, `%ODate`, `%OTime`, `%OMsgID`, `%FromName`, `%FromAddr`, `%ToName`, `%ToAddr`, `%Subject`, `%Date`, `%Time`, `%Cursor`, `%Signature`, `%%` (lista wzorowana na The Bat!, do zweryfikowania z jego pomocą). Szablony i filtry edytuje się w zakładce JSON.
+- Sorting Office: filtry (warunki Od/Odbiorcy/Temat/Treść/załącznik, tryb wszystkie/dowolny, negacja, `stop`) z akcjami: dodaj/usuń etykietę, przeczytane, gwiazdka, grupa kolorów. Przycisk „Uruchom Sorting Office” w zakładce JSON (tylko w aplikacji; silnik jest w Rust).
+- Brak: logowanie do Gmaila, IMAP, SMTP (odłożone do czasu ukończenia prototypu).
+
 ## Struktura
 
 | Ścieżka | Zawartość |
@@ -11,7 +20,7 @@ Plan i porównanie z The Bat!: [BatMail: przegląd repo i plan klienta macOS](ht
 | `src/` | Interfejs (Vite + TypeScript + Tailwind, bez CDN) |
 | `src/lib/default-config.json` | Domyślne aliasy, stopki i reguły (wspólne dla UI i testów Rust) |
 | `src-tauri/` | Aplikacja Tauri (okno, komendy IPC) |
-| `crates/batmail-core/` | Rdzeń bez zależności od GUI: silnik reguł stopek, parser wiadomości, lokalna baza SQLite (WAL + FTS5), silnik synchronizacji za interfejsem `MailServer`, skrzynka demo |
+| `crates/batmail-core/` | Rdzeń bez zależności od GUI: silnik reguł stopek, szablony z makrami, filtry Sorting Office, parser wiadomości, lokalna baza SQLite (WAL + FTS5), silnik synchronizacji za interfejsem `MailServer`, skrzynka demo |
 | `prototype/index.html` | Pierwotna makieta webowa (referencja) |
 
 ## Uruchomienie

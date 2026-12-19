@@ -1,10 +1,12 @@
 //! BatMail core. Kept free of any Tauri/GUI dependency so it builds and tests on every platform.
 
 pub mod demo;
+pub mod filters;
 pub mod parse;
 pub mod signatures;
 pub mod store;
 pub mod sync;
+pub mod templates;
 
 /// Errors from the store, parser and sync engine.
 #[derive(Debug, thiserror::Error)]

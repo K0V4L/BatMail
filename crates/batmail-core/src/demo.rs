@@ -147,4 +147,112 @@ mod tests {
             2
         );
     }
+
+    #[test]
+    fn message_rows_labels_and_single_message() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
+        sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+
+        let rows = store.list_messages(acc, "INBOX", None, 50).unwrap();
+        assert_eq!(rows.len(), 4, "one row per message, not per thread");
+        assert!(
+            rows.windows(2).all(|w| w[0].date_ts >= w[1].date_ts),
+            "newest first"
+        );
+        assert_eq!(
+            store
+                .list_messages(acc, "INBOX", Some("wycen"), 50)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let labels = store.list_labels(acc).unwrap();
+        let inbox = labels.iter().find(|l| l.label == "INBOX").unwrap();
+        assert_eq!((inbox.total, inbox.unread), (4, 2));
+        assert_eq!(
+            labels.iter().find(|l| l.label == "STARRED").unwrap().total,
+            1
+        );
+
+        let id = rows[0].id;
+        let msg = store.get_message(acc, id).unwrap().unwrap();
+        assert_eq!(msg.id, id);
+        assert!(store.get_message(acc, 9999).unwrap().is_none());
+        store.set_seen(id, true).unwrap();
+        store.set_message_starred(id, true).unwrap();
+        let again = store.list_messages(acc, "STARRED", None, 50).unwrap();
+        assert!(again.iter().any(|r| r.id == id && r.seen));
+    }
+
+    #[test]
+    fn sorting_office_labels_colours_and_is_idempotent() {
+        use crate::filters::{Action, Condition, Field, Filter, MatchMode, Op};
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
+        sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+
+        let clients = Filter {
+            id: "klienci".into(),
+            name: "Klienci".into(),
+            enabled: true,
+            mode: MatchMode::All,
+            conditions: vec![Condition::Text {
+                field: Field::From,
+                op: Op::EndsWith,
+                value: "@klient.pl".into(),
+                negate: false,
+            }],
+            actions: vec![
+                Action::AddLabel {
+                    label: "Klienci".into(),
+                },
+                Action::SetColor {
+                    color: "green".into(),
+                },
+                Action::MarkRead,
+            ],
+            stop: false,
+        };
+        let r = store
+            .run_filters(acc, std::slice::from_ref(&clients))
+            .unwrap();
+        assert_eq!((r.processed, r.changed), (5, 1));
+        let rows = store.list_messages(acc, "Klienci", None, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].color.as_deref(), Some("green"));
+        assert!(rows[0].seen);
+
+        let again = store.run_filters(acc, &[clients]).unwrap();
+        assert_eq!(again.changed, 0, "second run changes nothing");
+    }
+
+    #[test]
+    fn v1_database_is_migrated() {
+        let dir = std::env::temp_dir().join(format!("batmail-mig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.sqlite");
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE accounts (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE folders (id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, name TEXT NOT NULL, uidvalidity INTEGER NOT NULL DEFAULT 0, last_uid INTEGER NOT NULL DEFAULT 0, UNIQUE (account_id, name));
+                 CREATE TABLE messages (id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, folder_id INTEGER NOT NULL, uid INTEGER NOT NULL, gm_msgid INTEGER NOT NULL, gm_thrid INTEGER NOT NULL,
+                    rfc_message_id TEXT NOT NULL DEFAULT '', in_reply_to TEXT NOT NULL DEFAULT '', references_json TEXT NOT NULL DEFAULT '[]', subject TEXT NOT NULL DEFAULT '',
+                    from_name TEXT NOT NULL DEFAULT '', from_email TEXT NOT NULL DEFAULT '', date_ts INTEGER NOT NULL DEFAULT 0, snippet TEXT NOT NULL DEFAULT '',
+                    body_text TEXT NOT NULL DEFAULT '', body_html TEXT, has_attachments INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0, starred INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE (account_id, gm_msgid));
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert!(store
+            .list_messages(1, "INBOX", None, 10)
+            .unwrap()
+            .is_empty());
+        drop(store);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
