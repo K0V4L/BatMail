@@ -5,6 +5,7 @@ pub mod parse;
 pub mod signatures;
 pub mod store;
 pub mod sync;
+pub mod templates;
 
 /// Errors from the store, parser and sync engine.
 #[derive(Debug, thiserror::Error)]

@@ -1,9 +1,11 @@
 import "./styles.css";
 import defaultConfig from "./lib/default-config.json";
-import { backend, resolveSignature, runtimeName } from "./lib/backend";
+import { withSignature } from "./lib/compose";
+import { backend, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
 import { html } from "./lib/html";
 import { buildMime, toBase64Url } from "./lib/mime";
 import { splitRecipients } from "./lib/signatures";
+import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
   ComposeAction, LabelInfo, MessageRow, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./lib/types";
@@ -25,6 +27,8 @@ const state = {
   parent: null as StoredMessage | null,
   mimeMode: "raw" as "raw" | "b64",
   resolved: null as ResolvedSignature | null,
+  /** Caret position (code points) requested by %Cursor for the next composer opening. */
+  pendingCursor: null as number | null,
 };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => {
@@ -90,7 +94,12 @@ function setAction(act: ComposeAction): void {
 function openComposer(): void {
   switchTab("mail");
   $("composer-pane").classList.remove("hidden");
-  $("comp-body").focus();
+  const body = $<HTMLTextAreaElement>("comp-body");
+  body.focus();
+  const at = state.pendingCursor ?? body.value.length;
+  // Offsets are in code points; textarea selection uses UTF-16 units.
+  const unit = [...body.value].slice(0, at).join("").length;
+  body.setSelectionRange(unit, unit);
 }
 function closeComposer(): void {
   $("composer-pane").classList.add("hidden");
@@ -99,13 +108,50 @@ function closeComposer(): void {
 const withPrefix = (prefix: string, subject: string) =>
   new RegExp(`^${prefix}:`, "i").test(subject) ? subject : `${prefix}: ${subject}`;
 
+const nowParts = () => {
+  const d = new Date();
+  return {
+    date: d.toLocaleDateString("pl-PL"),
+    time: d.toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" }),
+  };
+};
+
+/** Fills the body from the template of `action`, puts the caret at %Cursor and refreshes the signature. */
+async function applyTemplate(action: ComposeAction, parent: StoredMessage | null): Promise<void> {
+  const alias = config.aliases[input("comp-from").value];
+  const to = splitRecipients(input("comp-to").value)[0] ?? "";
+  const toAddr = emailOnly(to);
+  const ctx: MacroContext = {
+    original: parent && {
+      from_name: parent.from_name || parent.from_email,
+      from_addr: parent.from_email,
+      subject: parent.subject,
+      date: new Date(parent.date_ts * 1000).toLocaleDateString("pl-PL"),
+      time: new Date(parent.date_ts * 1000).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" }),
+      message_id: parent.rfc_message_id,
+      body: parent.body_text,
+    },
+    from_name: alias?.name ?? "",
+    from_addr: alias?.email ?? "",
+    to_name: to.includes("<") ? to.slice(0, to.indexOf("<")).trim() : toAddr,
+    to_addr: toAddr,
+    subject: input("comp-subject").value,
+    ...nowParts(),
+  };
+  const template = config.templates?.[action] ?? `%Cursor\n\n${SIGNATURE_MARKER}`;
+  const { text, cursor } = await expandTemplate(template, ctx);
+  const body = $<HTMLTextAreaElement>("comp-body");
+  body.value = text;
+  state.pendingCursor = cursor;
+  setAction(action);
+  openComposer();
+}
+
 function startNew(): void {
   state.parent = null;
   input("comp-to").value = "";
   input("comp-subject").value = "";
-  input("comp-body").value = "";
-  setAction("compose");
-  openComposer();
+  void applyTemplate("compose", null);
 }
 
 function startReply(all: boolean): void {
@@ -122,9 +168,7 @@ function startReply(all: boolean): void {
   }
   input("comp-to").value = recipients.join(", ");
   input("comp-subject").value = withPrefix("Re", parent.subject);
-  input("comp-body").value = "";
-  setAction(all ? "reply_all" : "reply");
-  openComposer();
+  void applyTemplate(all ? "reply_all" : "reply", parent);
 }
 
 function startForward(): void {
@@ -133,25 +177,29 @@ function startForward(): void {
   state.parent = parent;
   input("comp-to").value = "";
   input("comp-subject").value = withPrefix("Fwd", parent.subject);
-  input("comp-body").value = "";
-  setAction("forward");
-  openComposer();
+  void applyTemplate("forward", parent);
+}
+
+/** Plain and HTML bodies of the message being composed, with the signature placed by rule or `%Signature`. */
+function composedBodies(): { text: string; html: string } {
+  const res = state.resolved;
+  const body = input("comp-body").value.trim() || "Treść wiadomości...";
+  if (!res) return { text: body.split(SIGNATURE_MARKER).join(""), html: html`<div>${body}</div>`.value.replace(/\n/g, "<br>") };
+  return withSignature(body, res.text, res.html, res.signature_id, res.placement);
 }
 
 function currentMime(): string {
-  const res = state.resolved;
   const alias = config.aliases[input("comp-from").value];
-  const body = input("comp-body").value.trim() || "Treść wiadomości...";
   const isReply = state.action === "reply" || state.action === "reply_all";
   const parent = isReply ? state.parent : null;
+  const { text, html: bodyHtml } = composedBodies();
   return buildMime({
     fromName: alias?.name ?? "",
     fromEmail: alias?.email ?? "nieznany@localhost",
     to: input("comp-to").value.trim() || "odbiorca@example.com",
     subject: input("comp-subject").value.trim() || "(bez tematu)",
-    bodyText: res ? `${body}\n\n-- \n${res.text}` : body,
-    bodyHtml: html`<div>${body}</div>`.value.replace(/\n/g, "<br>") +
-      (res ? `\n<div data-sig-id="${res.signature_id}">${res.html}</div>` : ""),
+    bodyText: text,
+    bodyHtml,
     inReplyTo: parent?.rfc_message_id,
     references: parent ? [...parent.references, parent.rfc_message_id] : undefined,
   });
@@ -166,12 +214,11 @@ async function sendSimulated(): Promise<void> {
   const res = state.resolved;
   const alias = config.aliases[input("comp-from").value];
   if (!alias) return;
-  const body = input("comp-body").value.trim() || "(pusta wiadomość)";
   const id = await backend.queueSend(JSON.stringify({
     from: alias.email,
     to: splitRecipients(input("comp-to").value),
     subject: input("comp-subject").value.trim() || "(bez tematu)",
-    body_text: res ? `${body}\n\n-- \n${res.text}` : body,
+    body_text: composedBodies().text,
     rule_applied: res?.rule_id ?? "default",
     mime_base64url_size: toBase64Url(currentMime()).length,
   }));

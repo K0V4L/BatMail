@@ -2,6 +2,7 @@ use batmail_core::{
     demo::{DemoServer, ALL_MAIL, DEMO_ACCOUNT},
     signatures::{self, ComposeContext, ResolvedSignature, SignatureConfig},
     store::{LabelInfo, MessageRow, Store, StoredMessage},
+    templates::{self, Expanded, MacroContext},
     sync::sync_folder,
 };
 use serde::Serialize;
@@ -26,6 +27,12 @@ fn resolve_signature(
     context: ComposeContext,
 ) -> CmdResult<ResolvedSignature> {
     signatures::resolve(&config, &context).map_err(err)
+}
+
+/// Expands `%Macro`s of a message template.
+#[tauri::command]
+fn expand_template(template: String, context: MacroContext) -> Expanded {
+    templates::expand(&template, &context)
 }
 
 #[tauri::command]
@@ -132,6 +139,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             resolve_signature,
+            expand_template,
             list_messages,
             list_labels,
             get_message,

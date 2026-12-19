@@ -5,9 +5,24 @@
     "phone_main": "+48 12 345 67 89"
   },
   "aliases": {
-    "alias_main": { "email": "jan.kowalski@firma.pl", "name": "Jan Kowalski", "role": "Właściciel", "phone": "+48 12 345 67 89" },
-    "alias_sales": { "email": "oferta@firma.pl", "name": "Jan Kowalski", "role": "Dział Handlowy", "phone": "+48 500 111 222" },
-    "alias_support": { "email": "pomoc@firma.pl", "name": "Support Firma", "role": "Wsparcie Techniczne", "phone": "+48 500 999 000" }
+    "alias_main": {
+      "email": "jan.kowalski@firma.pl",
+      "name": "Jan Kowalski",
+      "role": "Właściciel",
+      "phone": "+48 12 345 67 89"
+    },
+    "alias_sales": {
+      "email": "oferta@firma.pl",
+      "name": "Jan Kowalski",
+      "role": "Dział Handlowy",
+      "phone": "+48 500 111 222"
+    },
+    "alias_support": {
+      "email": "pomoc@firma.pl",
+      "name": "Support Firma",
+      "role": "Wsparcie Techniczne",
+      "phone": "+48 500 999 000"
+    }
   },
   "signatures": {
     "sig_full_pl": {
@@ -28,9 +43,71 @@
   },
   "default_signature_id": "sig_full_pl",
   "rules": [
-    { "id": "rule_internal_only", "priority": 100, "enabled": true, "match": { "all_recipients_match_domain": ["firma.pl"] }, "apply": { "signature_id": "sig_internal", "placement": "above_quote" } },
-    { "id": "rule_sales_compose", "priority": 90, "enabled": true, "match": { "alias_id": "alias_sales", "actions": ["compose"], "recipient_domains_exclude": ["firma.pl"] }, "apply": { "signature_id": "sig_full_pl", "placement": "above_quote" } },
-    { "id": "rule_external_reply", "priority": 80, "enabled": true, "match": { "actions": ["reply", "reply_all"], "recipient_domains_exclude": ["firma.pl"] }, "apply": { "signature_id": "sig_short_re", "placement": "above_quote" } },
-    { "id": "rule_default_full", "priority": 10, "enabled": true, "match": {}, "apply": { "signature_id": "sig_full_pl", "placement": "above_quote" } }
-  ]
+    {
+      "id": "rule_internal_only",
+      "priority": 100,
+      "enabled": true,
+      "match": {
+        "all_recipients_match_domain": [
+          "firma.pl"
+        ]
+      },
+      "apply": {
+        "signature_id": "sig_internal",
+        "placement": "above_quote"
+      }
+    },
+    {
+      "id": "rule_sales_compose",
+      "priority": 90,
+      "enabled": true,
+      "match": {
+        "alias_id": "alias_sales",
+        "actions": [
+          "compose"
+        ],
+        "recipient_domains_exclude": [
+          "firma.pl"
+        ]
+      },
+      "apply": {
+        "signature_id": "sig_full_pl",
+        "placement": "above_quote"
+      }
+    },
+    {
+      "id": "rule_external_reply",
+      "priority": 80,
+      "enabled": true,
+      "match": {
+        "actions": [
+          "reply",
+          "reply_all"
+        ],
+        "recipient_domains_exclude": [
+          "firma.pl"
+        ]
+      },
+      "apply": {
+        "signature_id": "sig_short_re",
+        "placement": "above_quote"
+      }
+    },
+    {
+      "id": "rule_default_full",
+      "priority": 10,
+      "enabled": true,
+      "match": {},
+      "apply": {
+        "signature_id": "sig_full_pl",
+        "placement": "above_quote"
+      }
+    }
+  ],
+  "templates": {
+    "compose": "%Cursor\n\n%Signature",
+    "reply": "Witaj %OFromName,\n\n%Cursor\n\n%Signature\n\n%Quotes",
+    "reply_all": "Witaj %OFromName,\n\n%Cursor\n\n%Signature\n\n%Quotes",
+    "forward": "%Cursor\n\n%Signature\n\n----- Przekazana wiadomość -----\nOd: %OFromName <%OFromAddr>\nTemat: %OSubj\nData: %ODate %OTime\n\n%Text"
+  }
 }

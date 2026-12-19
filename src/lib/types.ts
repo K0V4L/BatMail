@@ -1,5 +1,7 @@
 // Mirrors crates/batmail-core/src/signatures.rs (serde field names).
 
+import type { Templates } from "./templates";
+
 export type ComposeAction = "compose" | "reply" | "reply_all" | "forward";
 export type Placement = "above_quote" | "below_quote";
 
@@ -24,6 +26,8 @@ export interface SignatureConfig {
   signatures: Record<string, Signature>;
   rules?: Rule[];
   default_signature_id?: string;
+  /** Message templates with %Macros, per compose action. */
+  templates?: Templates;
 }
 export interface ComposeContext { alias_id: string; action: ComposeAction; recipients: string[] }
 export interface ResolvedSignature {

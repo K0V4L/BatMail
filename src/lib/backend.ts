@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { mockBackend } from "./mock-db";
 import { resolveSignatureLocal } from "./signatures";
+import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
 import type {
   ComposeContext, LabelInfo, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
@@ -32,6 +33,12 @@ export const backend: Backend = isTauri() ? tauriBackend : mockBackend;
 export async function resolveSignature(config: SignatureConfig, context: ComposeContext): Promise<ResolvedSignature> {
   if (isTauri()) return invoke<ResolvedSignature>("resolve_signature", { config, context });
   return resolveSignatureLocal(config, context);
+}
+
+/** Expands %Macros of a template (Rust in the app, TypeScript in a browser). */
+export async function expandTemplate(template: string, context: MacroContext): Promise<Expanded> {
+  if (isTauri()) return invoke<Expanded>("expand_template", { template, context });
+  return expandTemplateLocal(template, context);
 }
 
 export const runtimeName = (): string => (isTauri() ? "Tauri (Rust)" : "przeglądarka (TS)");
