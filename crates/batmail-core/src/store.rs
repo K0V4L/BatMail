@@ -91,6 +91,27 @@ pub struct ThreadSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MessageRow {
+    pub id: i64,
+    pub gm_thrid: i64,
+    pub from_name: String,
+    pub from_email: String,
+    pub subject: String,
+    pub date_ts: i64,
+    pub snippet: String,
+    pub has_attachments: bool,
+    pub seen: bool,
+    pub starred: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LabelInfo {
+    pub label: String,
+    pub total: i64,
+    pub unread: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StoredMessage {
     pub id: i64,
     pub gm_thrid: i64,
@@ -404,6 +425,99 @@ impl Store {
             .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(v)
+    }
+
+    /// Messages carrying `label` (or starred ones for `STARRED`), newest first, one row per message.
+    /// `query` is plain user text matched via FTS5.
+    pub fn list_messages(
+        &self,
+        account_id: i64,
+        label: &str,
+        query: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<MessageRow>> {
+        let fts = query.and_then(fts_query);
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, m.gm_thrid, m.from_name, m.from_email, m.subject, m.date_ts, m.snippet,
+                    m.has_attachments, m.seen, m.starred
+             FROM messages m
+             WHERE m.account_id = ?1
+               AND (CASE WHEN ?2 = 'STARRED' THEN m.starred = 1
+                    ELSE EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = ?2) END)
+               AND (?3 IS NULL OR m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?3))
+             ORDER BY m.date_ts DESC, m.id DESC
+             LIMIT ?4",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id, label, fts, limit], |r| {
+                Ok(MessageRow {
+                    id: r.get(0)?,
+                    gm_thrid: r.get(1)?,
+                    from_name: r.get(2)?,
+                    from_email: r.get(3)?,
+                    subject: r.get(4)?,
+                    date_ts: r.get(5)?,
+                    snippet: r.get(6)?,
+                    has_attachments: r.get(7)?,
+                    seen: r.get(8)?,
+                    starred: r.get(9)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Every label with message and unread counts, plus the virtual `STARRED`.
+    pub fn list_labels(&self, account_id: i64) -> Result<Vec<LabelInfo>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ml.label, COUNT(*), SUM(m.seen = 0) FROM message_labels ml
+             JOIN messages m ON m.id = ml.message_id
+             WHERE m.account_id = ?1 GROUP BY ml.label ORDER BY ml.label",
+        )?;
+        let mut out = stmt
+            .query_map([account_id], |r| {
+                Ok(LabelInfo {
+                    label: r.get(0)?,
+                    total: r.get(1)?,
+                    unread: r.get(2)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let (total, unread): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(seen = 0), 0) FROM messages WHERE account_id = ?1 AND starred = 1",
+            [account_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        out.push(LabelInfo {
+            label: "STARRED".into(),
+            total,
+            unread,
+        });
+        Ok(out)
+    }
+
+    pub fn get_message(&self, account_id: i64, message_id: i64) -> Result<Option<StoredMessage>> {
+        let thrid: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT gm_thrid FROM messages WHERE account_id = ?1 AND id = ?2",
+                params![account_id, message_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(thrid) = thrid else { return Ok(None) };
+        Ok(self
+            .thread_messages(account_id, thrid)?
+            .into_iter()
+            .find(|m| m.id == message_id))
+    }
+
+    pub fn set_message_starred(&self, message_id: i64, starred: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET starred = ?2 WHERE id = ?1",
+            params![message_id, starred],
+        )?;
+        Ok(())
     }
 
     pub fn set_seen(&self, message_id: i64, seen: bool) -> Result<()> {

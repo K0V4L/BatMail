@@ -4,15 +4,22 @@ import { backend, resolveSignature, runtimeName } from "./lib/backend";
 import { html } from "./lib/html";
 import { buildMime, toBase64Url } from "./lib/mime";
 import { splitRecipients } from "./lib/signatures";
-import type { ComposeAction, ResolvedSignature, SignatureConfig, StoredMessage } from "./lib/types";
+import type {
+  ComposeAction, LabelInfo, MessageRow, ResolvedSignature, SignatureConfig, StoredMessage,
+} from "./lib/types";
 
 type Tab = "mail" | "rules" | "mime" | "sqlite";
+type SortKey = "from" | "subject" | "date";
 
 let config: SignatureConfig = structuredClone(defaultConfig) as SignatureConfig;
 const state = {
   activeTab: "mail" as Tab,
   activeLabel: "INBOX",
-  selectedThreadId: null as number | null,
+  rows: [] as MessageRow[],
+  selectedId: null as number | null,
+  /** The message shown in the preview; reply/forward act on it. */
+  current: null as StoredMessage | null,
+  sort: { key: "date" as SortKey, dir: "desc" as "asc" | "desc" },
   action: "compose" as ComposeAction,
   /** Message the composer replies to / forwards. */
   parent: null as StoredMessage | null,
@@ -28,18 +35,21 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => {
 const input = (id: string) => $<HTMLInputElement>(id);
 
 const ownEmails = () => new Set(Object.values(config.aliases).map((a) => a.email.toLowerCase()));
-const lastMessageOf = async (thrid: number | null) =>
-  thrid === null ? null : (await backend.threadMessages(thrid)).at(-1) ?? null;
+const emailOnly = (addr: string) => (addr.match(/<([^>]+)>/)?.[1] ?? addr).trim();
+
+const LABEL_NAMES: Record<string, string> = { INBOX: "Odebrane", SENT: "Wysłane", STARRED: "Oznaczone gwiazdką" };
+const labelName = (l: string) => LABEL_NAMES[l] ?? l;
+/** System folders first, user labels after, like the folder tree of The Bat!. */
+const LABEL_ORDER = ["INBOX", "STARRED", "SENT"];
 
 /** Time today, otherwise the date. */
 function formatDate(ts: number): string {
   const d = new Date(ts * 1000);
-  const now = new Date();
-  return d.toDateString() === now.toDateString()
+  return d.toDateString() === new Date().toDateString()
     ? d.toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" })
     : d.toLocaleDateString("pl-PL", { day: "numeric", month: "short" });
 }
-const emailOnly = (addr: string) => (addr.match(/<([^>]+)>/)?.[1] ?? addr).trim();
+const fromLabel = (r: { from_name: string; from_email: string }) => r.from_name || r.from_email;
 
 // ---------- composer ----------
 
@@ -77,11 +87,29 @@ function setAction(act: ComposeAction): void {
   void updateComposerPreview();
 }
 
+function openComposer(): void {
+  switchTab("mail");
+  $("composer-pane").classList.remove("hidden");
+  $("comp-body").focus();
+}
+function closeComposer(): void {
+  $("composer-pane").classList.add("hidden");
+}
+
 const withPrefix = (prefix: string, subject: string) =>
   new RegExp(`^${prefix}:`, "i").test(subject) ? subject : `${prefix}: ${subject}`;
 
-async function startReply(all: boolean): Promise<void> {
-  const parent = await lastMessageOf(state.selectedThreadId);
+function startNew(): void {
+  state.parent = null;
+  input("comp-to").value = "";
+  input("comp-subject").value = "";
+  input("comp-body").value = "";
+  setAction("compose");
+  openComposer();
+}
+
+function startReply(all: boolean): void {
+  const parent = state.current;
   if (!parent) return;
   state.parent = parent;
   const own = ownEmails();
@@ -94,16 +122,20 @@ async function startReply(all: boolean): Promise<void> {
   }
   input("comp-to").value = recipients.join(", ");
   input("comp-subject").value = withPrefix("Re", parent.subject);
+  input("comp-body").value = "";
   setAction(all ? "reply_all" : "reply");
+  openComposer();
 }
 
-async function startForward(): Promise<void> {
-  const parent = await lastMessageOf(state.selectedThreadId);
+function startForward(): void {
+  const parent = state.current;
   if (!parent) return;
   state.parent = parent;
   input("comp-to").value = "";
   input("comp-subject").value = withPrefix("Fwd", parent.subject);
+  input("comp-body").value = "";
   setAction("forward");
+  openComposer();
 }
 
 function currentMime(): string {
@@ -121,7 +153,7 @@ function currentMime(): string {
     bodyHtml: html`<div>${body}</div>`.value.replace(/\n/g, "<br>") +
       (res ? `\n<div data-sig-id="${res.signature_id}">${res.html}</div>` : ""),
     inReplyTo: parent?.rfc_message_id,
-    references: parent?.references,
+    references: parent ? [...parent.references, parent.rfc_message_id] : undefined,
   });
 }
 
@@ -146,67 +178,101 @@ async function sendSimulated(): Promise<void> {
   $("comp-status").textContent = `Zapisano w kolejce wysyłki (outbox #${id}, reguła: ${res?.rule_id ?? "domyślna"}). SMTP dojdzie razem z logowaniem do Gmaila.`;
 }
 
-// ---------- lists & reader ----------
+// ---------- folder tree, message table, preview ----------
 
-async function renderCounts(): Promise<void> {
-  const [unread, starred, sent] = await Promise.all([
-    backend.unreadCounts(), backend.listThreads("STARRED"), backend.listThreads("SENT"),
-  ]);
-  $("count-INBOX").textContent = String(unread.find((c) => c.label === "INBOX")?.count ?? 0);
-  $("count-STARRED").textContent = String(starred.length);
-  $("count-SENT").textContent = String(sent.length);
+async function renderFolders(): Promise<void> {
+  const labels = await backend.listLabels();
+  const rank = (l: LabelInfo) => { const i = LABEL_ORDER.indexOf(l.label); return i < 0 ? LABEL_ORDER.length : i; };
+  const sorted = [...labels].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, "pl"));
+  const known = new Set(sorted.map((l) => l.label));
+  const all: LabelInfo[] = LABEL_ORDER.filter((l) => !known.has(l)).map((label) => ({ label, total: 0, unread: 0 })).concat(sorted)
+    .sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, "pl"));
+  $("folder-tree").innerHTML = all.map((l) => html`
+    <button data-label="${l.label}" class="folder-btn w-full flex items-center justify-between px-2.5 py-1.5 rounded-md ${l.label === state.activeLabel ? "bg-blue-100/70 text-blue-900 font-medium" : "text-slate-700 hover:bg-slate-200/60"}">
+      <span class="truncate">${labelName(l.label)}</span>
+      <span class="text-[11px] ${l.unread ? "font-semibold text-blue-700" : "text-slate-400"}">${l.unread ? l.unread : l.total}</span>
+    </button>`.value).join("");
 }
 
-async function renderThreadList(): Promise<void> {
-  const container = $("thread-list");
-  const threads = await backend.listThreads(state.activeLabel, input("search-input").value);
-  if (!threads.length) {
-    container.innerHTML = `<div class="p-4 text-xs text-slate-400 text-center">Brak wątków.</div>`;
-    return;
+function sortedRows(): MessageRow[] {
+  const { key, dir } = state.sort;
+  const val = (r: MessageRow) => (key === "date" ? r.date_ts : key === "from" ? fromLabel(r).toLowerCase() : r.subject.toLowerCase());
+  const m = dir === "asc" ? 1 : -1;
+  return [...state.rows].sort((a, b) => {
+    const x = val(a), y = val(b);
+    return (x < y ? -1 : x > y ? 1 : 0) * m || b.id - a.id;
+  });
+}
+
+function renderTable(): void {
+  const rows = sortedRows();
+  document.querySelectorAll<HTMLElement>(".sort-th").forEach((th) => {
+    const active = th.dataset.sort === state.sort.key;
+    th.setAttribute("aria-sort", active ? (state.sort.dir === "asc" ? "ascending" : "descending") : "none");
+    th.dataset.arrow = active ? (state.sort.dir === "asc" ? " ▲" : " ▼") : "";
+    th.textContent = (th.textContent ?? "").replace(/ [▲▼]$/, "") + th.dataset.arrow;
+  });
+  $("msg-rows").innerHTML = rows.length
+    ? rows.map((r) => html`
+      <tr data-id="${r.id}" class="cursor-pointer ${r.id === state.selectedId ? "bg-blue-600 text-white" : r.seen ? "text-slate-700 hover:bg-slate-50" : "font-bold text-slate-900 hover:bg-slate-50"}">
+        <td class="px-2 py-1 text-center"><button data-star="${r.id}" data-starred="${r.starred}" aria-label="Gwiazdka" class="leading-none ${r.starred ? "text-amber-400" : r.id === state.selectedId ? "text-white/50" : "text-slate-300 hover:text-amber-400"}">★</button></td>
+        <td class="text-center">${r.has_attachments ? "📎" : ""}</td>
+        <td class="px-2 py-1 truncate max-w-0">${fromLabel(r)}</td>
+        <td class="px-2 py-1 truncate max-w-0">${r.subject}</td>
+        <td class="px-2 py-1 whitespace-nowrap ${r.id === state.selectedId ? "text-white/80" : "text-slate-500"}">${formatDate(r.date_ts)}</td>
+      </tr>`.value).join("")
+    : `<tr><td colspan="5" class="p-6 text-center text-slate-400">Brak wiadomości.</td></tr>`;
+  for (const id of ["btn-reply", "btn-reply-all", "btn-forward"]) $<HTMLButtonElement>(id).disabled = !state.current;
+}
+
+async function refreshList(): Promise<void> {
+  state.rows = await backend.listMessages(state.activeLabel, input("search-input").value);
+  if (state.selectedId !== null && !state.rows.some((r) => r.id === state.selectedId)) {
+    state.selectedId = null;
+    state.current = null;
+    renderReader();
   }
-  container.innerHTML = threads.map((t) => html`
-    <div data-thread="${t.gm_thrid}" class="p-3 cursor-pointer transition ${t.gm_thrid === state.selectedThreadId ? "bg-blue-50 border-l-2 border-blue-600" : "hover:bg-slate-50"}">
-      <div class="flex items-center justify-between gap-2">
-        <span class="text-xs truncate ${t.unread ? "font-bold text-slate-900" : "font-medium text-slate-700"}">${t.subject}${t.message_count > 1 ? ` (${t.message_count})` : ""}</span>
-        <span class="text-[10px] text-slate-400 shrink-0">${formatDate(t.last_date_ts)}</span>
-      </div>
-      <div class="flex items-center justify-between mt-1 gap-2">
-        <p class="text-[11px] text-slate-500 truncate">${t.snippet}</p>
-        <button class="star-btn text-sm leading-none ${t.starred ? "text-amber-400" : "text-slate-300 hover:text-amber-400"}" data-star="${t.gm_thrid}" data-starred="${t.starred}" aria-label="Gwiazdka">★</button>
-      </div>
-    </div>`.value).join("");
+  renderTable();
 }
 
-async function renderReader(): Promise<void> {
-  const thrid = state.selectedThreadId;
-  const msgs = thrid === null ? [] : await backend.threadMessages(thrid);
-  const has = msgs.length > 0;
-  $("reader-empty").classList.toggle("hidden", has);
-  $("reader-content").classList.toggle("hidden", !has);
-  if (!has) return;
-  $("reader-subject").textContent = msgs[0].subject;
-  $("reader-meta").textContent = `Wątek: ${thrid} • Wiadomości: ${msgs.length}`;
-  $("reader-messages").innerHTML = msgs.map((m) => html`
-    <div class="p-3.5 rounded-lg border border-slate-200 bg-slate-50/60">
-      <div class="flex items-center justify-between text-xs mb-2">
-        <span class="font-semibold text-slate-800">${m.from_name} <span class="font-normal text-slate-500">&lt;${m.from_email}&gt;</span></span>
-        <span class="text-[10px] text-slate-400">${new Date(m.date_ts * 1000).toLocaleString("pl-PL")}</span>
-      </div>
-      <div class="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">${m.body_text}</div>
-      <div class="mono text-[10px] text-slate-400 mt-2">${m.rfc_message_id}</div>
-    </div>`.value).join("");
+function renderReader(): void {
+  const m = state.current;
+  $("reader-empty").classList.toggle("hidden", !!m);
+  $("reader-content").classList.toggle("hidden", !m);
+  if (!m) return;
+  $("reader-subject").textContent = m.subject;
+  const fields: [string, string][] = [
+    ["Od", m.from_name ? `${m.from_name} <${m.from_email}>` : m.from_email],
+    ["Do", m.to.join(", ")],
+    ...(m.cc.length ? [["DW", m.cc.join(", ")] as [string, string]] : []),
+    ["Data", new Date(m.date_ts * 1000).toLocaleString("pl-PL")],
+  ];
+  $("reader-headers").innerHTML = fields.map(([k, v]) => html`<dt class="text-slate-400">${k}:</dt><dd class="text-slate-800 break-words">${v}</dd>`.value).join("");
+  $("reader-body").textContent = m.body_text;
+  $("reader-meta").textContent = `${m.rfc_message_id} • wątek ${m.gm_thrid}`;
 }
 
-async function renderSqlite(): Promise<void> {
-  const rows = await backend.outbox();
-  $("sqlite-tables").innerHTML = html`
-    <div class="bg-white border border-slate-200 rounded-lg overflow-hidden">
-      <div class="px-3 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
-        <span class="mono text-xs font-semibold text-slate-800">outbox_mutations</span>
-        <span class="text-[11px] text-slate-500">${rows.length} rekordów</span>
-      </div>
-      <pre class="p-3 text-[11px] mono text-slate-700 overflow-x-auto max-h-96">${JSON.stringify(rows, null, 2)}</pre>
-    </div>`.value;
+async function selectMessage(id: number): Promise<void> {
+  state.selectedId = id;
+  state.current = await backend.getMessage(id);
+  if (state.current && !state.current.seen) {
+    await backend.setMessageSeen(id, true);
+    state.current.seen = true;
+    const row = state.rows.find((r) => r.id === id);
+    if (row) row.seen = true;
+  }
+  renderTable();
+  renderReader();
+  $("msg-rows").querySelector(`tr[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
+  void renderFolders();
+}
+
+async function selectLabel(label: string): Promise<void> {
+  state.activeLabel = label;
+  state.selectedId = null;
+  state.current = null;
+  renderReader();
+  await Promise.all([renderFolders(), refreshList()]);
 }
 
 function switchTab(tab: Tab): void {
@@ -222,54 +288,79 @@ function switchTab(tab: Tab): void {
   if (tab === "rules") $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
 }
 
+async function renderSqlite(): Promise<void> {
+  const rows = await backend.outbox();
+  $("sqlite-tables").innerHTML = html`
+    <div class="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <div class="px-3 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
+        <span class="mono text-xs font-semibold text-slate-800">outbox_mutations</span>
+        <span class="text-[11px] text-slate-500">${rows.length} rekordów</span>
+      </div>
+      <pre class="p-3 text-[11px] mono text-slate-700 overflow-x-auto max-h-96">${JSON.stringify(rows, null, 2)}</pre>
+    </div>`.value;
+}
+
 // ---------- wiring ----------
 
 document.querySelectorAll<HTMLElement>(".tab-btn").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab as Tab)));
-document.querySelectorAll<HTMLElement>(".label-btn").forEach((btn) => btn.addEventListener("click", () => {
-  state.activeLabel = btn.dataset.label ?? "INBOX";
-  document.querySelectorAll<HTMLElement>(".label-btn").forEach((b) => {
-    b.className = b === btn
-      ? "label-btn w-full flex items-center justify-between px-2.5 py-1.5 rounded-md bg-blue-100/70 text-blue-900 font-medium"
-      : "label-btn w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-slate-700 hover:bg-slate-200/60";
-  });
-  void renderThreadList();
-}));
 
-$("thread-list").addEventListener("click", (e) => {
+$("folder-tree").addEventListener("click", (e) => {
+  const label = (e.target as HTMLElement).closest<HTMLElement>("[data-label]")?.dataset.label;
+  if (label) void selectLabel(label);
+});
+
+$("msg-rows").addEventListener("click", (e) => {
   void (async () => {
     const target = e.target as HTMLElement;
     const star = target.closest<HTMLElement>("[data-star]");
     if (star) {
-      await backend.setThreadStarred(Number(star.dataset.star), star.dataset.starred !== "true");
-      await Promise.all([renderCounts(), renderThreadList()]);
+      const id = Number(star.dataset.star);
+      await backend.setMessageStarred(id, star.dataset.starred !== "true");
+      await Promise.all([renderFolders(), refreshList()]);
       return;
     }
-    const id = target.closest<HTMLElement>("[data-thread]")?.dataset.thread;
-    if (!id) return;
-    state.selectedThreadId = Number(id);
-    await backend.setThreadSeen(state.selectedThreadId, true);
-    await Promise.all([renderCounts(), renderThreadList(), renderReader()]);
+    const id = target.closest<HTMLElement>("[data-id]")?.dataset.id;
+    if (id) await selectMessage(Number(id));
   })();
 });
 
+document.querySelectorAll<HTMLElement>(".sort-th").forEach((th) => th.addEventListener("click", () => {
+  const key = th.dataset.sort as SortKey;
+  state.sort = { key, dir: state.sort.key === key && state.sort.dir === "asc" ? "desc" : key === "date" ? "desc" : "asc" };
+  renderTable();
+}));
+
+/** Arrow keys move through the list; shortcuts take Cmd on macOS and Ctrl elsewhere. */
+document.addEventListener("keydown", (e) => {
+  const mod = e.metaKey || e.ctrlKey;
+  const typing = (e.target as HTMLElement).closest("input, textarea, select") !== null;
+  if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); startNew(); return; }
+  if (mod && e.key.toLowerCase() === "r") { e.preventDefault(); startReply(e.shiftKey); return; }
+  if (mod && e.key.toLowerCase() === "j") { e.preventDefault(); startForward(); return; }
+  if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); input("search-input").focus(); return; }
+  if (e.key === "Escape" && !$("composer-pane").classList.contains("hidden")) { closeComposer(); return; }
+  if (typing || state.activeTab !== "mail" || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+  e.preventDefault();
+  const rows = sortedRows();
+  if (!rows.length) return;
+  const i = rows.findIndex((r) => r.id === state.selectedId);
+  const next = e.key === "ArrowDown" ? Math.min(i + 1, rows.length - 1) : Math.max(i < 0 ? 0 : i - 1, 0);
+  void selectMessage(rows[next].id);
+});
+
 document.querySelectorAll<HTMLElement>(".action-pill").forEach((p) => p.addEventListener("click", () => setAction(p.dataset.action as ComposeAction)));
-input("search-input").addEventListener("input", () => void renderThreadList());
+input("search-input").addEventListener("input", () => void refreshList());
 ["comp-from", "comp-to", "comp-subject", "comp-body"].forEach((id) => $(id).addEventListener("input", () => void updateComposerPreview()));
 $("sidebar-alias").addEventListener("change", (e) => {
   input("comp-from").value = (e.target as HTMLSelectElement).value;
   void updateComposerPreview();
 });
 
-$("btn-compose-new").addEventListener("click", () => {
-  switchTab("mail");
-  state.parent = null;
-  input("comp-subject").value = "";
-  setAction("compose");
-  $("comp-body").focus();
-});
-$("btn-reply").addEventListener("click", () => void startReply(false));
-$("btn-reply-all").addEventListener("click", () => void startReply(true));
-$("btn-forward").addEventListener("click", () => void startForward());
+$("btn-compose-new").addEventListener("click", startNew);
+$("btn-close-composer").addEventListener("click", closeComposer);
+$("btn-reply").addEventListener("click", () => startReply(false));
+$("btn-reply-all").addEventListener("click", () => startReply(true));
+$("btn-forward").addEventListener("click", startForward);
 
 $("btn-inspect-mime").addEventListener("click", () => switchTab("mime"));
 $("btn-mime-raw").addEventListener("click", () => { state.mimeMode = "raw"; renderMimeInspector(); });
@@ -292,7 +383,5 @@ $("btn-apply-rules").addEventListener("click", () => {
 $("btn-send-msg").addEventListener("click", () => void sendSimulated());
 
 $("comp-status").title = `Silnik reguł: ${runtimeName()}`;
-void renderCounts();
-void renderThreadList();
-void renderReader();
+void Promise.all([renderFolders(), refreshList()]);
 void updateComposerPreview();

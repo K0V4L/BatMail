@@ -1,7 +1,7 @@
 use batmail_core::{
     demo::{DemoServer, ALL_MAIL, DEMO_ACCOUNT},
     signatures::{self, ComposeContext, ResolvedSignature, SignatureConfig},
-    store::{Store, StoredMessage, ThreadSummary},
+    store::{LabelInfo, MessageRow, Store, StoredMessage},
     sync::sync_folder,
 };
 use serde::Serialize;
@@ -19,12 +19,6 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-#[derive(Serialize)]
-struct LabelCount {
-    label: String,
-    count: i64,
-}
-
 /// Picks and renders the signature for the message being composed.
 #[tauri::command]
 fn resolve_signature(
@@ -35,52 +29,54 @@ fn resolve_signature(
 }
 
 #[tauri::command]
-fn list_threads(
+fn list_messages(
     state: State<AppState>,
     label: String,
     query: Option<String>,
-) -> CmdResult<Vec<ThreadSummary>> {
+) -> CmdResult<Vec<MessageRow>> {
     let store = state.store.lock().map_err(err)?;
     store
-        .list_threads(state.account_id, &label, query.as_deref(), 500)
+        .list_messages(state.account_id, &label, query.as_deref(), 1000)
         .map_err(err)
 }
 
 #[tauri::command]
-fn thread_messages(state: State<AppState>, gm_thrid: i64) -> CmdResult<Vec<StoredMessage>> {
-    let store = state.store.lock().map_err(err)?;
-    store
-        .thread_messages(state.account_id, gm_thrid)
-        .map_err(err)
-}
-
-#[tauri::command]
-fn unread_counts(state: State<AppState>) -> CmdResult<Vec<LabelCount>> {
-    let store = state.store.lock().map_err(err)?;
-    let counts = store.unread_counts(state.account_id).map_err(err)?;
-    Ok(counts
-        .into_iter()
-        .map(|(label, count)| LabelCount { label, count })
-        .collect())
-}
-
-#[tauri::command]
-fn set_thread_seen(state: State<AppState>, gm_thrid: i64, seen: bool) -> CmdResult<()> {
+fn list_labels(state: State<AppState>) -> CmdResult<Vec<LabelInfo>> {
     state
         .store
         .lock()
         .map_err(err)?
-        .set_thread_seen(state.account_id, gm_thrid, seen)
+        .list_labels(state.account_id)
         .map_err(err)
 }
 
 #[tauri::command]
-fn set_thread_starred(state: State<AppState>, gm_thrid: i64, starred: bool) -> CmdResult<()> {
+fn get_message(state: State<AppState>, id: i64) -> CmdResult<Option<StoredMessage>> {
     state
         .store
         .lock()
         .map_err(err)?
-        .set_thread_starred(state.account_id, gm_thrid, starred)
+        .get_message(state.account_id, id)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn set_message_seen(state: State<AppState>, id: i64, seen: bool) -> CmdResult<()> {
+    state
+        .store
+        .lock()
+        .map_err(err)?
+        .set_seen(id, seen)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn set_message_starred(state: State<AppState>, id: i64, starred: bool) -> CmdResult<()> {
+    state
+        .store
+        .lock()
+        .map_err(err)?
+        .set_message_starred(id, starred)
         .map_err(err)
 }
 
@@ -136,11 +132,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             resolve_signature,
-            list_threads,
-            thread_messages,
-            unread_counts,
-            set_thread_seen,
-            set_thread_starred,
+            list_messages,
+            list_labels,
+            get_message,
+            set_message_seen,
+            set_message_starred,
             queue_send,
             outbox
         ])

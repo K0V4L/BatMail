@@ -1,6 +1,6 @@
 // In-memory stand-in for the Rust store, used only when the UI runs in a plain browser (`npm run dev`).
 // Same data as crates/batmail-core/src/demo.rs.
-import type { LabelCount, OutboxEntry, StoredMessage, ThreadSummary } from "./types";
+import type { LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
 
 interface MockMessage extends StoredMessage { labels: string[] }
 
@@ -26,39 +26,37 @@ const messages: MockMessage[] = [
 const outboxRows: OutboxEntry[] = [];
 const fold = (s: string) => s.replace(/[łŁ]/g, "l").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
-function threads(label: string, query?: string): ThreadSummary[] {
-  const q = fold((query ?? "").trim());
-  const by = new Map<number, MockMessage[]>();
-  for (const x of messages) {
-    if (label === "STARRED" ? !x.starred : !x.labels.includes(label)) continue;
-    if (q && !q.split(/\s+/).every((w) => fold(`${x.subject} ${x.from_name} ${x.from_email} ${x.body_text}`).includes(w))) continue;
-    by.set(x.gm_thrid, [...(by.get(x.gm_thrid) ?? []), x]);
-  }
-  return [...by.entries()].map(([thr]) => {
-    const all = messages.filter((x) => x.gm_thrid === thr).sort((a, b) => a.date_ts - b.date_ts);
-    const last = all[all.length - 1];
-    return {
-      gm_thrid: thr, subject: all[0].subject, snippet: last.body_text.split(/\s+/).join(" ").slice(0, 120),
-      last_date_ts: last.date_ts, message_count: all.length, unread: all.some((x) => !x.seen),
-      starred: all.some((x) => x.starred), labels: [...new Set(all.flatMap((x) => x.labels))].sort(),
-    };
-  }).sort((a, b) => b.last_date_ts - a.last_date_ts);
-}
+const matches = (x: MockMessage, label: string, q: string) =>
+  (label === "STARRED" ? x.starred : x.labels.includes(label)) &&
+  (!q || q.split(/\s+/).every((w) => fold(`${x.subject} ${x.from_name} ${x.from_email} ${x.body_text}`).includes(w)));
+
+const snippet = (x: MockMessage) => x.body_text.split(/\s+/).join(" ").slice(0, 120);
 
 export const mockBackend = {
-  async listThreads(label: string, query?: string) { return threads(label, query); },
-  async threadMessages(thr: number): Promise<StoredMessage[]> {
-    return messages.filter((x) => x.gm_thrid === thr).sort((a, b) => a.date_ts - b.date_ts);
+  async listMessages(label: string, query?: string): Promise<MessageRow[]> {
+    const q = fold((query ?? "").trim());
+    return messages
+      .filter((x) => matches(x, label, q))
+      .sort((a, b) => b.date_ts - a.date_ts || b.id - a.id)
+      .map((x) => ({
+        id: x.id, gm_thrid: x.gm_thrid, from_name: x.from_name, from_email: x.from_email, subject: x.subject,
+        date_ts: x.date_ts, snippet: snippet(x), has_attachments: x.has_attachments, seen: x.seen, starred: x.starred,
+      }));
   },
-  async unreadCounts(): Promise<LabelCount[]> {
-    const labels = new Set(messages.flatMap((x) => x.labels));
-    return [...labels].sort().map((label) => ({
-      label,
-      count: new Set(messages.filter((x) => !x.seen && x.labels.includes(label)).map((x) => x.gm_thrid)).size,
-    })).filter((c) => c.count > 0);
+  async listLabels(): Promise<LabelInfo[]> {
+    const labels = [...new Set(messages.flatMap((x) => x.labels))].sort();
+    const starred = messages.filter((x) => x.starred);
+    return [
+      ...labels.map((label) => {
+        const ms = messages.filter((x) => x.labels.includes(label));
+        return { label, total: ms.length, unread: ms.filter((x) => !x.seen).length };
+      }),
+      { label: "STARRED", total: starred.length, unread: starred.filter((x) => !x.seen).length },
+    ];
   },
-  async setThreadSeen(thr: number, seen: boolean) { messages.filter((x) => x.gm_thrid === thr).forEach((x) => (x.seen = seen)); },
-  async setThreadStarred(thr: number, starred: boolean) { messages.filter((x) => x.gm_thrid === thr).forEach((x) => (x.starred = starred)); },
+  async getMessage(id: number): Promise<StoredMessage | null> { return messages.find((x) => x.id === id) ?? null; },
+  async setMessageSeen(id: number, seen: boolean) { const x = messages.find((m) => m.id === id); if (x) x.seen = seen; },
+  async setMessageStarred(id: number, starred: boolean) { const x = messages.find((m) => m.id === id); if (x) x.starred = starred; },
   async queueSend(payloadJson: string) {
     const id = outboxRows.length + 1;
     outboxRows.push({ id, kind: "send_message", payload: JSON.parse(payloadJson) });

@@ -147,4 +147,42 @@ mod tests {
             2
         );
     }
+
+    #[test]
+    fn message_rows_labels_and_single_message() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
+        sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+
+        let rows = store.list_messages(acc, "INBOX", None, 50).unwrap();
+        assert_eq!(rows.len(), 4, "one row per message, not per thread");
+        assert!(
+            rows.windows(2).all(|w| w[0].date_ts >= w[1].date_ts),
+            "newest first"
+        );
+        assert_eq!(
+            store
+                .list_messages(acc, "INBOX", Some("wycen"), 50)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let labels = store.list_labels(acc).unwrap();
+        let inbox = labels.iter().find(|l| l.label == "INBOX").unwrap();
+        assert_eq!((inbox.total, inbox.unread), (4, 2));
+        assert_eq!(
+            labels.iter().find(|l| l.label == "STARRED").unwrap().total,
+            1
+        );
+
+        let id = rows[0].id;
+        let msg = store.get_message(acc, id).unwrap().unwrap();
+        assert_eq!(msg.id, id);
+        assert!(store.get_message(acc, 9999).unwrap().is_none());
+        store.set_seen(id, true).unwrap();
+        store.set_message_starred(id, true).unwrap();
+        let again = store.list_messages(acc, "STARRED", None, 50).unwrap();
+        assert!(again.iter().any(|r| r.id == id && r.seen));
+    }
 }
