@@ -300,4 +300,65 @@ mod tests {
             .unwrap()
             .is_empty());
     }
+
+    #[test]
+    fn saved_contacts_crud_and_suggestions() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
+        sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+        let own = vec![DEMO_ACCOUNT.to_string()];
+
+        let c = store
+            .save_contact(
+                acc,
+                None,
+                " Ania N. ",
+                "ANNA.NOWAK@klient.pl",
+                "kluczowa klientka",
+            )
+            .unwrap();
+        assert_eq!(c.name, "Ania N.");
+        // The same address as seen in mail: one entry, saved name wins, saved ranks first.
+        let sug = store.suggest_contacts(acc, "anna", &own, 10).unwrap();
+        assert_eq!(
+            sug.iter()
+                .filter(|s| s.email.eq_ignore_ascii_case("anna.nowak@klient.pl"))
+                .count(),
+            1
+        );
+        assert!(sug[0].saved && sug[0].name == "Ania N.");
+
+        // A contact nobody wrote to yet is suggested too.
+        store
+            .save_contact(acc, None, "Zenon Nowy", "zenon@nowy.pl", "")
+            .unwrap();
+        assert_eq!(
+            store.suggest_contacts(acc, "zen", &own, 10).unwrap()[0].email,
+            "zenon@nowy.pl"
+        );
+
+        // Validation and uniqueness (case-insensitive).
+        assert!(store.save_contact(acc, None, "x", "bez-malpy", "").is_err());
+        assert!(store.save_contact(acc, None, "x", "a b@c.pl", "").is_err());
+        assert!(store
+            .save_contact(acc, None, "Dup", "anna.nowak@KLIENT.pl", "")
+            .is_err());
+
+        // Edit keeps the id; renaming onto another contact's address is refused.
+        let edited = store
+            .save_contact(acc, Some(c.id), "Anna Nowak", "anna.nowak@klient.pl", "")
+            .unwrap();
+        assert_eq!(edited.id, c.id);
+        assert!(store
+            .save_contact(acc, Some(c.id), "Anna", "zenon@nowy.pl", "")
+            .is_err());
+        assert!(store
+            .save_contact(acc, Some(9999), "?", "kto@gdzies.pl", "")
+            .is_err());
+
+        let list = store.list_contacts(acc).unwrap();
+        assert_eq!(list.len(), 2);
+        store.delete_contact(acc, c.id).unwrap();
+        assert_eq!(store.list_contacts(acc).unwrap().len(), 1);
+    }
 }

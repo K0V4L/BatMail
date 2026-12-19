@@ -2,15 +2,16 @@ import "./styles.css";
 import defaultConfig from "./lib/default-config.json";
 import { withSignature } from "./lib/compose";
 import { backend, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
+import { mountFilterEditor, newFilter } from "./filter-editor";
 import { html } from "./lib/html";
 import { buildMime, toBase64Url } from "./lib/mime";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
-  ComposeAction, Contact, LabelInfo, MessageRow, ResolvedSignature, SignatureConfig, StoredMessage,
+  ComposeAction, Contact, FilterDef, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage,
 } from "./lib/types";
 
-type Tab = "mail" | "rules" | "mime" | "sqlite";
+type Tab = "mail" | "contacts" | "rules" | "mime" | "sqlite";
 type SortKey = "from" | "subject" | "date";
 
 let config: SignatureConfig = structuredClone(defaultConfig) as SignatureConfig;
@@ -142,7 +143,8 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
     subject: input("comp-subject").value,
     ...nowParts(),
   };
-  const template = config.templates?.[action] ?? `%Cursor\n\n${SIGNATURE_MARKER}`;
+  const template =
+    config.alias_templates?.[input("comp-from").value]?.[action] ?? config.templates?.[action] ?? `%Cursor\n\n${SIGNATURE_MARKER}`;
   const { text, cursor } = await expandTemplate(template, ctx);
   const body = $<HTMLTextAreaElement>("comp-body");
   body.value = text;
@@ -328,13 +330,14 @@ async function selectLabel(label: string): Promise<void> {
 
 function switchTab(tab: Tab): void {
   state.activeTab = tab;
-  (["mail", "rules", "mime", "sqlite"] as Tab[]).forEach((id) => $(`view-${id}`).classList.toggle("hidden", id !== tab));
+  (["mail", "contacts", "rules", "mime", "sqlite"] as Tab[]).forEach((id) => $(`view-${id}`).classList.toggle("hidden", id !== tab));
   document.querySelectorAll<HTMLElement>(".tab-btn").forEach((btn) => {
     btn.className = btn.dataset.tab === tab
       ? "tab-btn px-3 py-1 rounded-md bg-white text-slate-900 shadow-sm"
       : "tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900";
   });
   if (tab === "mime") renderMimeInspector();
+  if (tab === "contacts") void renderContacts();
   if (tab === "sqlite") void renderSqlite();
   if (tab === "rules") {
     $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
@@ -435,37 +438,82 @@ $("btn-apply-rules").addEventListener("click", () => {
     err.classList.remove("hidden");
   }
 });
+// ----- address book -----
+
+let editingContact: number | null = null;
+
+function fillContactForm(c: SavedContact | null): void {
+  editingContact = c?.id ?? null;
+  input("contact-name").value = c?.name ?? "";
+  input("contact-email").value = c?.email ?? "";
+  $<HTMLTextAreaElement>("contact-note").value = c?.note ?? "";
+  $("contact-form-title").textContent = c ? "Edycja kontaktu" : "Nowy kontakt";
+  $("btn-contact-delete").classList.toggle("hidden", !c);
+}
+
+async function renderContacts(): Promise<void> {
+  const q = input("contact-filter").value.trim().toLowerCase();
+  const all = await backend.listContacts();
+  const list = all.filter((c) => !q || `${c.name} ${c.email}`.toLowerCase().includes(q));
+  $("contact-list").innerHTML = list.length ? list.map((c) => html`
+    <li data-contact="${c.id}" class="px-3 py-2 cursor-pointer hover:bg-slate-50 ${c.id === editingContact ? "bg-blue-50" : ""}">
+      <div class="font-medium text-slate-800 truncate">${c.name || c.email}</div>
+      <div class="text-slate-500 truncate">${c.name ? c.email : ""}${c.note ? ` · ${c.note}` : ""}</div>
+    </li>`.value).join("") : `<li class="p-4 text-center text-slate-400">${all.length ? "Brak wyników." : "Książka jest pusta."}</li>`;
+}
+
+async function saveContactFromForm(): Promise<void> {
+  const status = $("contact-status");
+  try {
+    const c = await backend.saveContact(editingContact, input("contact-name").value, input("contact-email").value, $<HTMLTextAreaElement>("contact-note").value);
+    fillContactForm(c);
+    status.textContent = "Zapisano.";
+    await renderContacts();
+  } catch (e) {
+    status.textContent = String(e instanceof Error ? e.message : e);
+  }
+}
+
+$("contact-filter").addEventListener("input", () => void renderContacts());
+$("btn-contact-new").addEventListener("click", () => { fillContactForm(null); $("contact-status").textContent = ""; void renderContacts(); input("contact-name").focus(); });
+$("btn-contact-save").addEventListener("click", () => void saveContactFromForm());
+$("btn-contact-delete").addEventListener("click", () => {
+  void (async () => {
+    if (editingContact === null) return;
+    await backend.deleteContact(editingContact);
+    fillContactForm(null);
+    $("contact-status").textContent = "Usunięto.";
+    await renderContacts();
+  })();
+});
+$("contact-list").addEventListener("click", (e) => {
+  void (async () => {
+    const id = Number((e.target as HTMLElement).closest<HTMLElement>("[data-contact]")?.dataset.contact);
+    const c = (await backend.listContacts()).find((x) => x.id === id);
+    if (c) { fillContactForm(c); $("contact-status").textContent = ""; await renderContacts(); }
+  })();
+});
+$("btn-add-contact").addEventListener("click", () => {
+  const m = state.current;
+  if (!m) return;
+  switchTab("contacts");
+  fillContactForm(null);
+  input("contact-name").value = m.from_name;
+  input("contact-email").value = m.from_email;
+  $("contact-status").textContent = "Uzupełnij i zapisz.";
+});
+
 // ----- Sorting Office list -----
 
-interface FilterLike {
-  id: string; name?: string; enabled?: boolean; mode?: string;
-  conditions?: Record<string, unknown>[]; actions?: Record<string, unknown>[];
-}
-const FIELD_PL: Record<string, string> = { from: "Od", recipients: "Odbiorcy", subject: "Temat", body: "Treść" };
-const OP_PL: Record<string, string> = { contains: "zawiera", equals: "jest równe", starts_with: "zaczyna się od", ends_with: "kończy się na" };
-const describeCondition = (c: Record<string, unknown>) =>
-  c.type === "has_attachment" ? (c.value === false ? "bez załącznika" : "z załącznikiem")
-    : `${c.negate ? "NIE: " : ""}${FIELD_PL[String(c.field)] ?? c.field} ${OP_PL[String(c.op)] ?? c.op} „${c.value}”`;
-const describeAction = (a: Record<string, unknown>) => ({
-  add_label: `etykieta ${a.label}`, remove_label: `zdejmij ${a.label}`, mark_read: "przeczytane", star: "gwiazdka", set_color: `kolor ${a.color}`,
-} as Record<string, string>)[String(a.type)] ?? String(a.type);
-
-function renderFilterList(): void {
-  const filters = (config.filters ?? []) as FilterLike[];
-  $("filter-list").innerHTML = filters.length ? filters.map((f, i) => html`
-    <li class="flex items-start gap-2">
-      <input type="checkbox" data-filter="${i}" ${f.enabled === false ? "" : "checked"} class="mt-0.5" aria-label="Włącz filtr ${f.name ?? f.id}" />
-      <span><strong>${f.name ?? f.id}</strong>
-        <span class="text-slate-500"> — jeśli ${f.mode === "any" ? "dowolny" : "wszystkie"}: ${(f.conditions ?? []).map(describeCondition).join("; ")} → ${(f.actions ?? []).map(describeAction).join(", ")}</span></span>
-    </li>`.value).join("") : `<li class="text-slate-400">Brak filtrów.</li>`;
-}
-$("filter-list").addEventListener("change", (e) => {
-  const box = e.target as HTMLInputElement;
-  const i = Number(box.dataset.filter);
-  const f = (config.filters as FilterLike[] | undefined)?.[i];
-  if (!f) return;
-  f.enabled = box.checked;
+const filterEditor = mountFilterEditor($("filter-list"), () => (config.filters ??= []) as FilterDef[], () => {
   $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
+});
+const renderFilterList = () => filterEditor.render();
+$("btn-filter-new").addEventListener("click", () => {
+  const list = (config.filters ??= []) as FilterDef[];
+  list.push(newFilter(list));
+  $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
+  renderFilterList();
 });
 
 // ----- import -----
@@ -506,7 +554,7 @@ async function showSuggestions(): Promise<void> {
   const box = $("to-suggestions");
   box.innerHTML = found.map((c) => html`
     <button type="button" role="option" data-email="${c.email}" class="w-full text-left px-2 py-1 text-xs hover:bg-blue-50 flex justify-between gap-2">
-      <span class="truncate">${c.name || c.email}</span><span class="text-slate-400 truncate">${c.name ? c.email : ""}</span>
+      <span class="truncate">${c.saved ? "★ " : ""}${c.name || c.email}</span><span class="text-slate-400 truncate">${c.name ? c.email : ""}</span>
     </button>`.value).join("");
   box.classList.toggle("hidden", found.length === 0);
 }

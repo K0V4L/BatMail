@@ -63,6 +63,14 @@ CREATE TABLE IF NOT EXISTS message_recipients (
     domain TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_recipients_message ON message_recipients(message_id);
+CREATE TABLE IF NOT EXISTS contacts (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    email TEXT NOT NULL COLLATE NOCASE,
+    name TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    UNIQUE (account_id, email)
+);
 CREATE TABLE IF NOT EXISTS outbox_mutations (
     id INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -77,7 +85,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 pub struct Store {
     conn: Connection,
@@ -723,6 +731,16 @@ pub struct Contact {
     pub email: String,
     /// How many messages mention this address as sender or recipient.
     pub count: i64,
+    /// Kept in the address book by the user (as opposed to only seen in mail).
+    pub saved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SavedContact {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    pub note: String,
 }
 
 impl Store {
@@ -742,15 +760,43 @@ impl Store {
                  SELECT r.email, r.name FROM message_recipients r JOIN messages m ON m.id = r.message_id WHERE m.account_id = ?1
              ) WHERE email <> '' GROUP BY lower(email) ORDER BY COUNT(*) DESC, email",
         )?;
-        let all = stmt
+        let mut all = stmt
             .query_map([account_id], |r| {
                 Ok(Contact {
                     name: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
                     email: r.get(1)?,
                     count: r.get(2)?,
+                    saved: false,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
+        // Saved contacts win over what mail says (their name is the user's choice) and rank first.
+        for c in self.list_contacts(account_id)? {
+            match all
+                .iter_mut()
+                .find(|m| m.email.eq_ignore_ascii_case(&c.email))
+            {
+                Some(m) => {
+                    m.saved = true;
+                    if !c.name.is_empty() {
+                        m.name = c.name;
+                    }
+                }
+                None => all.push(Contact {
+                    name: c.name,
+                    email: c.email,
+                    count: 0,
+                    saved: true,
+                }),
+            }
+        }
+        all.sort_by_key(|c| {
+            (
+                std::cmp::Reverse(c.saved),
+                std::cmp::Reverse(c.count),
+                c.email.to_lowercase(),
+            )
+        });
         let needle = norm(prefix.trim());
         let skip: Vec<String> = exclude.iter().map(|e| e.to_lowercase()).collect();
         Ok(all
@@ -766,5 +812,90 @@ impl Store {
             })
             .take(limit)
             .collect())
+    }
+}
+
+impl Store {
+    pub fn list_contacts(&self, account_id: i64) -> Result<Vec<SavedContact>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, email, note FROM contacts WHERE account_id = ?1 ORDER BY name COLLATE NOCASE, email",
+        )?;
+        let v = stmt
+            .query_map([account_id], |r| {
+                Ok(SavedContact {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    email: r.get(2)?,
+                    note: r.get(3)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(v)
+    }
+
+    /// Adds a contact (`id` None) or edits one. The address must look like one and be unique.
+    pub fn save_contact(
+        &self,
+        account_id: i64,
+        id: Option<i64>,
+        name: &str,
+        email: &str,
+        note: &str,
+    ) -> Result<SavedContact> {
+        let email = email.trim();
+        let valid = email.split_once('@').is_some_and(|(l, d)| {
+            !l.is_empty() && d.contains('.') && !email.contains(char::is_whitespace)
+        });
+        if !valid {
+            return Err(crate::Error::Invalid(format!(
+                "niepoprawny adres e-mail: „{email}”"
+            )));
+        }
+        let dup: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM contacts WHERE account_id = ?1 AND email = ?2",
+                params![account_id, email],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if dup.is_some_and(|d| Some(d) != id) {
+            return Err(crate::Error::Invalid(format!(
+                "kontakt {email} już istnieje"
+            )));
+        }
+        let id = match id {
+            Some(id) => {
+                let n = self.conn.execute(
+                    "UPDATE contacts SET name = ?3, email = ?4, note = ?5 WHERE id = ?1 AND account_id = ?2",
+                    params![id, account_id, name.trim(), email, note.trim()],
+                )?;
+                if n == 0 {
+                    return Err(crate::Error::Invalid("nie ma takiego kontaktu".into()));
+                }
+                id
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO contacts(account_id, email, name, note) VALUES (?1, ?2, ?3, ?4)",
+                    params![account_id, email, name.trim(), note.trim()],
+                )?;
+                self.conn.last_insert_rowid()
+            }
+        };
+        Ok(SavedContact {
+            id,
+            name: name.trim().to_string(),
+            email: email.to_string(),
+            note: note.trim().to_string(),
+        })
+    }
+
+    pub fn delete_contact(&self, account_id: i64, id: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM contacts WHERE id = ?1 AND account_id = ?2",
+            params![id, account_id],
+        )?;
+        Ok(())
     }
 }

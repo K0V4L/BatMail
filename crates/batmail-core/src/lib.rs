@@ -18,6 +18,8 @@ pub enum Error {
     Parse(String),
     #[error("mail server: {0}")]
     Server(String),
+    #[error("{0}")]
+    Invalid(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

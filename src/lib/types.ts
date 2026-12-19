@@ -28,6 +28,8 @@ export interface SignatureConfig {
   default_signature_id?: string;
   /** Message templates with %Macros, per compose action. */
   templates?: Templates;
+  /** Per-account overrides of `templates`, keyed by alias id; missing actions fall back to `templates`. */
+  alias_templates?: Record<string, Partial<Templates>>;
   /** Sorting Office filters; evaluated by the Rust core (see crates/batmail-core/src/filters.rs). */
   filters?: unknown[];
 }
@@ -74,4 +76,27 @@ export interface StoredMessage {
 }
 export interface OutboxEntry { id: number; kind: string; payload: unknown }
 export interface ImportReport { found: number; added: number; duplicates: number; skipped: number }
-export interface Contact { name: string; email: string; count: number }
+export interface Contact { name: string; email: string; count: number; saved: boolean }
+export interface SavedContact { id: number; name: string; email: string; note: string }
+
+// Sorting Office filter definitions, mirroring crates/batmail-core/src/filters.rs.
+export type FilterField = "from" | "recipients" | "subject" | "body";
+export type FilterOp = "contains" | "equals" | "starts_with" | "ends_with";
+export type FilterCondition =
+  | { type: "text"; field: FilterField; op: FilterOp; value: string; negate?: boolean }
+  | { type: "has_attachment"; value?: boolean };
+export type FilterAction =
+  | { type: "add_label"; label: string }
+  | { type: "remove_label"; label: string }
+  | { type: "mark_read" }
+  | { type: "star" }
+  | { type: "set_color"; color: string };
+export interface FilterDef {
+  id: string;
+  name?: string;
+  enabled?: boolean;
+  mode?: "all" | "any";
+  conditions: FilterCondition[];
+  actions: FilterAction[];
+  stop?: boolean;
+}
