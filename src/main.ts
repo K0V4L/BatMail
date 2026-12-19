@@ -4,6 +4,7 @@ import { withSignature } from "./lib/compose";
 import { backend, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
 import { mountFilterEditor, newFilter } from "./filter-editor";
 import { html } from "./lib/html";
+import { mountMenus, type MenuItem } from "./menus";
 import { buildMime, toBase64Url } from "./lib/mime";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
@@ -247,7 +248,7 @@ async function renderFolders(): Promise<void> {
   $("folder-tree").innerHTML = html`
     <div class="flex items-center px-2 py-1 font-semibold text-slate-900"><span class="flex-1 truncate">▾ ${acct}</span><span class="w-14 text-right">${sum.unread}</span><span class="w-14 text-right">${sum.total}</span></div>`.value
     + all.map((l) => html`
-    <button data-label="${l.label}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l.label === state.activeLabel ? "bg-sky-400/80 text-slate-900" : "text-slate-700 hover:bg-slate-200/60"} ${l.unread ? "font-semibold" : ""}">
+    <button data-label="${l.label}" style="${l.label !== state.activeLabel && folderColors[l.label] && FOLDER_COLORS[folderColors[l.label]] ? `background:${FOLDER_COLORS[folderColors[l.label]][1]};color:#1b1b1b` : ""}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l.label === state.activeLabel ? "bg-sky-400/80 text-slate-900" : "text-slate-700 hover:bg-slate-200/60"} ${l.unread ? "font-semibold" : ""}">
       <span class="flex-1 truncate text-left">${icon(l.label)} ${labelName(l.label)}</span>
       <span class="w-14 text-right">${l.unread || ""}</span><span class="w-14 text-right opacity-70">${l.total}</span>
     </button>`.value).join("");
@@ -261,6 +262,16 @@ function sortedRows(): MessageRow[] {
     const x = val(a), y = val(b);
     return (x < y ? -1 : x > y ? 1 : 0) * m || b.id - a.id;
   });
+}
+
+const FOLDER_COLORS: Record<string, [string, string]> = {
+  pink: ["Różowy", "#e8a0a0"], blue: ["Niebieski", "#8ec5f5"], purple: ["Fioletowy", "#c9a0dc"], green: ["Zielony", "#9ad3a0"], yellow: ["Żółty", "#e6d68a"],
+};
+const folderColors: Record<string, string> = (() => { try { return JSON.parse(localStorage.getItem("batmail.folderColors") ?? "{}"); } catch { return {}; } })();
+function setFolderColor(label: string, color: string | null): void {
+  if (color) folderColors[label] = color; else delete folderColors[label];
+  try { localStorage.setItem("batmail.folderColors", JSON.stringify(folderColors)); } catch { /* storage unavailable */ }
+  void renderFolders();
 }
 
 const AVATAR_COLORS = ["#c0392b", "#2980b9", "#27ae60", "#8e44ad", "#d68910", "#16a085", "#7f8c8d"];
@@ -608,3 +619,50 @@ $("btn-send-msg").addEventListener("click", () => void sendSimulated());
 $("comp-status").title = `Silnik reguł: ${runtimeName()}`;
 void Promise.all([renderFolders(), refreshList()]);
 void updateComposerPreview();
+
+
+// ---------- menu bar ----------
+
+const cur = () => state.current;
+mountMenus($("menubar"), {
+  message: () => [
+    { label: "Nowa wiadomość", hint: "⌘N", run: startNew },
+    { sep: true, label: "" },
+    { label: "Odpowiedz", hint: "⌘R", run: () => startReply(false), disabled: !cur() },
+    { label: "Odpowiedz wszystkim", hint: "⇧⌘R", run: () => startReply(true), disabled: !cur() },
+    { label: "Przekaż", hint: "⌘J", run: startForward, disabled: !cur() },
+    { sep: true, label: "" },
+    { label: cur()?.starred ? "Usuń gwiazdkę" : "Oznacz gwiazdką", disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
+    { label: cur()?.seen ? "Oznacz jako nieprzeczytaną" : "Oznacz jako przeczytaną", disabled: !cur(), run: () => { const m = cur(); if (!m) return; const next = !m.seen; void backend.setMessageSeen(m.id, next).then(async () => { const row = state.rows.find((r) => r.id === m.id); if (row) row.seen = next; m.seen = next; renderTable(); await renderFolders(); }); } },
+  ],
+  specials: () => [
+    { label: "Uruchom Sorting Office", run: () => { switchTab("rules"); $("btn-run-filters").click(); } },
+    { label: "Importuj .eml / .mbox…", run: () => $("btn-import").click() },
+    { label: "Edytor filtrów…", run: () => switchTab("rules") },
+  ],
+  folder: () => [
+    ...Object.entries(FOLDER_COLORS).map(([id, [name]]): MenuItem => ({ label: `Kolor folderu: ${name}`, run: () => setFolderColor(state.activeLabel, id) })),
+    { label: "Usuń kolor folderu", run: () => setFolderColor(state.activeLabel, null) },
+  ],
+  account: () => Array.from($<HTMLSelectElement>("sidebar-alias").options).map((o): MenuItem => ({
+    label: o.textContent ?? o.value,
+    hint: o.selected ? "✓" : "",
+    run: () => { const sel = $<HTMLSelectElement>("sidebar-alias"); sel.value = o.value; sel.dispatchEvent(new Event("change")); void renderFolders(); },
+  })),
+  tools: () => [
+    { label: "Książka adresowa", run: () => switchTab("contacts") },
+    { label: "Stopki i reguły", run: () => switchTab("rules") },
+    { label: "Inspektor MIME", run: () => switchTab("mime") },
+    { label: "Podgląd bazy SQLite", run: () => switchTab("sqlite") },
+  ],
+  view: () => [
+    ...([["all", "Wszystkie"], ["unread", "Nieprzeczytane"], ["flagged", "Z gwiazdką"]] as const).map(([f, n]): MenuItem => ({
+      label: n, hint: state.filter === f ? "✓" : "", run: () => { state.filter = f; renderTable(); },
+    })),
+    { sep: true, label: "" },
+    { label: "Poczta", run: () => switchTab("mail") },
+  ],
+  workspace: () => [{ label: "Poczta", run: () => switchTab("mail") }, { label: "Książka adresowa", run: () => switchTab("contacts") }],
+  options: () => [{ label: "Edytor konfiguracji (JSON)", run: () => switchTab("rules") }],
+  help: () => [{ label: `BatMail — prototyp (${runtimeName()})`, disabled: true }],
+});
