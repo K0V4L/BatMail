@@ -40,7 +40,7 @@ export const mockBackend = {
       .sort((a, b) => b.date_ts - a.date_ts || b.id - a.id)
       .map((x) => ({
         id: x.id, gm_thrid: x.gm_thrid, from_name: x.from_name, from_email: x.from_email, subject: x.subject,
-        date_ts: x.date_ts, snippet: snippet(x), has_attachments: x.has_attachments, seen: x.seen, starred: x.starred,
+        date_ts: x.date_ts, snippet: snippet(x), has_attachments: x.has_attachments, seen: x.seen, starred: x.starred, color: null,
       }));
   },
   async listLabels(): Promise<LabelInfo[]> {
@@ -63,4 +63,5 @@ export const mockBackend = {
     return id;
   },
   async outbox(): Promise<OutboxEntry[]> { return outboxRows; },
+  async runFilters(): Promise<never> { throw new Error("Sorting Office działa tylko w aplikacji (silnik w Rust)"); },
 };

@@ -109,5 +109,80 @@
     "reply": "Witaj %OFromName,\n\n%Cursor\n\n%Signature\n\n%Quotes",
     "reply_all": "Witaj %OFromName,\n\n%Cursor\n\n%Signature\n\n%Quotes",
     "forward": "%Cursor\n\n%Signature\n\n----- Przekazana wiadomość -----\nOd: %OFromName <%OFromAddr>\nTemat: %OSubj\nData: %ODate %OTime\n\n%Text"
-  }
+  },
+  "filters": [
+    {
+      "id": "klienci",
+      "name": "Klienci (@klient.pl)",
+      "enabled": true,
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "text",
+          "field": "from",
+          "op": "ends_with",
+          "value": "@klient.pl"
+        }
+      ],
+      "actions": [
+        {
+          "type": "add_label",
+          "label": "Klienci"
+        },
+        {
+          "type": "set_color",
+          "color": "green"
+        }
+      ]
+    },
+    {
+      "id": "oferty",
+      "name": "Zapytania ofertowe",
+      "enabled": true,
+      "mode": "any",
+      "conditions": [
+        {
+          "type": "text",
+          "field": "subject",
+          "op": "contains",
+          "value": "ofert"
+        },
+        {
+          "type": "text",
+          "field": "body",
+          "op": "contains",
+          "value": "wycen"
+        }
+      ],
+      "actions": [
+        {
+          "type": "star"
+        }
+      ]
+    },
+    {
+      "id": "wewnetrzne",
+      "name": "Wewnętrzne (@firma.pl)",
+      "enabled": true,
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "text",
+          "field": "from",
+          "op": "ends_with",
+          "value": "@firma.pl"
+        }
+      ],
+      "actions": [
+        {
+          "type": "add_label",
+          "label": "Firma"
+        },
+        {
+          "type": "set_color",
+          "color": "blue"
+        }
+      ]
+    }
+  ]
 }

@@ -151,11 +151,15 @@
     <main id="view-rules" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0">
       <div class="flex items-center justify-between mb-3">
         <div>
-          <h2 class="text-sm font-semibold text-slate-900">Silnik stopek, szablonów i reguł (JSON)</h2>
+          <h2 class="text-sm font-semibold text-slate-900">Stopki, szablony, reguły i Sorting Office (JSON)</h2>
           <p class="text-xs text-slate-500">Edytuj reguły na żywo — wygrywa pierwsza pasująca reguła z najwyższym <code class="mono">priority</code>.</p>
         </div>
         <div class="flex items-center gap-2">
           <span id="rules-error" class="text-xs text-red-600 font-medium hidden"></span>
+          <span id="filters-result" class="text-xs text-slate-600"></span>
+          <button id="btn-run-filters" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium">
+            Uruchom Sorting Office
+          </button>
           <button id="btn-apply-rules" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium">
             Zastosuj reguły
           </button>

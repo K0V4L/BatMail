@@ -53,6 +53,10 @@ function formatDate(ts: number): string {
     ? d.toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" })
     : d.toLocaleDateString("pl-PL", { day: "numeric", month: "short" });
 }
+/** Row tint per colour group (full class names so Tailwind keeps them). */
+const COLOR_ROW: Record<string, string> = {
+  green: "bg-green-50", blue: "bg-sky-50", red: "bg-red-50", yellow: "bg-yellow-50", purple: "bg-purple-50", gray: "bg-slate-100",
+};
 const fromLabel = (r: { from_name: string; from_email: string }) => r.from_name || r.from_email;
 
 // ---------- composer ----------
@@ -261,7 +265,7 @@ function renderTable(): void {
   });
   $("msg-rows").innerHTML = rows.length
     ? rows.map((r) => html`
-      <tr data-id="${r.id}" class="cursor-pointer ${r.id === state.selectedId ? "bg-blue-600 text-white" : r.seen ? "text-slate-700 hover:bg-slate-50" : "font-bold text-slate-900 hover:bg-slate-50"}">
+      <tr data-id="${r.id}" class="cursor-pointer ${r.id === state.selectedId ? "bg-blue-600 text-white" : `${COLOR_ROW[r.color ?? ""] ?? ""} ${r.seen ? "text-slate-700" : "font-bold text-slate-900"} hover:brightness-95`}">
         <td class="px-2 py-1 text-center"><button data-star="${r.id}" data-starred="${r.starred}" aria-label="Gwiazdka" class="leading-none ${r.starred ? "text-amber-400" : r.id === state.selectedId ? "text-white/50" : "text-slate-300 hover:text-amber-400"}">★</button></td>
         <td class="text-center">${r.has_attachments ? "📎" : ""}</td>
         <td class="px-2 py-1 truncate max-w-0">${fromLabel(r)}</td>
@@ -426,6 +430,18 @@ $("btn-apply-rules").addEventListener("click", () => {
     err.textContent = `Błąd JSON: ${(e as Error).message}`;
     err.classList.remove("hidden");
   }
+});
+$("btn-run-filters").addEventListener("click", () => {
+  void (async () => {
+    const out = $("filters-result");
+    try {
+      const r = await backend.runFilters(config.filters ?? []);
+      out.textContent = `Sorting Office: sprawdzono ${r.processed}, zmieniono ${r.changed}.`;
+      await Promise.all([renderFolders(), refreshList()]);
+    } catch (e) {
+      out.textContent = String(e instanceof Error ? e.message : e);
+    }
+  })();
 });
 $("btn-send-msg").addEventListener("click", () => void sendSimulated());
 

@@ -28,7 +28,10 @@ export interface SignatureConfig {
   default_signature_id?: string;
   /** Message templates with %Macros, per compose action. */
   templates?: Templates;
+  /** Sorting Office filters; evaluated by the Rust core (see crates/batmail-core/src/filters.rs). */
+  filters?: unknown[];
 }
+export interface FilterReport { processed: number; changed: number }
 export interface ComposeContext { alias_id: string; action: ComposeAction; recipients: string[] }
 export interface ResolvedSignature {
   rule_id: string | null;
@@ -50,6 +53,7 @@ export interface MessageRow {
   has_attachments: boolean;
   seen: boolean;
   starred: boolean;
+  color: string | null;
 }
 export interface LabelInfo { label: string; total: number; unread: number }
 export interface StoredMessage {

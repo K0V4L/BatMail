@@ -164,7 +164,8 @@ mod tests {
     /// Shared with the TypeScript fallback (`tests/templates.test.ts`).
     #[test]
     fn shared_fixtures() {
-        let cases: Vec<Case> = serde_json::from_str(include_str!("../../../tests/fixtures/templates.json")).unwrap();
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../../tests/fixtures/templates.json")).unwrap();
         assert!(!cases.is_empty());
         for c in cases {
             let e = expand(&c.template, &c.context);

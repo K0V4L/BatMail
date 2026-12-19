@@ -3,7 +3,7 @@ import { mockBackend } from "./mock-db";
 import { resolveSignatureLocal } from "./signatures";
 import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
 import type {
-  ComposeContext, LabelInfo, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
+  ComposeContext, FilterReport, LabelInfo, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
 
 export interface Backend {
@@ -14,6 +14,7 @@ export interface Backend {
   setMessageStarred(id: number, starred: boolean): Promise<void>;
   queueSend(payloadJson: string): Promise<number>;
   outbox(): Promise<OutboxEntry[]>;
+  runFilters(filters: unknown[]): Promise<FilterReport>;
 }
 
 /** Rust store inside the app; in-memory TypeScript stand-in in a plain browser. */
@@ -25,6 +26,7 @@ const tauriBackend: Backend = {
   setMessageStarred: (id, starred) => invoke("set_message_starred", { id, starred }),
   queueSend: (payloadJson) => invoke("queue_send", { payloadJson }),
   outbox: () => invoke("outbox"),
+  runFilters: (filters) => invoke("run_filters", { filters }),
 };
 
 export const backend: Backend = isTauri() ? tauriBackend : mockBackend;

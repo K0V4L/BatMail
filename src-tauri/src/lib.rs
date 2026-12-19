@@ -1,9 +1,10 @@
 use batmail_core::{
     demo::{DemoServer, ALL_MAIL, DEMO_ACCOUNT},
+    filters::Filter,
     signatures::{self, ComposeContext, ResolvedSignature, SignatureConfig},
-    store::{LabelInfo, MessageRow, Store, StoredMessage},
-    templates::{self, Expanded, MacroContext},
+    store::{FilterReport, LabelInfo, MessageRow, Store, StoredMessage},
     sync::sync_folder,
+    templates::{self, Expanded, MacroContext},
 };
 use serde::Serialize;
 use std::sync::Mutex;
@@ -27,6 +28,17 @@ fn resolve_signature(
     context: ComposeContext,
 ) -> CmdResult<ResolvedSignature> {
     signatures::resolve(&config, &context).map_err(err)
+}
+
+/// Runs Sorting Office filters over the whole mailbox.
+#[tauri::command]
+fn run_filters(state: State<AppState>, filters: Vec<Filter>) -> CmdResult<FilterReport> {
+    state
+        .store
+        .lock()
+        .map_err(err)?
+        .run_filters(state.account_id, &filters)
+        .map_err(err)
 }
 
 /// Expands `%Macro`s of a message template.
@@ -140,6 +152,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             resolve_signature,
             expand_template,
+            run_filters,
             list_messages,
             list_labels,
             get_message,
