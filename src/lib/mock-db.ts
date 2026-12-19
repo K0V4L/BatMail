@@ -10,6 +10,7 @@ const m = (id: number, thr: number, rfc: string, refs: string[], subject: string
   ({ id, gm_thrid: thr, rfc_message_id: rfc, references: refs, subject, from_name: name, from_email: email, to, cc,
      date_ts: ts(date), body_text: body, has_attachments: false, seen, starred, labels });
 
+const parked = new Set<number>();
 const messages: MockMessage[] = [
   m(1, 101, "<abc101@klient.pl>", [], "Zapytanie ofertowe — wdrożenie", "Anna Nowak", "anna.nowak@klient.pl", ["oferta@firma.pl"], ["marek.wisniewski@klient.pl"], "2026-12-19T14:20:00+01:00",
     "Dzień dobry,\n\nprosimy o przygotowanie wyceny wdrożenia na Q1 2027. Czy możemy umówić się na krótką rozmowę w przyszłym tygodniu?\n\nPozdrawiam,\nAnna Nowak", ["INBOX"], false, true),
@@ -43,6 +44,7 @@ export const mockBackend = {
       .map((x) => ({
         id: x.id, gm_thrid: x.gm_thrid, from_name: x.from_name, from_email: x.from_email, subject: x.subject,
         date_ts: x.date_ts, snippet: snippet(x), has_attachments: x.has_attachments, seen: x.seen, starred: x.starred, color: null,
+        parked: parked.has(x.id), size: new TextEncoder().encode(x.body_text).length,
       }));
   },
   async listLabels(): Promise<LabelInfo[]> {
@@ -58,6 +60,7 @@ export const mockBackend = {
   },
   async getMessage(id: number): Promise<StoredMessage | null> { return messages.find((x) => x.id === id) ?? null; },
   async setMessageSeen(id: number, seen: boolean) { const x = messages.find((m) => m.id === id); if (x) x.seen = seen; },
+  async setMessageParked(id: number, value: boolean) { if (value) parked.add(id); else parked.delete(id); },
   async setMessageStarred(id: number, starred: boolean) { const x = messages.find((m) => m.id === id); if (x) x.starred = starred; },
   async queueSend(payloadJson: string) {
     const id = outboxRows.length + 1;

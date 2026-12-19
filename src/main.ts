@@ -24,7 +24,7 @@ const state = {
   /** The message shown in the preview; reply/forward act on it. */
   current: null as StoredMessage | null,
   sort: { key: "date" as SortKey, dir: "desc" as "asc" | "desc" },
-  filter: "all" as "all" | "unread" | "flagged",
+  filter: "all" as "all" | "unread" | "flagged" | "parked",
   action: "compose" as ComposeAction,
   /** Message the composer replies to / forwards. */
   parent: null as StoredMessage | null,
@@ -274,12 +274,16 @@ function setFolderColor(label: string, color: string | null): void {
   void renderFolders();
 }
 
+function formatSize(n: number): string {
+  return n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+}
+
 const AVATAR_COLORS = ["#c0392b", "#2980b9", "#27ae60", "#8e44ad", "#d68910", "#16a085", "#7f8c8d"];
 const initials = (n: string) => n.replace(/[<>"@.]/g, " ").trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
 
 function visibleRows(): MessageRow[] {
   const rows = sortedRows();
-  return state.filter === "unread" ? rows.filter((r) => !r.seen) : state.filter === "flagged" ? rows.filter((r) => r.starred) : rows;
+  return state.filter === "unread" ? rows.filter((r) => !r.seen) : state.filter === "flagged" ? rows.filter((r) => r.starred) : state.filter === "parked" ? rows.filter((r) => r.parked) : rows;
 }
 
 function renderTable(): void {
@@ -291,11 +295,12 @@ function renderTable(): void {
         <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
           <span class="${r.seen ? "" : "text-sky-400"}" aria-label="${r.seen ? "przeczytana" : "nieprzeczytana"}">${r.seen ? "○" : "●"}</span>
           <button data-star="${r.id}" data-starred="${r.starred}" aria-label="Gwiazdka" class="leading-none ${r.starred ? "text-amber-400" : "hover:text-amber-400"}">${r.starred ? "★" : "☆"}</button>
+          <button data-park="${r.id}" data-parked="${r.parked}" aria-label="Zaparkowana" title="Parked" class="text-[10px] leading-none border rounded-sm px-0.5 ${r.parked ? "bg-sky-500 text-white border-sky-500" : "border-slate-400 hover:text-sky-400"}">P</button>
         </div>
         <div class="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-semibold" style="background:${AVATAR_COLORS[r.from_email.length % AVATAR_COLORS.length]}">${initials(fromLabel(r))}</div>
         <div class="min-w-0 flex-1 text-xs">
-          <div class="flex justify-between gap-2"><span class="truncate text-slate-800 ${r.seen ? "" : "font-bold"}">${fromLabel(r)}</span><span class="whitespace-nowrap text-slate-500">${r.has_attachments ? "📎 " : ""}${formatDate(r.date_ts)}</span></div>
-          <div class="truncate text-slate-700 ${r.seen ? "" : "font-bold"}">${r.subject}</div>
+          <div class="flex justify-between gap-2"><span class="truncate text-slate-800 ${r.seen ? "" : "font-bold"}">${fromLabel(r)}</span><span class="whitespace-nowrap text-slate-500">${formatDate(r.date_ts)}</span></div>
+          <div class="flex justify-between gap-2 text-slate-700 ${r.seen ? "" : "font-bold"}"><span class="truncate">${r.subject}</span><span class="whitespace-nowrap font-normal text-slate-500">${r.has_attachments ? "📎 " : ""}${formatSize(r.size)}</span></div>
           <div class="text-slate-500 line-clamp-2">${r.snippet}</div>
         </div>
       </div>`.value).join("")
@@ -399,6 +404,12 @@ $("msg-rows").addEventListener("click", (e) => {
       const id = Number(star.dataset.star);
       await backend.setMessageStarred(id, star.dataset.starred !== "true");
       await Promise.all([renderFolders(), refreshList()]);
+      return;
+    }
+    const park = target.closest<HTMLElement>("[data-park]");
+    if (park) {
+      await backend.setMessageParked(Number(park.dataset.park), park.dataset.parked !== "true");
+      await refreshList();
       return;
     }
     const id = target.closest<HTMLElement>("[data-id]")?.dataset.id;
@@ -633,6 +644,7 @@ mountMenus($("menubar"), {
     { label: "Przekaż", hint: "⌘J", run: startForward, disabled: !cur() },
     { sep: true, label: "" },
     { label: cur()?.starred ? "Usuń gwiazdkę" : "Oznacz gwiazdką", disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
+    { label: state.rows.find((r) => r.id === cur()?.id)?.parked ? "Odparkuj" : "Zaparkuj (P)", disabled: !cur(), run: () => { const r = state.rows.find((x) => x.id === cur()?.id); if (r) void backend.setMessageParked(r.id, !r.parked).then(refreshList); } },
     { label: cur()?.seen ? "Oznacz jako nieprzeczytaną" : "Oznacz jako przeczytaną", disabled: !cur(), run: () => { const m = cur(); if (!m) return; const next = !m.seen; void backend.setMessageSeen(m.id, next).then(async () => { const row = state.rows.find((r) => r.id === m.id); if (row) row.seen = next; m.seen = next; renderTable(); await renderFolders(); }); } },
   ],
   specials: () => [
@@ -656,7 +668,7 @@ mountMenus($("menubar"), {
     { label: "Podgląd bazy SQLite", run: () => switchTab("sqlite") },
   ],
   view: () => [
-    ...([["all", "Wszystkie"], ["unread", "Nieprzeczytane"], ["flagged", "Z gwiazdką"]] as const).map(([f, n]): MenuItem => ({
+    ...([["all", "Wszystkie"], ["unread", "Nieprzeczytane"], ["flagged", "Z gwiazdką"], ["parked", "Zaparkowane"]] as const).map(([f, n]): MenuItem => ({
       label: n, hint: state.filter === f ? "✓" : "", run: () => { state.filter = f; renderTable(); },
     })),
     { sep: true, label: "" },

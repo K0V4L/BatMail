@@ -85,7 +85,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 pub struct Store {
     conn: Connection,
@@ -116,6 +116,9 @@ pub struct MessageRow {
     pub seen: bool,
     pub starred: bool,
     pub color: Option<String>,
+    pub parked: bool,
+    /// Approximate size in bytes (text and HTML bodies).
+    pub size: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -181,6 +184,15 @@ impl Store {
             .exists([])?;
         if !has_color {
             conn.execute_batch("ALTER TABLE messages ADD COLUMN color TEXT")?;
+        }
+        // v4: parked messages ("P" in The Bat!).
+        let has_parked = conn
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'parked'")?
+            .exists([])?;
+        if !has_parked {
+            conn.execute_batch(
+                "ALTER TABLE messages ADD COLUMN parked INTEGER NOT NULL DEFAULT 0",
+            )?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn })
@@ -460,7 +472,8 @@ impl Store {
         let fts = query.and_then(fts_query);
         let mut stmt = self.conn.prepare(
             "SELECT m.id, m.gm_thrid, m.from_name, m.from_email, m.subject, m.date_ts, m.snippet,
-                    m.has_attachments, m.seen, m.starred, m.color
+                    m.has_attachments, m.seen, m.starred, m.color, m.parked,
+                    length(CAST(m.body_text AS BLOB)) + length(CAST(COALESCE(m.body_html, '') AS BLOB))
              FROM messages m
              WHERE m.account_id = ?1
                AND (CASE WHEN ?2 = 'STARRED' THEN m.starred = 1
@@ -483,6 +496,8 @@ impl Store {
                     seen: r.get(8)?,
                     starred: r.get(9)?,
                     color: r.get(10)?,
+                    parked: r.get(11)?,
+                    size: r.get(12)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -538,6 +553,14 @@ impl Store {
         self.conn.execute(
             "UPDATE messages SET starred = ?2 WHERE id = ?1",
             params![message_id, starred],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_message_parked(&self, message_id: i64, parked: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET parked = ?2 WHERE id = ?1",
+            params![message_id, parked],
         )?;
         Ok(())
     }

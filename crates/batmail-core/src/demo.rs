@@ -302,6 +302,29 @@ mod tests {
     }
 
     #[test]
+    fn parking_and_size_in_message_rows() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
+        sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+        let rows = store.list_messages(acc, "INBOX", None, 50).unwrap();
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|r| !r.parked && r.size > 0));
+        let id = rows[0].id;
+        store.set_message_parked(id, true).unwrap();
+        let rows = store.list_messages(acc, "INBOX", None, 50).unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.parked)
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
+            vec![id]
+        );
+        store.set_message_parked(id, false).unwrap();
+        let rows = store.list_messages(acc, "INBOX", None, 50).unwrap();
+        assert!(rows.iter().all(|r| !r.parked));
+    }
+
+    #[test]
     fn saved_contacts_crud_and_suggestions() {
         let mut store = Store::open_in_memory().unwrap();
         let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
