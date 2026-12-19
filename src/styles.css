@@ -10,3 +10,28 @@ body {
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
 ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+/* Ciemny motyw wzorowany na The Bat!: odwracamy skalę slate, białe tła stają się grafitowe. */
+.dark {
+  color-scheme: dark;
+  --color-slate-50: #262626; --color-slate-100: #2d2d2d; --color-slate-200: #3a3a3a; --color-slate-300: #4a4a4a;
+  --color-slate-400: #8c8c8c; --color-slate-500: #a3a3a3; --color-slate-600: #c4c4c4; --color-slate-700: #d6d6d6;
+  --color-slate-800: #e8e8e8; --color-slate-900: #f5f5f5;
+  background: #1b1b1b;
+}
+.dark .bg-white { background-color: #1f1f1f; }
+.dark input, .dark textarea, .dark select { color: #e8e8e8; }
+.dark ::-webkit-scrollbar-thumb { background: #4a4a4a; }
+.menu-item { cursor: default; }
+.menu-item:hover { color: #fff; }
+.tool-btn { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 2px 8px; font-size: 10px; color: #c4c4c4; border-radius: 4px; }
+.tool-btn:hover:not(:disabled) { background: #3a3a3a; }
+.ftab[aria-pressed="true"] { background: #1f1f1f; color: #fff; box-shadow: inset 0 2px 0 #3b82f6; }
+.mail-card.selected { background: #264f78; }
+.dark .mail-card { background: #242424; }
+.dark .mail-card:hover { background: #2c2c2c; }
+.dark .mail-card.selected { background: #264f78; }
+.dark .bg-slate-900 { background-color: #111; --color-slate-100: #f1f5f9; --color-slate-700: #334155; }
+.dark .bg-slate-800 { background-color: #4a4a4a; }
+.dark .bg-slate-900.border, .dark textarea.bg-slate-900 { border-color: #3a3a3a; }
+.dark { color: #e8e8e8; }

@@ -33,7 +33,7 @@ try:
     def text(css):
         el=list(find(css).values())[0]; return req("GET",S+f"/element/{el}/text")["value"]
     def count(css): return len(req("POST",S+"/elements",{"using":"css selector","value":css})["value"])
-    n0 = count("#msg-rows tr[data-id]")
+    n0 = count("#msg-rows [data-id]")
     print("rows at start:", n0)
     assert n0 == 4, "demo inbox"
     print("folders:", text("#folder-tree").replace("\n"," | "))
@@ -41,14 +41,14 @@ try:
     req("POST",S+f"/element/{el}/value",{"text":MBOX})
     time.sleep(2)
     print("folders after:", text("#folder-tree").replace("\n"," | "))
-    n = count("#msg-rows tr[data-id]")
+    n = count("#msg-rows [data-id]")
     print("rows in Import:", n)
     assert n == 2, "both messages imported, the garbage block skipped"
     # second import is a no-op
     req("POST",S+f"/element/{el}/value",{"text":MBOX})
     time.sleep(2)
-    print("rows in Import after 2nd import:", count("#msg-rows tr[data-id]"))
-    assert count("#msg-rows tr[data-id]") == 2, "importing the same mbox again must not add messages"
+    print("rows in Import after 2nd import:", count("#msg-rows [data-id]"))
+    assert count("#msg-rows [data-id]") == 2, "importing the same mbox again must not add messages"
 finally:
     if sid:
         try: req("DELETE",S)

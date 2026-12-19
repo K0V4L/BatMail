@@ -6,91 +6,82 @@
   <title>BatMail</title>
   <link rel="stylesheet" href="/src/styles.css" />
 </head>
-<body class="h-screen overflow-hidden flex items-center justify-center p-2 md:p-4">
+<body class="dark h-screen overflow-hidden flex items-center justify-center p-0">
 
-  <div class="w-full h-full max-w-[1440px] bg-white rounded-xl mac-shadow border border-slate-300/80 flex flex-col overflow-hidden">
+  <div class="w-full h-full bg-white flex flex-col overflow-hidden">
 
-    <!-- Top Titlebar -->
-    <header class="h-12 bg-slate-100/95 border-b border-slate-200 px-4 flex items-center justify-between shrink-0 select-none">
-      <div class="flex items-center gap-4">
-        <div class="flex items-center gap-2">
-          <span class="w-3 h-3 rounded-full bg-[#ff5f57] border border-[#e0443e]"></span>
-          <span class="w-3 h-3 rounded-full bg-[#febc2e] border border-[#d89e24]"></span>
-          <span class="w-3 h-3 rounded-full bg-[#28c840] border border-[#1aab29]"></span>
-        </div>
-        <div class="flex items-center gap-2 text-sm font-semibold text-slate-800">
-          <span class="px-2 py-0.5 rounded bg-slate-800 text-white text-xs tracking-wide">BatMail</span>
-          <span class="text-slate-400 font-normal hidden sm:inline">klient pocztowy w stylu The Bat!</span>
-        </div>
+    <!-- Pasek menu + ikon (układ jak w The Bat!; menu są na razie tylko układem) -->
+    <header class="bg-slate-100 border-b border-slate-200 shrink-0 select-none">
+      <div class="h-8 px-3 flex items-center gap-4 text-xs text-slate-700">
+        <span class="font-semibold text-amber-500">🦇 BatMail</span>
+        <span class="text-slate-300">⋮</span>
+        <span class="menu-item">Wiadomość</span><span class="menu-item">Specjalne</span><span class="menu-item">Folder</span><span class="menu-item">Konto</span><span class="menu-item">Narzędzia</span><span class="menu-item">Widok</span><span class="menu-item">Obszar roboczy</span><span class="menu-item">Opcje</span><span class="menu-item">Pomoc</span>
+        <nav class="ml-auto flex items-center gap-1 text-xs">
+          <button data-tab="mail" class="tab-btn px-3 py-1 rounded-md bg-slate-300 text-slate-900">Poczta</button>
+          <button data-tab="contacts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Książka adresowa</button>
+          <button data-tab="rules" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Stopki i reguły</button>
+          <button data-tab="mime" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Inspektor MIME</button>
+          <button data-tab="sqlite" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">SQLite</button>
+        </nav>
       </div>
-
-      <nav class="flex items-center bg-slate-200/80 p-1 rounded-lg text-xs font-medium">
-        <button data-tab="mail" class="tab-btn px-3 py-1 rounded-md bg-white text-slate-900 shadow-sm">Poczta</button>
-        <button data-tab="contacts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Książka adresowa</button>
-        <button data-tab="rules" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Silnik stopek i reguł</button>
-        <button data-tab="mime" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Inspektor MIME</button>
-        <button data-tab="sqlite" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">SQLite Cache</button>
-      </nav>
-
-      <div class="flex items-center gap-2">
-        <button id="btn-compose-new" class="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium shadow-sm transition">
-          + Nowa wiadomość
-        </button>
+      <div class="h-11 px-3 flex items-center gap-1.5 border-t border-slate-200/70">
+        <button id="btn-compose-new" class="tool-btn" title="Nowa wiadomość (⌘N)"><span class="text-lg leading-none">✎</span><span>Nowa</span></button>
+        <span class="w-px h-6 bg-slate-300 mx-1"></span>
+        <button id="btn-reply" class="tool-btn disabled:opacity-40" title="Odpowiedz (⌘R)"><span class="text-lg leading-none text-emerald-500">↩</span><span>Odpowiedz</span></button>
+        <button id="btn-reply-all" class="tool-btn disabled:opacity-40" title="Odpowiedz wszystkim (⇧⌘R)"><span class="text-lg leading-none text-emerald-500">⇇</span><span>Wszystkim</span></button>
+        <button id="btn-forward" class="tool-btn disabled:opacity-40" title="Przekaż (⌘J)"><span class="text-lg leading-none text-sky-400">➜</span><span>Przekaż</span></button>
+        <span class="w-px h-6 bg-slate-300 mx-1"></span>
+        <button id="btn-import" class="tool-btn" title="Importuj .eml lub .mbox"><span class="text-lg leading-none text-sky-400">⇩</span><span>Importuj</span></button>
+        <input id="import-file" type="file" accept=".eml,.mbox,.mbx,message/rfc822" multiple class="hidden" />
+        <span id="import-status" class="text-[11px] text-slate-500 truncate ml-2" role="status"></span>
+        <div class="ml-auto flex items-center gap-2 text-[11px] text-slate-500"><span>Baza: <b class="text-emerald-500">SQLite WAL + FTS5</b></span><span>Dane: <b class="text-amber-500">demo</b></span></div>
       </div>
     </header>
 
-    <!-- TAB 1: MAIL (układ jak w The Bat!: drzewo folderów | tabela wiadomości nad podglądem) -->
+    <!-- TAB 1: MAIL — drzewo kont i folderów | lista kart | podgląd -->
     <main id="view-mail" class="flex-1 flex min-h-0 relative">
-      <aside class="w-56 bg-slate-50 border-r border-slate-200 flex flex-col shrink-0">
-        <div class="p-3 border-b border-slate-200">
-          <label class="block text-[10px] uppercase tracking-wider font-semibold text-slate-400 mb-1">Konto / Alias</label>
-          <select id="sidebar-alias" class="w-full text-xs bg-white border border-slate-300 rounded-md px-2 py-1.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500">
+      <aside class="w-72 bg-slate-50 border-r border-slate-200 flex flex-col shrink-0 min-h-0">
+        <div class="flex text-[11px] text-slate-600 border-b border-slate-200 px-2 py-1.5 select-none">
+          <span class="flex-1">Nazwa</span><span class="w-14 text-right">Nieprzecz.</span><span class="w-14 text-right">Razem</span>
+        </div>
+        <div class="px-2 py-1.5 border-b border-slate-200">
+          <select id="sidebar-alias" class="w-full text-xs bg-white border border-slate-300 rounded px-2 py-1 text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500" aria-label="Konto / alias">
             <option value="alias_main">jan.kowalski@firma.pl</option>
             <option value="alias_sales">oferta@firma.pl (Handlowy)</option>
             <option value="alias_support">pomoc@firma.pl (Support)</option>
           </select>
         </div>
-        <nav id="folder-tree" class="p-2 space-y-0.5 text-xs flex-1 overflow-y-auto" aria-label="Foldery"></nav>
-        <div class="p-3 border-t border-slate-200 text-[11px] text-slate-500 space-y-1">
-          <div class="flex items-center justify-between"><span>Baza:</span><span class="font-medium text-emerald-700">SQLite WAL + FTS5</span></div>
-          <div class="flex items-center justify-between"><span>Dane:</span><span class="font-medium text-amber-700">demonstracyjne</span></div>
-        </div>
+        <nav id="folder-tree" class="py-1 text-xs flex-1 overflow-y-auto" aria-label="Foldery"></nav>
       </aside>
 
+      <section class="w-[22rem] bg-white border-r border-slate-200 flex flex-col shrink-0 min-h-0">
+        <div class="flex items-center gap-1 p-2 border-b border-slate-200 shrink-0">
+          <span class="text-slate-400 px-1" aria-hidden="true">‹</span>
+          <input id="search-input" type="search" placeholder="Szybkie szukanie (⌘F)" aria-label="Szukaj"
+            class="flex-1 min-w-0 text-xs bg-white border border-slate-300 rounded px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500" />
+          <span class="text-slate-400 px-1" aria-hidden="true">›</span>
+        </div>
+        <div id="table-pane" class="flex-1 overflow-y-auto min-h-0" tabindex="0" aria-label="Lista wiadomości">
+          <div id="msg-rows" class="divide-y divide-slate-200"></div>
+        </div>
+        <div id="filter-tabs" class="flex text-[11px] border-t border-slate-200 select-none shrink-0">
+          <button data-filter="all" class="ftab px-3 py-1">Wszystkie</button>
+          <button data-filter="unread" class="ftab px-3 py-1 text-emerald-500">Nieprzeczytane</button>
+          <button data-filter="flagged" class="ftab px-3 py-1 text-red-400">Z gwiazdką</button>
+          <select id="sort-select" class="ml-auto bg-transparent text-[11px] text-slate-500 px-1" aria-label="Sortowanie">
+            <option value="date:desc">Data ↓</option><option value="date:asc">Data ↑</option><option value="from:asc">Od A–Z</option><option value="subject:asc">Temat A–Z</option>
+          </select>
+        </div>
+      </section>
+
       <section class="flex-1 flex flex-col min-w-0 bg-white">
-        <div class="flex items-center gap-1.5 px-3 py-2 border-b border-slate-200 bg-slate-50 shrink-0">
-          <button id="btn-reply" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100 disabled:opacity-40" title="Odpowiedz (⌘R)">Odpowiedz</button>
-          <button id="btn-reply-all" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100 disabled:opacity-40" title="Odpowiedz wszystkim (⇧⌘R)">Odp. wszystkim</button>
-          <button id="btn-forward" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100 disabled:opacity-40" title="Przekaż (⌘J)">Przekaż</button>
-          <button id="btn-import" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100 ml-2" title="Importuj .eml lub .mbox">Importuj…</button>
-          <input id="import-file" type="file" accept=".eml,.mbox,.mbx,message/rfc822" multiple class="hidden" />
-          <span id="import-status" class="text-[11px] text-slate-500 truncate" role="status"></span>
-          <input id="search-input" type="search" placeholder="Szukaj (⌘F): temat, nadawca, treść…" aria-label="Szukaj"
-            class="ml-auto w-72 text-xs bg-white border border-slate-300 rounded-md px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500" />
-        </div>
-
-        <div id="table-pane" class="h-[38%] min-h-[120px] overflow-y-auto border-b border-slate-300 shrink-0" tabindex="0" aria-label="Lista wiadomości">
-          <table class="w-full text-xs select-none">
-            <thead class="sticky top-0 bg-slate-100 text-slate-600 text-left z-[1]">
-              <tr>
-                <th class="w-8 px-2 py-1.5 font-medium" aria-label="Gwiazdka"></th>
-                <th class="w-6 py-1.5 font-medium" aria-label="Załącznik"></th>
-                <th data-sort="from" class="sort-th w-56 px-2 py-1.5 font-medium cursor-pointer hover:text-slate-900">Od</th>
-                <th data-sort="subject" class="sort-th px-2 py-1.5 font-medium cursor-pointer hover:text-slate-900">Temat</th>
-                <th data-sort="date" class="sort-th w-28 px-2 py-1.5 font-medium cursor-pointer hover:text-slate-900">Data</th>
-              </tr>
-            </thead>
-            <tbody id="msg-rows" class="divide-y divide-slate-100"></tbody>
-          </table>
-        </div>
-
         <div id="reader-pane" class="flex-1 overflow-y-auto p-5 min-h-0">
           <div id="reader-empty" class="h-full flex items-center justify-center text-sm text-slate-400">
             Wybierz wiadomość z listy lub kliknij „+ Nowa wiadomość”.
           </div>
           <div id="reader-content" class="hidden max-w-3xl space-y-3">
             <h2 id="reader-subject" class="text-base font-semibold text-slate-900"></h2>
-            <div class="flex justify-end"><button id="btn-add-contact" class="text-[11px] text-blue-700 hover:underline" title="Dodaj nadawcę do książki adresowej">＋ Dodaj nadawcę do kontaktów</button></div>
+            <div class="flex justify-end"><button id="btn-add-contact" class="text-[11px] text-sky-400 hover:underline" title="Dodaj nadawcę do książki adresowej">＋ Dodaj nadawcę do kontaktów</button></div>
             <dl id="reader-headers" class="grid grid-cols-[4rem_1fr] gap-x-3 gap-y-0.5 text-xs border-b border-slate-100 pb-3"></dl>
             <div id="reader-body" class="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed"></div>
             <p id="reader-meta" class="mono text-[10px] text-slate-400"></p>
