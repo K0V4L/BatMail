@@ -7,7 +7,7 @@ import { buildMime, toBase64Url } from "./lib/mime";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
-  ComposeAction, LabelInfo, MessageRow, ResolvedSignature, SignatureConfig, StoredMessage,
+  ComposeAction, Contact, LabelInfo, MessageRow, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./lib/types";
 
 type Tab = "mail" | "rules" | "mime" | "sqlite";
@@ -336,7 +336,10 @@ function switchTab(tab: Tab): void {
   });
   if (tab === "mime") renderMimeInspector();
   if (tab === "sqlite") void renderSqlite();
-  if (tab === "rules") $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
+  if (tab === "rules") {
+    $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
+    renderFilterList();
+  }
 }
 
 async function renderSqlite(): Promise<void> {
@@ -425,12 +428,103 @@ $("btn-apply-rules").addEventListener("click", () => {
     if (!parsed.aliases || !parsed.signatures) throw new Error("wymagane pola: aliases, signatures");
     config = parsed;
     err.classList.add("hidden");
+    renderFilterList();
     void updateComposerPreview();
   } catch (e) {
     err.textContent = `Błąd JSON: ${(e as Error).message}`;
     err.classList.remove("hidden");
   }
 });
+// ----- Sorting Office list -----
+
+interface FilterLike {
+  id: string; name?: string; enabled?: boolean; mode?: string;
+  conditions?: Record<string, unknown>[]; actions?: Record<string, unknown>[];
+}
+const FIELD_PL: Record<string, string> = { from: "Od", recipients: "Odbiorcy", subject: "Temat", body: "Treść" };
+const OP_PL: Record<string, string> = { contains: "zawiera", equals: "jest równe", starts_with: "zaczyna się od", ends_with: "kończy się na" };
+const describeCondition = (c: Record<string, unknown>) =>
+  c.type === "has_attachment" ? (c.value === false ? "bez załącznika" : "z załącznikiem")
+    : `${c.negate ? "NIE: " : ""}${FIELD_PL[String(c.field)] ?? c.field} ${OP_PL[String(c.op)] ?? c.op} „${c.value}”`;
+const describeAction = (a: Record<string, unknown>) => ({
+  add_label: `etykieta ${a.label}`, remove_label: `zdejmij ${a.label}`, mark_read: "przeczytane", star: "gwiazdka", set_color: `kolor ${a.color}`,
+} as Record<string, string>)[String(a.type)] ?? String(a.type);
+
+function renderFilterList(): void {
+  const filters = (config.filters ?? []) as FilterLike[];
+  $("filter-list").innerHTML = filters.length ? filters.map((f, i) => html`
+    <li class="flex items-start gap-2">
+      <input type="checkbox" data-filter="${i}" ${f.enabled === false ? "" : "checked"} class="mt-0.5" aria-label="Włącz filtr ${f.name ?? f.id}" />
+      <span><strong>${f.name ?? f.id}</strong>
+        <span class="text-slate-500"> — jeśli ${f.mode === "any" ? "dowolny" : "wszystkie"}: ${(f.conditions ?? []).map(describeCondition).join("; ")} → ${(f.actions ?? []).map(describeAction).join(", ")}</span></span>
+    </li>`.value).join("") : `<li class="text-slate-400">Brak filtrów.</li>`;
+}
+$("filter-list").addEventListener("change", (e) => {
+  const box = e.target as HTMLInputElement;
+  const i = Number(box.dataset.filter);
+  const f = (config.filters as FilterLike[] | undefined)?.[i];
+  if (!f) return;
+  f.enabled = box.checked;
+  $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
+});
+
+// ----- import -----
+
+$("btn-import").addEventListener("click", () => input("import-file").click());
+input("import-file").addEventListener("change", () => {
+  void (async () => {
+    const files = [...(input("import-file").files ?? [])];
+    const status = $("import-status");
+    try {
+      let added = 0, dup = 0, skipped = 0;
+      for (const f of files) {
+        const r = await backend.importMail(new Uint8Array(await f.arrayBuffer()), "Import");
+        added += r.added; dup += r.duplicates; skipped += r.skipped;
+      }
+      // "On receive": freshly imported mail goes through Sorting Office right away.
+      const fr = await backend.runFilters(config.filters ?? []);
+      status.textContent = `Import: dodano ${added}, już były ${dup}, pominięto ${skipped}; filtry zmieniły ${fr.changed}.`;
+      await selectLabel("Import");
+    } catch (e) {
+      status.textContent = String(e instanceof Error ? e.message : e);
+    }
+    input("import-file").value = "";
+  })();
+});
+
+// ----- address book suggestions in the recipient field -----
+
+let suggestSeq = 0;
+function hideSuggestions(): void { $("to-suggestions").classList.add("hidden"); }
+async function showSuggestions(): Promise<void> {
+  const seq = ++suggestSeq;
+  const field = input("comp-to");
+  const token = field.value.split(/[,;]/).pop()?.trim() ?? "";
+  if (token.length < 2) return hideSuggestions();
+  const found: Contact[] = await backend.suggestContacts(token, [...ownEmails()]);
+  if (seq !== suggestSeq) return;
+  const box = $("to-suggestions");
+  box.innerHTML = found.map((c) => html`
+    <button type="button" role="option" data-email="${c.email}" class="w-full text-left px-2 py-1 text-xs hover:bg-blue-50 flex justify-between gap-2">
+      <span class="truncate">${c.name || c.email}</span><span class="text-slate-400 truncate">${c.name ? c.email : ""}</span>
+    </button>`.value).join("");
+  box.classList.toggle("hidden", found.length === 0);
+}
+input("comp-to").addEventListener("input", () => void showSuggestions());
+input("comp-to").addEventListener("blur", () => setTimeout(hideSuggestions, 150));
+// mousedown fires before the field's blur, so the click is not lost.
+$("to-suggestions").addEventListener("mousedown", (e) => {
+  const email = (e.target as HTMLElement).closest<HTMLElement>("[data-email]")?.dataset.email;
+  if (!email) return;
+  e.preventDefault();
+  const field = input("comp-to");
+  const parts = field.value.split(/([,;])/);
+  parts[parts.length - 1] = ` ${email}`;
+  field.value = parts.join("").replace(/^\s+/, "") + ", ";
+  hideSuggestions();
+  void updateComposerPreview();
+});
+
 $("btn-run-filters").addEventListener("click", () => {
   void (async () => {
     const out = $("filters-result");

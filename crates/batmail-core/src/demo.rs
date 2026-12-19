@@ -255,4 +255,49 @@ mod tests {
         drop(store);
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    #[test]
+    fn address_book_from_mail() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
+        sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+        let own = vec![DEMO_ACCOUNT.to_string(), "oferta@firma.pl".to_string()];
+
+        let by_name = store.suggest_contacts(acc, "ann", &own, 5).unwrap();
+        assert_eq!(by_name[0].email, "anna.nowak@klient.pl");
+        assert_eq!(by_name[0].name, "Anna Nowak");
+        assert!(
+            by_name[0].count >= 2,
+            "sender of one message and recipient of another"
+        );
+
+        assert_eq!(
+            store
+                .suggest_contacts(acc, "wisniew", &own, 5)
+                .unwrap()
+                .len(),
+            1,
+            "Cc recipient, accents folded"
+        );
+        assert_eq!(
+            store.suggest_contacts(acc, "Zielin", &own, 5).unwrap()[0].email,
+            "piotr@firma.pl"
+        );
+        let all = store.suggest_contacts(acc, "", &own, 50).unwrap();
+        assert!(
+            all.iter().all(|c| !own.contains(&c.email)),
+            "own addresses excluded"
+        );
+        assert!(
+            store
+                .suggest_contacts(acc, "klient.pl", &own, 5)
+                .unwrap()
+                .len()
+                >= 2
+        );
+        assert!(store
+            .suggest_contacts(acc, "zzz", &own, 5)
+            .unwrap()
+            .is_empty());
+    }
 }

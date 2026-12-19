@@ -2,7 +2,7 @@
 //! (identified by `X-GM-MSGID`), labels in `message_labels`, threads from `X-GM-THRID`.
 
 use crate::{
-    filters::{evaluate, Filter, MessageFacts},
+    filters::{evaluate, norm, Filter, MessageFacts},
     parse::ParsedMessage,
     Result,
 };
@@ -714,5 +714,57 @@ impl Store {
             }
         }
         Ok(report)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Contact {
+    pub name: String,
+    pub email: String,
+    /// How many messages mention this address as sender or recipient.
+    pub count: i64,
+}
+
+impl Store {
+    /// Address book collected from mail: senders and recipients, most frequent first.
+    /// `prefix` matches the start of any word of name or address (accent-insensitive via `fold`).
+    pub fn suggest_contacts(
+        &self,
+        account_id: i64,
+        prefix: &str,
+        exclude: &[String],
+        limit: usize,
+    ) -> Result<Vec<Contact>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT MAX(CASE WHEN name <> '' THEN name END), email, COUNT(*) FROM (
+                 SELECT from_email AS email, from_name AS name FROM messages WHERE account_id = ?1
+                 UNION ALL
+                 SELECT r.email, r.name FROM message_recipients r JOIN messages m ON m.id = r.message_id WHERE m.account_id = ?1
+             ) WHERE email <> '' GROUP BY lower(email) ORDER BY COUNT(*) DESC, email",
+        )?;
+        let all = stmt
+            .query_map([account_id], |r| {
+                Ok(Contact {
+                    name: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    email: r.get(1)?,
+                    count: r.get(2)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let needle = norm(prefix.trim());
+        let skip: Vec<String> = exclude.iter().map(|e| e.to_lowercase()).collect();
+        Ok(all
+            .into_iter()
+            .filter(|c| !skip.contains(&c.email.to_lowercase()))
+            .filter(|c| {
+                needle.is_empty()
+                    || norm(&format!("{} {}", c.name, c.email))
+                        .split(|ch: char| !ch.is_alphanumeric())
+                        .any(|w| w.starts_with(&needle))
+                    || norm(&c.email).starts_with(&needle)
+                    || norm(&c.email).contains(&format!("@{needle}"))
+            })
+            .take(limit)
+            .collect())
     }
 }

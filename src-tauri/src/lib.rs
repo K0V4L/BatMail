@@ -1,8 +1,9 @@
 use batmail_core::{
     demo::{DemoServer, ALL_MAIL, DEMO_ACCOUNT},
     filters::Filter,
+    import::{import_into, ImportReport},
     signatures::{self, ComposeContext, ResolvedSignature, SignatureConfig},
-    store::{FilterReport, LabelInfo, MessageRow, Store, StoredMessage},
+    store::{Contact, FilterReport, LabelInfo, MessageRow, Store, StoredMessage},
     sync::sync_folder,
     templates::{self, Expanded, MacroContext},
 };
@@ -13,6 +14,32 @@ use tauri::{Manager, State};
 struct AppState {
     store: Mutex<Store>,
     account_id: i64,
+}
+
+/// Header values must be ASCII, so the frontend sends the label percent-encoded.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |h: u8| (h as char).to_digit(16);
+        let pair = if b[i] == b'%' && i + 2 < b.len() {
+            hex(b[i + 1]).zip(hex(b[i + 2]))
+        } else {
+            None
+        };
+        match pair {
+            Some((h, l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            None => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -38,6 +65,39 @@ fn run_filters(state: State<AppState>, filters: Vec<Filter>) -> CmdResult<Filter
         .lock()
         .map_err(err)?
         .run_filters(state.account_id, &filters)
+        .map_err(err)
+}
+
+/// Imports an .mbox or .eml file sent as the raw request body (the label comes in the `label` header).
+#[tauri::command]
+fn import_mail(
+    state: State<AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> CmdResult<ImportReport> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("expected the file contents as a raw body".into());
+    };
+    let label = request
+        .headers()
+        .get("label")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode)
+        .filter(|l| !l.trim().is_empty())
+        .unwrap_or_else(|| "Import".to_string());
+    let mut store = state.store.lock().map_err(err)?;
+    import_into(&mut store, state.account_id, data, &label).map_err(err)
+}
+
+/// Address-book suggestions for the recipient fields.
+#[tauri::command]
+fn suggest_contacts(
+    state: State<AppState>,
+    prefix: String,
+    exclude: Vec<String>,
+) -> CmdResult<Vec<Contact>> {
+    let store = state.store.lock().map_err(err)?;
+    store
+        .suggest_contacts(state.account_id, &prefix, &exclude, 6)
         .map_err(err)
 }
 
@@ -153,6 +213,8 @@ pub fn run() {
             resolve_signature,
             expand_template,
             run_filters,
+            import_mail,
+            suggest_contacts,
             list_messages,
             list_labels,
             get_message,
@@ -163,4 +225,17 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running BatMail");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percent_decode;
+
+    #[test]
+    fn decodes_labels() {
+        assert_eq!(percent_decode("Import"), "Import");
+        assert_eq!(percent_decode("Faktury%20%C5%82"), "Faktury ł");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz"), "%zz");
+    }
 }

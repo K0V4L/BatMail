@@ -111,7 +111,7 @@ pub struct Outcome {
 }
 
 /// Lower-case, accent-free text, so "Wycenę" matches "wycene".
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     fold(s).nfd().filter(|c| !is_combining_mark(*c)).collect()
 }
 
