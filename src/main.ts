@@ -23,6 +23,7 @@ const state = {
   /** The message shown in the preview; reply/forward act on it. */
   current: null as StoredMessage | null,
   sort: { key: "date" as SortKey, dir: "desc" as "asc" | "desc" },
+  filter: "all" as "all" | "unread" | "flagged",
   action: "compose" as ComposeAction,
   /** Message the composer replies to / forwards. */
   parent: null as StoredMessage | null,
@@ -56,7 +57,7 @@ function formatDate(ts: number): string {
 }
 /** Row tint per colour group (full class names so Tailwind keeps them). */
 const COLOR_ROW: Record<string, string> = {
-  green: "bg-green-50", blue: "bg-sky-50", red: "bg-red-50", yellow: "bg-yellow-50", purple: "bg-purple-50", gray: "bg-slate-100",
+  green: "border-l-green-500", blue: "border-l-sky-500", red: "border-l-red-500", yellow: "border-l-yellow-400", purple: "border-l-purple-500", gray: "border-l-slate-400",
 };
 const fromLabel = (r: { from_name: string; from_email: string }) => r.from_name || r.from_email;
 
@@ -240,10 +241,15 @@ async function renderFolders(): Promise<void> {
   const known = new Set(sorted.map((l) => l.label));
   const all: LabelInfo[] = LABEL_ORDER.filter((l) => !known.has(l)).map((label) => ({ label, total: 0, unread: 0 })).concat(sorted)
     .sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, "pl"));
-  $("folder-tree").innerHTML = all.map((l) => html`
-    <button data-label="${l.label}" class="folder-btn w-full flex items-center justify-between px-2.5 py-1.5 rounded-md ${l.label === state.activeLabel ? "bg-blue-100/70 text-blue-900 font-medium" : "text-slate-700 hover:bg-slate-200/60"}">
-      <span class="truncate">${labelName(l.label)}</span>
-      <span class="text-[11px] ${l.unread ? "font-semibold text-blue-700" : "text-slate-400"}">${l.unread ? l.unread : l.total}</span>
+  const sum = all.reduce((t, l) => ({ unread: t.unread + (l.label === "INBOX" ? l.unread : 0), total: t.total + (l.label === "INBOX" ? l.total : 0) }), { unread: 0, total: 0 });
+  const acct = $<HTMLSelectElement>("sidebar-alias").selectedOptions[0]?.textContent ?? "";
+  const icon = (l: string) => (l === "INBOX" ? "📥" : l === "SENT" ? "📤" : l === "STARRED" ? "⭐" : "📁");
+  $("folder-tree").innerHTML = html`
+    <div class="flex items-center px-2 py-1 font-semibold text-slate-900"><span class="flex-1 truncate">▾ ${acct}</span><span class="w-14 text-right">${sum.unread}</span><span class="w-14 text-right">${sum.total}</span></div>`.value
+    + all.map((l) => html`
+    <button data-label="${l.label}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l.label === state.activeLabel ? "bg-sky-400/80 text-slate-900" : "text-slate-700 hover:bg-slate-200/60"} ${l.unread ? "font-semibold" : ""}">
+      <span class="flex-1 truncate text-left">${icon(l.label)} ${labelName(l.label)}</span>
+      <span class="w-14 text-right">${l.unread || ""}</span><span class="w-14 text-right opacity-70">${l.total}</span>
     </button>`.value).join("");
 }
 
@@ -257,24 +263,32 @@ function sortedRows(): MessageRow[] {
   });
 }
 
-function renderTable(): void {
+const AVATAR_COLORS = ["#c0392b", "#2980b9", "#27ae60", "#8e44ad", "#d68910", "#16a085", "#7f8c8d"];
+const initials = (n: string) => n.replace(/[<>"@.]/g, " ").trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
+
+function visibleRows(): MessageRow[] {
   const rows = sortedRows();
-  document.querySelectorAll<HTMLElement>(".sort-th").forEach((th) => {
-    const active = th.dataset.sort === state.sort.key;
-    th.setAttribute("aria-sort", active ? (state.sort.dir === "asc" ? "ascending" : "descending") : "none");
-    th.dataset.arrow = active ? (state.sort.dir === "asc" ? " ▲" : " ▼") : "";
-    th.textContent = (th.textContent ?? "").replace(/ [▲▼]$/, "") + th.dataset.arrow;
-  });
+  return state.filter === "unread" ? rows.filter((r) => !r.seen) : state.filter === "flagged" ? rows.filter((r) => r.starred) : rows;
+}
+
+function renderTable(): void {
+  const rows = visibleRows();
+  document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.filter === state.filter)));
   $("msg-rows").innerHTML = rows.length
     ? rows.map((r) => html`
-      <tr data-id="${r.id}" class="cursor-pointer ${r.id === state.selectedId ? "bg-blue-600 text-white" : `${COLOR_ROW[r.color ?? ""] ?? ""} ${r.seen ? "text-slate-700" : "font-bold text-slate-900"} hover:brightness-95`}">
-        <td class="px-2 py-1 text-center"><button data-star="${r.id}" data-starred="${r.starred}" aria-label="Gwiazdka" class="leading-none ${r.starred ? "text-amber-400" : r.id === state.selectedId ? "text-white/50" : "text-slate-300 hover:text-amber-400"}">★</button></td>
-        <td class="text-center">${r.has_attachments ? "📎" : ""}</td>
-        <td class="px-2 py-1 truncate max-w-0">${fromLabel(r)}</td>
-        <td class="px-2 py-1 truncate max-w-0">${r.subject}</td>
-        <td class="px-2 py-1 whitespace-nowrap ${r.id === state.selectedId ? "text-white/80" : "text-slate-500"}">${formatDate(r.date_ts)}</td>
-      </tr>`.value).join("")
-    : `<tr><td colspan="5" class="p-6 text-center text-slate-400">Brak wiadomości.</td></tr>`;
+      <div data-id="${r.id}" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${r.id === state.selectedId ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
+        <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
+          <span class="${r.seen ? "" : "text-sky-400"}" aria-label="${r.seen ? "przeczytana" : "nieprzeczytana"}">${r.seen ? "○" : "●"}</span>
+          <button data-star="${r.id}" data-starred="${r.starred}" aria-label="Gwiazdka" class="leading-none ${r.starred ? "text-amber-400" : "hover:text-amber-400"}">${r.starred ? "★" : "☆"}</button>
+        </div>
+        <div class="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-semibold" style="background:${AVATAR_COLORS[r.from_email.length % AVATAR_COLORS.length]}">${initials(fromLabel(r))}</div>
+        <div class="min-w-0 flex-1 text-xs">
+          <div class="flex justify-between gap-2"><span class="truncate text-slate-800 ${r.seen ? "" : "font-bold"}">${fromLabel(r)}</span><span class="whitespace-nowrap text-slate-500">${r.has_attachments ? "📎 " : ""}${formatDate(r.date_ts)}</span></div>
+          <div class="truncate text-slate-700 ${r.seen ? "" : "font-bold"}">${r.subject}</div>
+          <div class="text-slate-500 line-clamp-2">${r.snippet}</div>
+        </div>
+      </div>`.value).join("")
+    : `<div class="p-6 text-center text-slate-400 text-xs">Brak wiadomości.</div>`;
   for (const id of ["btn-reply", "btn-reply-all", "btn-forward"]) $<HTMLButtonElement>(id).disabled = !state.current;
 }
 
@@ -316,7 +330,7 @@ async function selectMessage(id: number): Promise<void> {
   }
   renderTable();
   renderReader();
-  $("msg-rows").querySelector(`tr[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
+  $("msg-rows").querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
   void renderFolders();
 }
 
@@ -333,7 +347,7 @@ function switchTab(tab: Tab): void {
   (["mail", "contacts", "rules", "mime", "sqlite"] as Tab[]).forEach((id) => $(`view-${id}`).classList.toggle("hidden", id !== tab));
   document.querySelectorAll<HTMLElement>(".tab-btn").forEach((btn) => {
     btn.className = btn.dataset.tab === tab
-      ? "tab-btn px-3 py-1 rounded-md bg-white text-slate-900 shadow-sm"
+      ? "tab-btn px-3 py-1 rounded-md bg-slate-300 text-slate-900"
       : "tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900";
   });
   if (tab === "mime") renderMimeInspector();
@@ -381,9 +395,13 @@ $("msg-rows").addEventListener("click", (e) => {
   })();
 });
 
-document.querySelectorAll<HTMLElement>(".sort-th").forEach((th) => th.addEventListener("click", () => {
-  const key = th.dataset.sort as SortKey;
-  state.sort = { key, dir: state.sort.key === key && state.sort.dir === "asc" ? "desc" : key === "date" ? "desc" : "asc" };
+$<HTMLSelectElement>("sort-select").addEventListener("change", (e) => {
+  const [key, dir] = (e.target as HTMLSelectElement).value.split(":");
+  state.sort = { key: key as SortKey, dir: dir as "asc" | "desc" };
+  renderTable();
+});
+document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.addEventListener("click", () => {
+  state.filter = t.dataset.filter as typeof state.filter;
   renderTable();
 }));
 
@@ -398,7 +416,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("composer-pane").classList.contains("hidden")) { closeComposer(); return; }
   if (typing || state.activeTab !== "mail" || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
   e.preventDefault();
-  const rows = sortedRows();
+  const rows = visibleRows();
   if (!rows.length) return;
   const i = rows.findIndex((r) => r.id === state.selectedId);
   const next = e.key === "ArrowDown" ? Math.min(i + 1, rows.length - 1) : Math.max(i < 0 ? 0 : i - 1, 0);
