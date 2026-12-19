@@ -204,8 +204,8 @@
     <!-- TAB 4: SQLITE CACHE -->
     <main id="view-sqlite" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0 overflow-y-auto space-y-4">
       <div>
-        <h2 class="text-sm font-semibold text-slate-900">Lokalny cache SQLite (podgląd tabel na żywo)</h2>
-        <p class="text-xs text-slate-500">Każda wysłana wiadomość trafia do <code class="mono">threads</code>, <code class="mono">messages</code>, <code class="mono">message_recipients</code> oraz <code class="mono">outbox_mutations</code>.</p>
+        <h2 class="text-sm font-semibold text-slate-900">Lokalna baza i kolejka wysyłki</h2>
+        <p class="text-xs text-slate-500">Wiadomości czyta się z lokalnej bazy SQLite (dane demonstracyjne do czasu logowania do Gmaila). „Wyślij” zapisuje zmianę w <code class="mono">outbox_mutations</code>.</p>
       </div>
       <div id="sqlite-tables" class="space-y-4"></div>
     </main>

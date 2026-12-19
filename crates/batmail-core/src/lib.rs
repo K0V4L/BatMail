@@ -1,3 +1,20 @@
 //! BatMail core. Kept free of any Tauri/GUI dependency so it builds and tests on every platform.
 
+pub mod demo;
+pub mod parse;
 pub mod signatures;
+pub mod store;
+pub mod sync;
+
+/// Errors from the store, parser and sync engine.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("database: {0}")]
+    Db(#[from] rusqlite::Error),
+    #[error("cannot parse message: {0}")]
+    Parse(String),
+    #[error("mail server: {0}")]
+    Server(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

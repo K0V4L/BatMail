@@ -1,0 +1,120 @@
+//! Demo mailbox served through the same `MailServer` interface as a real account, so the UI is
+//! usable (and the sync path exercised) before Gmail login exists.
+
+use crate::{
+    store::GmailMeta,
+    sync::{FetchedMessage, FolderStatus, MailServer},
+    Result,
+};
+
+pub const ALL_MAIL: &str = "[Gmail]/All Mail";
+pub const DEMO_ACCOUNT: &str = "jan.kowalski@firma.pl";
+
+pub struct DemoServer;
+
+#[allow(clippy::too_many_arguments)] // demo data helper, flat on purpose
+fn raw(
+    id: &str,
+    date: &str,
+    from: &str,
+    to: &str,
+    cc: Option<&str>,
+    subject: &str,
+    refs: Option<&str>,
+    body: &str,
+) -> Vec<u8> {
+    let mut s = format!("Message-ID: <{id}>\r\nDate: {date}\r\nFrom: {from}\r\nTo: {to}\r\n");
+    if let Some(cc) = cc {
+        s.push_str(&format!("Cc: {cc}\r\n"));
+    }
+    if let Some(r) = refs {
+        s.push_str(&format!("In-Reply-To: <{r}>\r\nReferences: <{r}>\r\n"));
+    }
+    s.push_str(&format!(
+        "Subject: {subject}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{body}\r\n"
+    ));
+    s.into_bytes()
+}
+
+fn meta(uid: u32, thrid: u64, labels: &[&str], seen: bool, starred: bool) -> GmailMeta {
+    GmailMeta {
+        uid,
+        gm_msgid: 5000 + uid as u64,
+        gm_thrid: thrid,
+        labels: labels.iter().map(|s| s.to_string()).collect(),
+        seen,
+        starred,
+    }
+}
+
+impl MailServer for DemoServer {
+    fn select(&mut self, _: &str) -> Result<FolderStatus> {
+        Ok(FolderStatus {
+            uidvalidity: 1,
+            uid_next: 6,
+        })
+    }
+
+    fn fetch_after(&mut self, _: &str, after_uid: u32, limit: u32) -> Result<Vec<FetchedMessage>> {
+        let all = vec![
+            FetchedMessage {
+                meta: meta(1, 101, &["INBOX"], false, true),
+                raw: raw("abc101@klient.pl", "Sat, 19 Dec 2026 14:20:00 +0100", "Anna Nowak <anna.nowak@klient.pl>", "oferta@firma.pl", Some("Marek Wiśniewski <marek.wisniewski@klient.pl>"), "Zapytanie ofertowe — wdrożenie", None,
+                    "Dzień dobry,\n\nprosimy o przygotowanie wyceny wdrożenia na Q1 2027. Czy możemy umówić się na krótką rozmowę w przyszłym tygodniu?\n\nPozdrawiam,\nAnna Nowak"),
+            },
+            FetchedMessage {
+                meta: meta(2, 102, &["INBOX", "Faktury"], true, false),
+                raw: raw("inv102@ksiegowosc.pl", "Sat, 19 Dec 2026 11:05:00 +0100", "Biuro Rachunkowe <faktury@ksiegowosc.pl>", DEMO_ACCOUNT, None, "Faktura VAT 12/2026", None,
+                    "W załączeniu przesyłamy fakturę za grudzień. Termin płatności: 14 dni."),
+            },
+            FetchedMessage {
+                meta: meta(3, 103, &["INBOX"], true, false),
+                raw: raw("int103@firma.pl", "Fri, 18 Dec 2026 16:40:00 +0100", "Piotr Zieliński <piotr@firma.pl>", DEMO_ACCOUNT, None, "Status projektu wewnętrznego", None,
+                    "Hej, wrzuciłem poprawki do repozytorium. Daj znać, czy wszystko buduje się lokalnie. <b>to nie jest pogrubienie</b>"),
+            },
+            FetchedMessage {
+                meta: meta(4, 103, &["INBOX"], false, false),
+                raw: raw("int103b@firma.pl", "Sat, 19 Dec 2026 09:10:00 +0100", DEMO_ACCOUNT, "piotr@firma.pl", None, "Re: Status projektu wewnętrznego", Some("int103@firma.pl"),
+                    "Buduje się, dzięki. Jutro scalę gałąź."),
+            },
+            FetchedMessage {
+                meta: meta(5, 104, &["SENT"], true, false),
+                raw: raw("sent104@firma.pl", "Thu, 17 Dec 2026 10:00:00 +0100", DEMO_ACCOUNT, "anna.nowak@klient.pl", None, "Oferta wstępna", None,
+                    "Dzień dobry, przesyłam ofertę wstępną. Pozdrawiam, Jan Kowalski"),
+            },
+        ];
+        Ok(all
+            .into_iter()
+            .filter(|m| m.meta.uid > after_uid)
+            .take(limit as usize)
+            .collect())
+    }
+
+    fn fetch_state(&mut self, _: &str, _: u32) -> Result<Vec<GmailMeta>> {
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{store::Store, sync::sync_folder};
+
+    #[test]
+    fn demo_mailbox_syncs() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
+        let r = sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+        assert_eq!(r.added, 5);
+        assert_eq!(store.list_threads(acc, "INBOX", None, 50).unwrap().len(), 3);
+        assert_eq!(store.list_threads(acc, "SENT", None, 50).unwrap().len(), 1);
+        assert_eq!(
+            store.list_threads(acc, "STARRED", None, 50).unwrap().len(),
+            1
+        );
+        // Thread 103 holds the original and the reply, oldest first.
+        let msgs = store.thread_messages(acc, 103).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1].references, vec!["<int103@firma.pl>"]);
+    }
+}
