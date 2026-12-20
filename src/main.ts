@@ -1189,11 +1189,20 @@ function gmStatus(text: string, bad = false): void {
   el.className = bad ? "text-red-400" : "text-slate-500";
 }
 
+$("gm-mark-seen").addEventListener("change", (e) => {
+  const box = e.target as HTMLInputElement;
+  void gmail.setMarkSeen(box.checked).catch((err: unknown) => {
+    box.checked = !box.checked;
+    gmStatus(String(err instanceof Error ? err.message : err), true);
+  });
+});
+
 async function renderAccounts(): Promise<void> {
   const st = await gmail.status();
   input("gm-client-id").value = st.client_id;
   input("gm-client-secret").value = "";
   input("gm-client-secret").placeholder = st.has_secret ? t("acc.secretSaved") : t("acc.secretOptional");
+  input("gm-mark-seen").checked = st.mark_seen_on_server;
   gmStatus(st.connected ? t("acc.connectedAs", { email: st.email }) : t("acc.notConnected"));
   const accounts = await backend.listAccounts();
   $("acc-list").innerHTML = accounts.length
@@ -1247,7 +1256,7 @@ $("gm-connect").addEventListener("click", () => void gmailAction(t("acc.waiting"
 }));
 $("gm-sync").addEventListener("click", () => void gmailAction(t("acc.syncing"), async () => {
   const r = await syncMail();
-  return t("acc.syncDone", { folder: r.folder, added: r.added, refreshed: r.refreshed, skipped: r.skipped ? t("acc.syncSkipped", { n: r.skipped }) : "" });
+  return t("acc.syncDone", { folder: r.folder, added: r.added, refreshed: r.refreshed, skipped: r.skipped ? t("acc.syncSkipped", { n: r.skipped }) : "", marked: r.marked_seen ? t("acc.syncMarked", { n: r.marked_seen }) : "" });
 }));
 $("gm-disconnect").addEventListener("click", () => void gmailAction(t("acc.disconnecting"), async () => {
   await gmail.disconnect();

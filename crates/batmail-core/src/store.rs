@@ -99,7 +99,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 6;
+pub(crate) const SCHEMA_VERSION: i64 = 7;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -421,6 +421,19 @@ impl Store {
                 "ALTER TABLE messages ADD COLUMN attachments_state TEXT NOT NULL DEFAULT 'unknown'",
             )?;
         }
+        // v7: last read state seen on the server. A server change is copied to `seen`; when only
+        // the local state differs (read here, or marked read on Gmail by BatMail) it is kept.
+        let has_remote_seen = conn
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'remote_seen'")?
+            .exists([])?;
+        if !has_remote_seen {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE messages ADD COLUMN remote_seen INTEGER;
+                 UPDATE messages SET remote_seen = seen;
+                 COMMIT;",
+            )?;
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn })
     }
@@ -516,7 +529,9 @@ impl Store {
         let (id, inserted, save_attachments) = match existing {
             Some((id, attachment_state)) => {
                 tx.execute(
-                    "UPDATE messages SET uid = ?2, folder_id = ?3, seen = ?4, starred = ?5 WHERE id = ?1",
+                    "UPDATE messages SET uid = ?2, folder_id = ?3, starred = ?5,
+                        seen = CASE WHEN remote_seen IS ?4 THEN seen ELSE ?4 END, remote_seen = ?4
+                     WHERE id = ?1",
                     params![id, meta.uid, folder_id, meta.seen, meta.starred],
                 )?;
                 (id, false, attachment_state == "unknown")
@@ -525,8 +540,8 @@ impl Store {
                 tx.execute(
                     "INSERT INTO messages(account_id, folder_id, uid, gm_msgid, gm_thrid, rfc_message_id,
                         in_reply_to, references_json, subject, from_name, from_email, date_ts, snippet,
-                        body_text, body_html, has_attachments, seen, starred)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                        body_text, body_html, has_attachments, seen, starred, remote_seen)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?17)",
                     params![
                         account_id,
                         folder_id,
@@ -1140,6 +1155,20 @@ pub fn fts_query(input: &str) -> Option<String> {
 
 impl Store {
     /// Refreshes labels/flags of an already cached message. Returns whether it exists.
+    /// Records that BatMail marked these messages read on the server, leaving the local
+    /// read state alone (new mail stays unread here).
+    pub fn set_remote_seen(&mut self, account_id: i64, gm_msgids: &[u64]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for id in gm_msgids {
+            tx.execute(
+                "UPDATE messages SET remote_seen = 1 WHERE account_id = ?1 AND gm_msgid = ?2",
+                params![account_id, *id as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn update_state(&mut self, account_id: i64, meta: &GmailMeta) -> Result<bool> {
         let tx = self.conn.transaction()?;
         let id: Option<i64> = tx
@@ -1151,7 +1180,9 @@ impl Store {
             .optional()?;
         let Some(id) = id else { return Ok(false) };
         tx.execute(
-            "UPDATE messages SET uid = ?2, seen = ?3, starred = ?4 WHERE id = ?1",
+            "UPDATE messages SET uid = ?2, starred = ?4,
+                seen = CASE WHEN remote_seen IS ?3 THEN seen ELSE ?3 END, remote_seen = ?3
+             WHERE id = ?1",
             params![id, meta.uid, meta.seen, meta.starred],
         )?;
         tx.execute("DELETE FROM message_labels WHERE message_id = ?1", [id])?;

@@ -543,6 +543,11 @@ fn gmail_save_settings(
     gmail::save_settings(&state.data_dir, &client_id, &client_secret, clear_secret)
 }
 
+#[tauri::command]
+fn gmail_set_mark_seen(state: State<AppState>, on: bool) -> CmdResult<()> {
+    gmail::set_mark_seen_on_server(&state.data_dir, on)
+}
+
 /// Opens the browser login and waits for it, off the UI thread.
 #[tauri::command]
 async fn gmail_connect(app: tauri::AppHandle) -> CmdResult<String> {
@@ -731,6 +736,7 @@ pub fn run() {
             delete_account,
             gmail_status,
             gmail_save_settings,
+            gmail_set_mark_seen,
             gmail_connect,
             gmail_disconnect,
             gmail_sync,
