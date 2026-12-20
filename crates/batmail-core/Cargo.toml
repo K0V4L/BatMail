@@ -17,5 +17,5 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "1"
 sha2 = "0.10"
 getrandom = "0.3"
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls-tls"] }

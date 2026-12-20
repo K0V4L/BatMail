@@ -52,6 +52,9 @@ impl HttpPost for UreqHttp {
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
             .unversioned_rustls_crypto_provider(provider)
+            // Bundled Mozilla roots, as for IMAP (needs ureq's `rustls-webpki-roots` feature;
+            // without it ureq panics on the first HTTPS request).
+            .root_certs(ureq::tls::RootCerts::WebPki)
             .build();
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -299,6 +302,23 @@ mod tests {
     use std::net::TcpStream;
 
     type Call = (String, Vec<(String, String)>);
+
+    /// Regression: with ureq's `rustls-no-provider` alone, building the TLS config panicked
+    /// ("WebPki is disabled") as soon as the TCP connection was open. A local listener that
+    /// drops the connection must now give an ordinary error.
+    #[test]
+    fn ureq_https_has_root_certs() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let _ = listener.accept();
+        });
+        let r = std::panic::catch_unwind(|| {
+            UreqHttp.post_form(&format!("https://127.0.0.1:{port}/token"), &[("a", "b")])
+        });
+        server.join().unwrap();
+        assert!(r.expect("TLS setup must not panic").is_err());
+    }
 
     struct FakeHttp {
         reply: String,
