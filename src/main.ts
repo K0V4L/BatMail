@@ -502,6 +502,49 @@ async function renderSqlite(): Promise<void> {
     </div>`.value;
 }
 
+/** Points the sidebar identity and the composer's From at the account now shown. */
+async function followAccount(id: number): Promise<void> {
+  const selected = (await backend.listAccounts()).find((a) => a.id === id);
+  if (!selected) return;
+  const connected = await gmail.status();
+  const aliasId = connected.connected && selected.email.toLowerCase() === connected.email.toLowerCase()
+    ? "__gmail_account"
+    : Object.entries(config.aliases).find(([, a]) => a.email.toLowerCase() === selected.email.toLowerCase())?.[0];
+  if (!aliasId) return;
+  input("sidebar-alias").value = aliasId;
+  input("comp-from").value = aliasId;
+  await updateComposerPreview();
+}
+
+// ---------- deleting an account (Account > Delete account in The Bat!) ----------
+
+const DEMO_EMAIL = "jan.kowalski@firma.pl";
+
+async function deleteAccount(id: number): Promise<void> {
+  const account = (await backend.listAccounts()).find((a) => a.id === id);
+  if (!account) return;
+  const st = await gmail.status();
+  const isGmail = !!st.email && st.email.toLowerCase() === account.email.toLowerCase();
+  const extra = account.email === DEMO_EMAIL ? t("acc.deleteDemo") : isGmail ? t("acc.deleteGmail") : "";
+  if (!window.confirm(t("acc.deleteConfirm", { email: account.email, extra }))) return;
+  try {
+    const active = await backend.deleteAccount(id);
+    if (isGmail) {
+      delete config.aliases["__gmail_account"];
+      for (const selectId of ["sidebar-alias", "comp-from"]) {
+        const select = $<HTMLSelectElement>(selectId);
+        Array.from(select.options).find((o) => o.value === "__gmail_account")?.remove();
+      }
+    }
+    await followAccount(active);
+    await selectLabel("INBOX");
+    if (state.activeTab === "accounts") await renderAccounts();
+    $("import-status").textContent = t("acc.deleted", { email: account.email });
+  } catch (e) {
+    alert(t("acc.deleteFailed", { e: String(e instanceof Error ? e.message : e) }));
+  }
+}
+
 // ---------- wiring ----------
 
 document.querySelectorAll<HTMLElement>(".tab-btn").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab as Tab)));
@@ -511,20 +554,7 @@ $("folder-tree").addEventListener("click", (e) => {
   if (account) {
     void (async () => {
       await backend.setActiveAccount(Number(account));
-      const selected = (await backend.listAccounts()).find((a) => a.id === Number(account));
-      const connected = await gmail.status();
-      if (selected && connected.connected && selected.email.toLowerCase() === connected.email.toLowerCase()) {
-        input("sidebar-alias").value = "__gmail_account";
-        input("comp-from").value = "__gmail_account";
-        await updateComposerPreview();
-      } else if (selected) {
-        const alias = Object.entries(config.aliases).find(([, a]) => a.email.toLowerCase() === selected.email.toLowerCase());
-        if (alias) {
-          input("sidebar-alias").value = alias[0];
-          input("comp-from").value = alias[0];
-          await updateComposerPreview();
-        }
-      }
+      await followAccount(Number(account));
       await selectLabel("INBOX");
     })();
     return;
@@ -860,6 +890,7 @@ mountMenus($("menubar"), {
   ],
   account: () => [
     { label: t("m.getMail"), hint: "F2", run: () => void getNewMail() },
+    { label: t("m.deleteAccount"), run: () => void backend.activeAccount().then(deleteAccount) },
     { sep: true, label: "" },
     ...Array.from($<HTMLSelectElement>("sidebar-alias").options).map((o): MenuItem => ({
       label: o.textContent ?? o.value,
@@ -957,7 +988,20 @@ async function renderAccounts(): Promise<void> {
   input("gm-client-secret").value = "";
   input("gm-client-secret").placeholder = st.has_secret ? t("acc.secretSaved") : t("acc.secretOptional");
   gmStatus(st.connected ? t("acc.connectedAs", { email: st.email }) : t("acc.notConnected"));
+  const accounts = await backend.listAccounts();
+  $("acc-list").innerHTML = accounts.length
+    ? accounts.map((a) => html`<li class="flex items-center gap-2 bg-white border border-slate-200 rounded px-2 py-1.5">
+        <span class="flex-1 truncate mono">${a.email}</span>
+        ${a.email === DEMO_EMAIL ? html`<span class="text-slate-400">${t("acc.demo")}</span>` : ""}
+        <button data-delete-account="${a.id}" class="px-2 py-0.5 rounded border border-red-300 text-red-700 hover:bg-red-50">${t("acc.delete")}</button>
+      </li>`.value).join("")
+    : html`<li class="text-slate-500">${t("acc.none")}</li>`.value;
 }
+
+$("acc-list").addEventListener("click", (e) => {
+  const id = (e.target as HTMLElement).closest<HTMLElement>("[data-delete-account]")?.dataset.deleteAccount;
+  if (id) void deleteAccount(Number(id));
+});
 
 /** Runs a slow Gmail action with the buttons disabled and any error shown in the status line. */
 async function gmailAction(busy: string, run: () => Promise<string>): Promise<void> {

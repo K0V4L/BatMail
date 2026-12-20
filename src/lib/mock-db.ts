@@ -28,6 +28,7 @@ const messages: MockMessage[] = [
 const outboxRows: OutboxEntry[] = [];
 const contacts: SavedContact[] = [];
 let contactSeq = 0;
+let demoDeleted = false;
 const fold = (s: string) => s.replace(/[łŁ]/g, "l").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 const matches = (x: MockMessage, label: string, q: string) =>
@@ -67,9 +68,19 @@ export const mockBackend = {
   async saveAttachment(): Promise<boolean> { throw new Error(t("be.onlyAppGmail")); },
   async recoverAttachments(): Promise<void> { throw new Error(t("be.onlyAppGmail")); },
   async setMessageSeen(id: number, seen: boolean) { const x = messages.find((m) => m.id === id); if (x) x.seen = seen; },
-  async listAccounts() { return [{ id: 1, email: "jan.kowalski@firma.pl", display_name: "Jan Kowalski" }]; },
-  async activeAccount() { return 1; },
+  async listAccounts() { return demoDeleted ? [] : [{ id: 1, email: "jan.kowalski@firma.pl", display_name: "Jan Kowalski" }]; },
+  async activeAccount() { return demoDeleted ? 0 : 1; },
   async setActiveAccount() { /* a single demo account */ },
+  async deleteAccount(id: number): Promise<number> {
+    if (id === 1 && !demoDeleted) {
+      demoDeleted = true;
+      messages.length = 0;
+      contacts.length = 0;
+      outboxRows.length = 0;
+      parked.clear();
+    }
+    return 0;
+  },
   async setMessageParked(id: number, value: boolean) { if (value) parked.add(id); else parked.delete(id); },
   async setMessageStarred(id: number, starred: boolean) { const x = messages.find((m) => m.id === id); if (x) x.starred = starred; },
   async queueSend(payloadJson: string) {

@@ -1,6 +1,6 @@
 use batmail_core::{
     backup::{self, BackupInfo, Extras},
-    demo::{DemoServer, ALL_MAIL, DEMO_ACCOUNT},
+    demo::{self, DEMO_ACCOUNT},
     filters::Filter,
     import::{import_into, ImportReport},
     signatures::{self, ComposeContext, ResolvedSignature, SignatureConfig},
@@ -8,7 +8,6 @@ use batmail_core::{
         AccountInfo, AttachmentList, Contact, FilterReport, LabelInfo, MessageRow, SavedContact,
         Store, StoredMessage,
     },
-    sync::sync_folder,
     templates::{self, Expanded, MacroContext},
 };
 mod gmail;
@@ -376,6 +375,34 @@ fn set_active_account(state: State<AppState>, id: i64) -> CmdResult<()> {
     Ok(())
 }
 
+/// Account > Delete account (The Bat!): drops the account's local mail and contacts and its
+/// Keychain token. Mail on the server is not touched. Returns the account shown afterwards (0: none).
+#[tauri::command]
+fn delete_account(state: State<AppState>, id: i64) -> CmdResult<i64> {
+    let mut store = state.store.lock().map_err(err)?;
+    let account = store
+        .list_accounts()
+        .map_err(err)?
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or("nie ma takiego konta")?;
+    if account.email == DEMO_ACCOUNT {
+        demo::mark_demo_removed(&store).map_err(err)?;
+    } else {
+        gmail::forget(&state.data_dir, &account.email)?;
+    }
+    store.delete_account(id).map_err(err)?;
+    let mut active = state.account_id.lock().map_err(err)?;
+    if *active == id {
+        *active = store
+            .list_accounts()
+            .map_err(err)?
+            .first()
+            .map_or(0, |a| a.id);
+    }
+    Ok(*active)
+}
+
 #[tauri::command]
 fn gmail_status(state: State<AppState>) -> gmail::GmailStatus {
     gmail::status(&state.data_dir)
@@ -515,12 +542,7 @@ async fn restore_backup(app: tauri::AppHandle, path: String) -> CmdResult<Restor
         let accounts = store.list_accounts().map_err(err)?;
         let mut active = state.account_id.lock().map_err(err)?;
         if !accounts.iter().any(|a| a.id == *active) {
-            *active = match accounts.first() {
-                Some(a) => a.id,
-                None => store
-                    .ensure_account(DEMO_ACCOUNT, "Jan Kowalski")
-                    .map_err(err)?,
-            };
+            *active = accounts.first().map_or(0, |a| a.id);
         }
         gmail::restore_settings(&state.data_dir, &extras.account_settings)?;
         Ok(Restored {
@@ -542,11 +564,7 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let mut store = Store::open(db_path(&dir))?;
-            let account_id = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski")?;
-            if store.message_count()? == 0 {
-                // First run: fill the cache with the demo mailbox through the regular sync path.
-                sync_folder(&mut store, &mut DemoServer, account_id, ALL_MAIL)?;
-            }
+            let account_id = demo::startup_account(&mut store)?;
             app.manage(AppState {
                 store: Mutex::new(store),
                 account_id: Mutex::new(account_id),
@@ -579,6 +597,7 @@ pub fn run() {
             list_accounts,
             active_account,
             set_active_account,
+            delete_account,
             gmail_status,
             gmail_save_settings,
             gmail_connect,
