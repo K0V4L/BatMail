@@ -170,6 +170,36 @@ pub fn gmail_transport(email: &str, access_token: &str) -> Result<SmtpTransport>
         .build())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmtpSecurity {
+    ImplicitTls,
+    StartTls,
+}
+
+/// Password authentication is only configured on transports requiring verified TLS.
+pub fn password_transport(
+    host: &str,
+    port: u16,
+    user: &str,
+    password: &str,
+    security: SmtpSecurity,
+) -> Result<SmtpTransport> {
+    if host.is_empty() || port == 0 || user.is_empty() || password.is_empty() {
+        return Err(invalid("niepełna konfiguracja SMTP"));
+    }
+    let builder = match security {
+        SmtpSecurity::ImplicitTls => SmtpTransport::relay(host),
+        SmtpSecurity::StartTls => SmtpTransport::starttls_relay(host),
+    }
+    .map_err(invalid)?;
+    Ok(builder
+        .port(port)
+        .credentials(Credentials::new(user.into(), password.into()))
+        .authentication(vec![Mechanism::Plain, Mechanism::Login])
+        .timeout(Some(Duration::from_secs(30)))
+        .build())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,7 +294,10 @@ mod tests {
         assert!(prepare(over_total).is_err());
     }
 
-    fn server(mode: &'static str) -> (SmtpTransport, thread::JoinHandle<String>) {
+    fn server(
+        mode: &'static str,
+        password_auth: bool,
+    ) -> (SmtpTransport, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = thread::spawn(move || {
@@ -282,13 +315,24 @@ mod tests {
                 }
                 received.push_str(&line);
                 let response = if line.starts_with("EHLO ") {
-                    "250-localhost\r\n250-AUTH XOAUTH2\r\n250 8BITMIME\r\n"
+                    if password_auth {
+                        "250-localhost\r\n250-AUTH PLAIN\r\n250 8BITMIME\r\n"
+                    } else {
+                        "250-localhost\r\n250-AUTH XOAUTH2\r\n250 8BITMIME\r\n"
+                    }
                 } else if line.starts_with("AUTH XOAUTH2 ") {
                     let encoded = line.trim().strip_prefix("AUTH XOAUTH2 ").unwrap();
                     let decoded = STANDARD.decode(encoded).unwrap();
                     assert_eq!(
                         decoded,
                         b"user=sender@example.com\x01auth=Bearer fake-access-token\x01\x01"
+                    );
+                    "235 authenticated\r\n"
+                } else if line.starts_with("AUTH PLAIN ") {
+                    let encoded = line.trim().strip_prefix("AUTH PLAIN ").unwrap();
+                    assert_eq!(
+                        STANDARD.decode(encoded).unwrap(),
+                        b"\0sender@example.com\0fake-access-token"
                     );
                     "235 authenticated\r\n"
                 } else if line.starts_with("MAIL FROM:") {
@@ -327,7 +371,11 @@ mod tests {
                     "sender@example.com".into(),
                     "fake-access-token".into(),
                 ))
-                .authentication(vec![Mechanism::Xoauth2])
+                .authentication(vec![if password_auth {
+                    Mechanism::Plain
+                } else {
+                    Mechanism::Xoauth2
+                }])
                 .timeout(Some(Duration::from_secs(5)))
                 .build(),
             handle,
@@ -338,7 +386,7 @@ mod tests {
     fn sends_over_smtp_and_distinguishes_rejection_from_lost_confirmation() {
         let delivery = prepare(draft()).unwrap();
         for mode in ["success", "reject", "lost"] {
-            let (transport, handle) = server(mode);
+            let (transport, handle) = server(mode, false);
             let result = send_with(&transport, &delivery);
             let transcript = handle.join().unwrap();
             assert!(transcript.contains("MAIL FROM:<sender@example.com>"));
@@ -352,5 +400,23 @@ mod tests {
                 _ => assert!(matches!(result, Err(SendFailure::Uncertain(_)))),
             }
         }
+    }
+
+    #[test]
+    fn password_smtp_emulator_submits_a_message() {
+        let delivery = prepare(draft()).unwrap();
+        let (transport, handle) = server("success", true);
+        assert!(send_with(&transport, &delivery).is_ok());
+        assert!(handle
+            .join()
+            .unwrap()
+            .contains("MAIL FROM:<sender@example.com>"));
+        assert!(
+            password_transport("", 465, "user", "password", SmtpSecurity::ImplicitTls).is_err()
+        );
+        assert!(
+            password_transport("example.org", 0, "user", "password", SmtpSecurity::StartTls)
+                .is_err()
+        );
     }
 }
