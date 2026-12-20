@@ -82,6 +82,15 @@ export const mockBackend = {
     ];
   },
   async getMessage(id: number): Promise<StoredMessage | null> { return messages.find((x) => x.id === id) ?? null; },
+  async deleteLocalMessage(id: number): Promise<void> {
+    const index = messages.findIndex((message) => message.id === id);
+    if (index < 0) throw new Error(t("msg.notFound"));
+    messages.splice(index, 1);
+    parked.delete(id);
+    for (const [attachmentId, attachment] of attachmentFiles) {
+      if (attachment.message === id) attachmentFiles.delete(attachmentId);
+    }
+  },
   async listAttachments(id: number) {
     return { state: "ready", items: [...attachmentFiles.values()].filter((a) => a.message === id).map((a) => ({ ...a.info, available: !!a.data })) };
   },

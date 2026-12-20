@@ -446,12 +446,15 @@ pub fn recover_attachments(dir: &Path, account_id: i64, message_id: i64) -> Resu
     Ok(())
 }
 
+pub(crate) fn lock_sync() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    static SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SYNC.lock()
+        .map_err(|e| format!("blokada synchronizacji: {e}"))
+}
+
 /// Pulls new mail from Gmail's "All Mail" into the local database.
 pub fn sync(dir: &Path) -> Result<SyncSummary, String> {
-    // The toolbar, the periodic check and the Accounts tab can ask at once; run them one by one
-    // so two syncs never write the same folder state concurrently.
-    static SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock_sync()?;
     let s = load(dir);
     if s.email.is_empty() {
         return Err("Konto Gmail nie jest połączone".into());

@@ -11,6 +11,8 @@ export interface Backend {
   listMessages(label: string, query?: string): Promise<MessageRow[]>;
   listLabels(): Promise<LabelInfo[]>;
   getMessage(id: number): Promise<StoredMessage | null>;
+  /** Deletes the local copy only, without contacting the mail server. */
+  deleteLocalMessage(id: number): Promise<void>;
   listAttachments(id: number): Promise<AttachmentList | null>;
   saveAttachment(id: number): Promise<boolean>;
   recoverAttachments(id: number): Promise<void>;
@@ -45,6 +47,7 @@ const tauriBackend: Backend = {
   listMessages: (label, query) => invoke("list_messages", { label, query: query?.trim() || null }),
   listLabels: () => invoke("list_labels"),
   getMessage: (id) => invoke("get_message", { id }),
+  deleteLocalMessage: (id) => invoke("delete_local_message", { id }),
   listAttachments: (messageId) => invoke("list_attachments", { messageId }),
   saveAttachment: (id) => invoke("save_attachment", { id }),
   recoverAttachments: (messageId) => invoke("recover_attachments", { messageId }),

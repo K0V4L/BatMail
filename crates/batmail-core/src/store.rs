@@ -509,6 +509,21 @@ impl Store {
         Ok(())
     }
 
+    /// Removes only the local copy, including its search index and dependent records.
+    pub fn delete_local_message(&mut self, account_id: i64, message_id: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let deleted = tx.execute(
+            "DELETE FROM messages WHERE account_id = ?1 AND id = ?2",
+            params![account_id, message_id],
+        )?;
+        if deleted != 1 {
+            return Err(crate::Error::Invalid("nie znaleziono wiadomości".into()));
+        }
+        tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [message_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Inserts a message, or refreshes only its mutable state (labels, flags, UID) when
     /// the same `X-GM-MSGID` is already cached.
     pub fn upsert_message(

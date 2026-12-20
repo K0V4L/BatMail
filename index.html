@@ -34,6 +34,7 @@
         <button id="btn-reply" class="tool-btn disabled:opacity-40" data-i18n-title="tb.reply.title" title="Odpowiedz (⌘R)"><span class="text-lg leading-none text-emerald-500">↩</span><span data-i18n="tb.reply">Odpowiedz</span></button>
         <button id="btn-reply-all" class="tool-btn disabled:opacity-40" data-i18n-title="tb.replyAll.title" title="Odpowiedz wszystkim (⇧⌘R)"><span class="text-lg leading-none text-emerald-500">⇇</span><span data-i18n="tb.replyAll">Wszystkim</span></button>
         <button id="btn-forward" class="tool-btn disabled:opacity-40" data-i18n-title="tb.forward.title" title="Przekaż (⌘J)"><span class="text-lg leading-none text-sky-400">➜</span><span data-i18n="tb.forward">Przekaż</span></button>
+        <button id="btn-delete-message" class="tool-btn disabled:opacity-40" data-i18n-title="msg.deleteTitle" title="Usuń lokalną kopię wiadomości"><span aria-hidden="true">✕</span><span data-i18n="msg.delete">Usuń lokalnie</span></button>
         <span class="w-px h-6 bg-slate-300 mx-1"></span>
         <button id="btn-import" class="tool-btn" data-i18n-title="tb.import.title" title="Importuj .eml lub .mbox"><span class="text-lg leading-none text-sky-400">⇩</span><span data-i18n="tb.import">Importuj</span></button>
         <input id="import-file" type="file" accept=".eml,.mbox,.mbx,message/rfc822" multiple class="hidden" />
@@ -66,6 +67,7 @@
             class="flex-1 min-w-0 text-xs bg-white border border-slate-300 rounded px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500" />
           <span class="text-slate-400 px-1" aria-hidden="true">›</span>
         </div>
+        <p id="delete-message-status" class="px-2 text-xs text-slate-600 break-words" role="status"></p>
         <div id="table-pane" class="flex-1 overflow-y-auto min-h-0" tabindex="0" data-i18n-aria="list.aria" aria-label="Lista wiadomości">
           <div id="msg-rows" class="divide-y divide-slate-200"></div>
         </div>
