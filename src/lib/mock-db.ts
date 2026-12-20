@@ -63,6 +63,9 @@ export const mockBackend = {
     ];
   },
   async getMessage(id: number): Promise<StoredMessage | null> { return messages.find((x) => x.id === id) ?? null; },
+  async listAttachments() { return { state: "ready", items: [] }; },
+  async saveAttachment(): Promise<boolean> { throw new Error(t("be.onlyAppGmail")); },
+  async recoverAttachments(): Promise<void> { throw new Error(t("be.onlyAppGmail")); },
   async setMessageSeen(id: number, seen: boolean) { const x = messages.find((m) => m.id === id); if (x) x.seen = seen; },
   async listAccounts() { return [{ id: 1, email: "jan.kowalski@firma.pl", display_name: "Jan Kowalski" }]; },
   async activeAccount() { return 1; },
@@ -71,7 +74,7 @@ export const mockBackend = {
   async setMessageStarred(id: number, starred: boolean) { const x = messages.find((m) => m.id === id); if (x) x.starred = starred; },
   async queueSend(payloadJson: string) {
     const id = outboxRows.length + 1;
-    outboxRows.push({ id, kind: "send_message", payload: JSON.parse(payloadJson) });
+    outboxRows.push({ id, kind: "send_message", payload: JSON.parse(payloadJson), status: "legacy", error: "" });
     return id;
   },
   async outbox(): Promise<OutboxEntry[]> { return outboxRows; },

@@ -1,0 +1,75 @@
+import { withSignature } from "./compose";
+import type { ComposeAction, ComposeContext, DeliveryResult, ResolvedSignature, SendDraft, SignatureConfig } from "./types";
+
+type Parent = { rfc_message_id: string; references: string[] };
+type SnapshotInput = {
+  config: SignatureConfig;
+  aliasId: string;
+  action: ComposeAction;
+  recipients: string[];
+  subject: string;
+  body: string;
+  parent: Parent | null;
+  files: File[];
+};
+type Snapshot = SnapshotInput & { alias: { name: string; email: string } };
+
+export function captureSendSnapshot(input: SnapshotInput): Snapshot {
+  const config = structuredClone(input.config);
+  const alias = config.aliases[input.aliasId];
+  if (!alias) throw new Error("missing sender");
+  return {
+    ...input,
+    config,
+    alias: { name: alias.name, email: alias.email },
+    recipients: [...input.recipients],
+    parent: input.parent ? { rfc_message_id: input.parent.rfc_message_id, references: [...input.parent.references] } : null,
+    files: [...input.files],
+  };
+}
+
+export class DuplicateDeliveryError extends Error {}
+
+type Dependencies = {
+  resolve: (config: SignatureConfig, context: ComposeContext) => Promise<ResolvedSignature>;
+  encode: (file: File) => Promise<SendDraft["attachments"][number]>;
+  send: (draft: SendDraft) => Promise<DeliveryResult>;
+};
+
+export class ComposeSender {
+  private lastSendFingerprint = "";
+
+  constructor(private readonly dependencies: Dependencies) {}
+
+  async send(snapshot: Snapshot): Promise<DeliveryResult> {
+    const signature = await this.dependencies.resolve(snapshot.config, {
+      alias_id: snapshot.aliasId, action: snapshot.action, recipients: snapshot.recipients,
+    });
+    const body = withSignature(snapshot.body, signature.text, signature.html, signature.signature_id, signature.placement);
+    const attachments = await Promise.all(snapshot.files.map((file) => this.dependencies.encode(file)));
+    const draft: SendDraft = {
+      from_name: snapshot.alias.name,
+      from_email: snapshot.alias.email,
+      to: snapshot.recipients,
+      subject: snapshot.subject,
+      body_text: body.text,
+      body_html: body.html,
+      in_reply_to: snapshot.parent?.rfc_message_id || null,
+      references: snapshot.parent?.references ?? [],
+      attachments,
+    };
+    const fingerprint = JSON.stringify(draft);
+    if (fingerprint === this.lastSendFingerprint) throw new DuplicateDeliveryError();
+    const result = await this.dependencies.send(draft);
+    if (result.status !== "failed") this.lastSendFingerprint = fingerprint;
+    return result;
+  }
+}
+
+export function canForward(hasAttachments: boolean, confirmOmission: () => boolean): boolean {
+  return !hasAttachments || confirmOmission();
+}
+
+export function beginForward(hasAttachments: boolean, confirmOmission: () => boolean, proceed: () => void): void {
+  if (canForward(hasAttachments, confirmOmission)) proceed();
+}

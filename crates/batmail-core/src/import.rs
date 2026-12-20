@@ -192,6 +192,47 @@ mod tests {
     }
 
     #[test]
+    fn import_persists_attachment_bytes_per_account() {
+        let (mut store, account) = store();
+        let other = store.ensure_account("other@example.org", "").unwrap();
+        let raw = b"Message-ID: <attachment@example.org>\r\nFrom: a@example.org\r\nSubject: file\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nhello\r\n--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"../../evil.txt\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAAEC/w==\r\n--x--\r\n";
+        assert_eq!(
+            import_into(&mut store, account, raw, "Import")
+                .unwrap()
+                .added,
+            1
+        );
+        let message = store
+            .list_messages(account, "Import", None, 1)
+            .unwrap()
+            .remove(0);
+        let attachments = store.attachments(account, message.id).unwrap().unwrap();
+        assert_eq!(attachments.state, "ready");
+        assert_eq!(attachments.items[0].filename, "evil.txt");
+        let id = attachments.items[0].id;
+        assert_eq!(
+            store.attachment_content(account, id).unwrap().unwrap().1,
+            [0, 1, 2, 255]
+        );
+        assert!(store.attachment_content(other, id).unwrap().is_none());
+        assert_eq!(
+            import_into(&mut store, account, raw, "Import")
+                .unwrap()
+                .duplicates,
+            1
+        );
+        assert_eq!(
+            store
+                .attachments(account, message.id)
+                .unwrap()
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
+    }
+
+    #[test]
     fn imports_groups_threads_and_is_idempotent() {
         let (mut s, acc) = store();
         let data = mbox(&[

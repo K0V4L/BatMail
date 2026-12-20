@@ -4,8 +4,8 @@ use batmail_core::{
     import::{import_into, ImportReport},
     signatures::{self, ComposeContext, ResolvedSignature, SignatureConfig},
     store::{
-        AccountInfo, Contact, FilterReport, LabelInfo, MessageRow, SavedContact, Store,
-        StoredMessage,
+        AccountInfo, AttachmentList, Contact, FilterReport, LabelInfo, MessageRow, SavedContact,
+        Store, StoredMessage,
     },
     sync::sync_folder,
     templates::{self, Expanded, MacroContext},
@@ -15,6 +15,7 @@ mod gmail;
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 struct AppState {
     store: Mutex<Store>,
@@ -187,6 +188,70 @@ fn get_message(state: State<AppState>, id: i64) -> CmdResult<Option<StoredMessag
 }
 
 #[tauri::command]
+fn list_attachments(state: State<AppState>, message_id: i64) -> CmdResult<Option<AttachmentList>> {
+    state
+        .store
+        .lock()
+        .map_err(err)?
+        .attachments(acc(&state)?, message_id)
+        .map_err(err)
+}
+
+fn write_attachment(path: &std::path::Path, data: &[u8]) -> CmdResult<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "Plik już istnieje; wybierz inną nazwę".to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
+    file.write_all(data).map_err(err)
+}
+
+#[tauri::command]
+async fn save_attachment(app: tauri::AppHandle, id: i64) -> CmdResult<bool> {
+    let state = app.state::<AppState>();
+    let account_id = acc(&state)?;
+    let (filename, data) = state
+        .store
+        .lock()
+        .map_err(err)?
+        .attachment_content(account_id, id)
+        .map_err(err)?
+        .ok_or("Załącznik jest niedostępny")?;
+    let name = batmail_core::attachments::safe_filename(&filename);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = app.dialog().file().set_file_name(name).blocking_save_file() else {
+            return Ok(false);
+        };
+        let path = path.into_path().map_err(err)?;
+        write_attachment(&path, &data)?;
+        Ok(true)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn recover_attachments(app: tauri::AppHandle, message_id: i64) -> CmdResult<()> {
+    let account_id = acc(&app.state::<AppState>())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        gmail::recover_attachments(&state.data_dir, account_id, message_id)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
 fn set_message_seen(state: State<AppState>, id: i64, seen: bool) -> CmdResult<()> {
     state
         .store
@@ -216,7 +281,7 @@ fn set_message_parked(state: State<AppState>, id: i64, parked: bool) -> CmdResul
         .map_err(err)
 }
 
-/// Records a message the user "sent". There is no SMTP yet, so it only lands in the outbox.
+/// Preserves the legacy simulated queue interface; these entries are not delivered.
 #[tauri::command]
 fn queue_send(state: State<AppState>, payload_json: String) -> CmdResult<i64> {
     state
@@ -232,20 +297,50 @@ struct OutboxEntry {
     id: i64,
     kind: String,
     payload: serde_json::Value,
+    status: String,
+    error: String,
 }
 
 #[tauri::command]
 fn outbox(state: State<AppState>) -> CmdResult<Vec<OutboxEntry>> {
     let store = state.store.lock().map_err(err)?;
-    let rows = store.outbox().map_err(err)?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, kind, payload)| OutboxEntry {
-            id,
-            kind,
-            payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
+    let rows = store.delivery_states(acc(&state)?).map_err(err)?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(OutboxEntry {
+                id: row.id,
+                kind: row.kind,
+                payload: serde_json::from_str(&row.payload_json).map_err(err)?,
+                status: row.status,
+                error: row.error,
+            })
         })
-        .collect())
+        .collect()
+}
+
+#[tauri::command]
+async fn send_gmail(
+    app: tauri::AppHandle,
+    draft: batmail_core::smtp::Draft,
+) -> CmdResult<gmail::DeliveryResult> {
+    let account_id = acc(&app.state::<AppState>())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        gmail::send(&state.data_dir, account_id, draft)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn retry_gmail(app: tauri::AppHandle, id: i64) -> CmdResult<gmail::DeliveryResult> {
+    let account_id = acc(&app.state::<AppState>())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        gmail::retry(&state.data_dir, account_id, id)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -327,6 +422,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -355,11 +451,16 @@ pub fn run() {
             list_messages,
             list_labels,
             get_message,
+            list_attachments,
+            save_attachment,
+            recover_attachments,
             set_message_seen,
             set_message_starred,
             set_message_parked,
             queue_send,
             outbox,
+            send_gmail,
+            retry_gmail,
             list_accounts,
             active_account,
             set_active_account,
@@ -375,7 +476,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::percent_decode;
+    use super::{percent_decode, write_attachment};
 
     #[test]
     fn decodes_labels() {
@@ -383,5 +484,29 @@ mod tests {
         assert_eq!(percent_decode("Faktury%20%C5%82"), "Faktury ł");
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("%zz"), "%zz");
+    }
+
+    #[test]
+    fn saving_never_overwrites_an_existing_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "batmail-save-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("attachment");
+        write_attachment(&path, b"first").unwrap();
+        assert!(write_attachment(&path, b"second").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        #[cfg(unix)]
+        {
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(write_attachment(&link, b"third").is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"first");
+            std::fs::remove_file(link).unwrap();
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

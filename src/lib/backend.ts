@@ -4,13 +4,16 @@ import { t } from "../i18n";
 import { resolveSignatureLocal } from "./signatures";
 import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
 import type {
-  AccountInfo, ComposeContext, Contact, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
+  AccountInfo, AttachmentList, ComposeContext, Contact, DeliveryResult, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
 
 export interface Backend {
   listMessages(label: string, query?: string): Promise<MessageRow[]>;
   listLabels(): Promise<LabelInfo[]>;
   getMessage(id: number): Promise<StoredMessage | null>;
+  listAttachments(id: number): Promise<AttachmentList | null>;
+  saveAttachment(id: number): Promise<boolean>;
+  recoverAttachments(id: number): Promise<void>;
   setMessageSeen(id: number, seen: boolean): Promise<void>;
   setMessageStarred(id: number, starred: boolean): Promise<void>;
   setMessageParked(id: number, parked: boolean): Promise<void>;
@@ -32,6 +35,9 @@ const tauriBackend: Backend = {
   listMessages: (label, query) => invoke("list_messages", { label, query: query?.trim() || null }),
   listLabels: () => invoke("list_labels"),
   getMessage: (id) => invoke("get_message", { id }),
+  listAttachments: (messageId) => invoke("list_attachments", { messageId }),
+  saveAttachment: (id) => invoke("save_attachment", { id }),
+  recoverAttachments: (messageId) => invoke("recover_attachments", { messageId }),
   setMessageSeen: (id, seen) => invoke("set_message_seen", { id, seen }),
   setMessageStarred: (id, starred) => invoke("set_message_starred", { id, starred }),
   setMessageParked: (id, parked) => invoke("set_message_parked", { id, parked }),
@@ -58,6 +64,8 @@ export const gmail = {
   connect: (): Promise<string> => (isTauri() ? invoke("gmail_connect") : noGmail()),
   disconnect: (): Promise<void> => (isTauri() ? invoke("gmail_disconnect") : noGmail()),
   sync: (): Promise<SyncSummary> => (isTauri() ? invoke("gmail_sync") : noGmail()),
+  send: (draft: SendDraft): Promise<DeliveryResult> => isTauri() ? invoke("send_gmail", { draft }) : noGmail(),
+  retry: (id: number): Promise<DeliveryResult> => isTauri() ? invoke("retry_gmail", { id }) : noGmail(),
 };
 
 export const backend: Backend = isTauri() ? tauriBackend : mockBackend;

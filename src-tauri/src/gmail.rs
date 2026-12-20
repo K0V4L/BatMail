@@ -7,8 +7,9 @@
 use batmail_core::{
     imap,
     oauth::{self, ClientConfig, UreqHttp},
+    smtp::{self, Draft, SendFailure},
     store::Store,
-    sync::sync_folder,
+    sync::{sync_folder, MailServer},
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -202,8 +203,175 @@ pub struct SyncSummary {
     skipped: u32,
 }
 
-/// Pulls new mail from Gmail's "All Mail" into the local database. Uses its own database
-/// connection so the UI stays responsive meanwhile.
+#[derive(Serialize)]
+pub struct DeliveryResult {
+    id: i64,
+    status: String,
+    error: String,
+}
+
+fn delivery_context(dir: &Path, account_id: i64) -> Result<(Settings, Store), String> {
+    let s = load(dir);
+    if s.email.is_empty() {
+        return Err("Konto Gmail nie jest połączone".into());
+    }
+    let store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
+    let matches = store
+        .list_accounts()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .any(|a| a.id == account_id && a.email.eq_ignore_ascii_case(&s.email));
+    if !matches {
+        return Err("Wybierz połączone konto Gmail w drzewie kont".into());
+    }
+    Ok((s, store))
+}
+
+pub fn send(dir: &Path, account_id: i64, draft: Draft) -> Result<DeliveryResult, String> {
+    let (settings, store) = delivery_context(dir, account_id)?;
+    if !draft.from_email.eq_ignore_ascii_case(&settings.email) {
+        return Err("Adres nadawcy musi być adresem połączonego konta Gmail".into());
+    }
+    let delivery = smtp::prepare(draft).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string(&delivery).map_err(|e| e.to_string())?;
+    let id = store
+        .queue_delivery(account_id, &json)
+        .map_err(|e| e.to_string())?;
+    deliver(dir, account_id, id, settings, store)
+}
+
+pub fn retry(dir: &Path, account_id: i64, id: i64) -> Result<DeliveryResult, String> {
+    let (settings, store) = delivery_context(dir, account_id)?;
+    let (_, status) = store
+        .delivery(account_id, id)
+        .map_err(|e| e.to_string())?
+        .ok_or("Nie znaleziono wiadomości w kolejce")?;
+    if status == "failed" {
+        store
+            .retry_rejected_delivery(account_id, id)
+            .map_err(|e| e.to_string())?;
+    } else if status != "pending" {
+        return Err("Nie można bezpiecznie ponowić tej wiadomości".into());
+    }
+    deliver(dir, account_id, id, settings, store)
+}
+
+fn deliver(
+    dir: &Path,
+    account_id: i64,
+    id: i64,
+    settings: Settings,
+    store: Store,
+) -> Result<DeliveryResult, String> {
+    let (json, _) = store
+        .delivery(account_id, id)
+        .map_err(|e| e.to_string())?
+        .ok_or("Nie znaleziono wiadomości w kolejce")?;
+    let delivery: smtp::Delivery = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    if !delivery.from.eq_ignore_ascii_case(&settings.email) {
+        return Err("Nadawca w kolejce nie odpowiada połączonemu kontu".into());
+    }
+    let credentials = secret::load(dir, &settings.email)
+        .ok_or("Brak tokenu w Pęku kluczy; połącz konto ponownie".to_string())
+        .and_then(|refresh| {
+            oauth::refresh(&UreqHttp, &client_config(&settings), &refresh)
+                .map_err(|e| e.to_string())
+        })
+        .and_then(|tokens| {
+            smtp::gmail_transport(&settings.email, &tokens.access_token).map_err(|e| e.to_string())
+        });
+    let transport = match credentials {
+        Ok(transport) => transport,
+        Err(error) => {
+            if !store
+                .pending_delivery_error(account_id, id, &error)
+                .map_err(|e| e.to_string())?
+            {
+                return Err("Wiadomość nie oczekuje już na wysyłkę".into());
+            }
+            return Ok(DeliveryResult {
+                id,
+                status: "pending".into(),
+                error,
+            });
+        }
+    };
+    finish_attempt(&store, account_id, id, || {
+        smtp::send_with(&transport, &delivery)
+    })
+}
+
+fn finish_attempt(
+    store: &Store,
+    account_id: i64,
+    id: i64,
+    send: impl FnOnce() -> Result<(), SendFailure>,
+) -> Result<DeliveryResult, String> {
+    if !store
+        .claim_delivery(account_id, id)
+        .map_err(|e| e.to_string())?
+    {
+        return Err("Wiadomość nie oczekuje na wysyłkę".into());
+    }
+    let (status, error) = match send() {
+        Ok(()) => ("sent", String::new()),
+        Err(SendFailure::Rejected(e)) => ("failed", e),
+        Err(SendFailure::Uncertain(e)) => ("uncertain", e),
+    };
+    store.finish_delivery(account_id, id, status, &error).map_err(|e| {
+            format!("Nie udało się zapisać wyniku wysyłki #{id}; sprawdź folder Wysłane przed ponowieniem: {e}")
+        })?;
+    Ok(DeliveryResult {
+        id,
+        status: status.into(),
+        error,
+    })
+}
+
+pub fn recover_attachments(dir: &Path, account_id: i64, message_id: i64) -> Result<(), String> {
+    let store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
+    let source = store
+        .attachment_source(account_id, message_id)
+        .map_err(|e| e.to_string())?
+        .ok_or("Nie znaleziono starszych załączników do pobrania")?;
+    if source.folder == batmail_core::import::IMPORT_FOLDER {
+        return Err(
+            "Zaimportuj ponownie oryginalny plik EML lub MBOX, aby odzyskać załączniki".into(),
+        );
+    }
+    drop(store);
+    let (settings, mut store) = delivery_context(dir, account_id)?;
+    let refresh = secret::load(dir, &settings.email)
+        .ok_or("Brak tokenu w Pęku kluczy; połącz konto ponownie")?;
+    let token = oauth::refresh(&UreqHttp, &client_config(&settings), &refresh)
+        .map_err(|e| e.to_string())?;
+    let mut client =
+        imap::connect_gmail(&settings.email, &token.access_token).map_err(|e| e.to_string())?;
+    let status = client.select(&source.folder).map_err(|e| e.to_string())?;
+    if source.uidvalidity == 0 || status.uidvalidity != source.uidvalidity {
+        return Err(
+            "Folder na serwerze zmienił identyfikatory; najpierw zsynchronizuj konto".into(),
+        );
+    }
+    let fetched = client
+        .fetch_one(&source.folder, source.uid)
+        .map_err(|e| e.to_string())?
+        .ok_or("Nie znaleziono wiadomości na serwerze")?;
+    if fetched.meta.gm_msgid != source.gm_msgid {
+        return Err("Wiadomość na serwerze nie odpowiada lokalnej kopii".into());
+    }
+    let parsed = batmail_core::parse::parse_message(&fetched.raw).map_err(|e| e.to_string())?;
+    if !parsed.has_attachments {
+        return Err("Pobrana wiadomość nie zawiera załączników".into());
+    }
+    store
+        .recover_attachments(account_id, message_id, source.gm_msgid, &parsed)
+        .map_err(|e| e.to_string())?;
+    let _ = client.logout();
+    Ok(())
+}
+
+/// Pulls new mail from Gmail's "All Mail" into the local database.
 pub fn sync(dir: &Path) -> Result<SyncSummary, String> {
     let s = load(dir);
     if s.email.is_empty() {
@@ -269,6 +437,51 @@ mod tests {
         // No client id: the OAuth layer refuses before any browser is opened.
         let e = connect(&d, &mut store).unwrap_err();
         assert!(e.contains("identyfikatora klienta"), "{e}");
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn delivery_records_success_rejection_and_uncertain_outcomes() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store.ensure_account("test@example.org", "").unwrap();
+        for expected in ["sent", "failed", "uncertain"] {
+            let id = store.queue_delivery(account, "{}").unwrap();
+            let result = finish_attempt(&store, account, id, || match expected {
+                "sent" => Ok(()),
+                "failed" => Err(SendFailure::Rejected("550".into())),
+                _ => Err(SendFailure::Uncertain("connection lost".into())),
+            })
+            .unwrap();
+            assert_eq!(result.status, expected);
+            assert_eq!(store.delivery(account, id).unwrap().unwrap().1, expected);
+            assert!(finish_attempt(&store, account, id, || panic!("duplicate send")).is_err());
+        }
+    }
+
+    #[test]
+    fn sending_requires_the_connected_account_and_sender() {
+        let d = tmp();
+        let mut settings = Settings::default();
+        settings.email = "owner@example.org".into();
+        save(&d, &settings).unwrap();
+        let store = Store::open(d.join("batmail.sqlite")).unwrap();
+        let owner = store.ensure_account("owner@example.org", "").unwrap();
+        let other = store.ensure_account("other@example.org", "").unwrap();
+        let draft = || Draft {
+            from_name: String::new(),
+            from_email: "other@example.org".into(),
+            to: vec!["recipient@example.org".into()],
+            subject: String::new(),
+            body_text: "test".into(),
+            body_html: "test".into(),
+            in_reply_to: None,
+            references: Vec::new(),
+            attachments: Vec::new(),
+        };
+        assert!(send(&d, other, draft()).err().unwrap().contains("Wybierz"));
+        assert!(send(&d, owner, draft()).err().unwrap().contains("nadawcy"));
+        assert!(store.delivery_states(owner).unwrap().is_empty());
+        drop(store);
         std::fs::remove_dir_all(d).ok();
     }
 }

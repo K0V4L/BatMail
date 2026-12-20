@@ -9,10 +9,12 @@ import { ZOOM_LEVELS, currentZoom, initZoom, setZoom, stepZoom } from "./zoom";
 import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t, type Key } from "./i18n";
 import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./updates";
 import { buildMime, toBase64Url } from "./lib/mime";
+import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files";
+import { beginForward, canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "./lib/send-composition";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
-  AccountInfo,
+  AccountInfo, AttachmentList, DeliveryResult,
   ComposeAction, Contact, FilterDef, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage,
 } from "./lib/types";
 
@@ -36,6 +38,10 @@ const state = {
   resolved: null as ResolvedSignature | null,
   /** Caret position (code points) requested by %Cursor for the next composer opening. */
   pendingCursor: null as number | null,
+  composeAttachments: [] as File[],
+  forwardAttachmentsConfirmedFor: null as number | null,
+  readerAttachments: null as AttachmentList | null,
+  readerAttachmentError: "",
 };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => {
@@ -161,6 +167,9 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
 }
 
 function startNew(): void {
+  state.forwardAttachmentsConfirmedFor = null;
+  state.composeAttachments = [];
+  renderComposeAttachments();
   state.parent = null;
   input("comp-to").value = "";
   input("comp-subject").value = "";
@@ -170,6 +179,9 @@ function startNew(): void {
 function startReply(all: boolean): void {
   const parent = state.current;
   if (!parent) return;
+  state.forwardAttachmentsConfirmedFor = null;
+  state.composeAttachments = [];
+  renderComposeAttachments();
   state.parent = parent;
   const own = ownEmails();
   const recipients = [parent.from_email];
@@ -187,16 +199,21 @@ function startReply(all: boolean): void {
 function startForward(): void {
   const parent = state.current;
   if (!parent) return;
-  state.parent = parent;
-  input("comp-to").value = "";
-  input("comp-subject").value = withPrefix("Fwd", parent.subject);
-  void applyTemplate("forward", parent);
+  beginForward(parent.has_attachments, () => window.confirm(t("att.forwardWithout")), () => {
+    state.forwardAttachmentsConfirmedFor = parent.has_attachments ? parent.id : null;
+    state.composeAttachments = [];
+    renderComposeAttachments();
+    state.parent = parent;
+    input("comp-to").value = "";
+    input("comp-subject").value = withPrefix("Fwd", parent.subject);
+    void applyTemplate("forward", parent);
+  });
 }
 
 /** Plain and HTML bodies of the message being composed, with the signature placed by rule or `%Signature`. */
-function composedBodies(): { text: string; html: string } {
+function composedBodies(usePlaceholder = true): { text: string; html: string } {
   const res = state.resolved;
-  const body = input("comp-body").value.trim() || t("comp.body.placeholder");
+  const body = usePlaceholder ? input("comp-body").value.trim() || t("comp.body.placeholder") : input("comp-body").value;
   if (!res) return { text: body.split(SIGNATURE_MARKER).join(""), html: html`<div>${body}</div>`.value.replace(/\n/g, "<br>") };
   return withSignature(body, res.text, res.html, res.signature_id, res.placement);
 }
@@ -223,19 +240,45 @@ function renderMimeInspector(): void {
   $("mime-output").textContent = state.mimeMode === "raw" ? raw : toBase64Url(raw);
 }
 
-async function sendSimulated(): Promise<void> {
-  const res = state.resolved;
-  const alias = config.aliases[input("comp-from").value];
-  if (!alias) return;
-  const id = await backend.queueSend(JSON.stringify({
-    from: alias.email,
-    to: splitRecipients(input("comp-to").value),
-    subject: input("comp-subject").value.trim() || t("comp.noSubject"),
-    body_text: composedBodies().text,
-    rule_applied: res?.rule_id ?? "default",
-    mime_base64url_size: toBase64Url(currentMime()).length,
-  }));
-  $("comp-status").textContent = t("comp.queued", { id, rule: res?.rule_id ?? t("comp.ruleDefaultName") });
+function deliveryStatus(result: DeliveryResult): string {
+  const key = result.status === "sent" ? "comp.sent" : result.status === "pending" ? "comp.pending"
+    : result.status === "failed" ? "comp.failed" : "comp.uncertain";
+  return t(key, { id: result.id, error: result.error });
+}
+
+function renderComposeAttachments(): void {
+  $("comp-attachments").innerHTML = state.composeAttachments.map((file, i) => html`
+    <div>${file.name} (${formatSize(file.size)}) <button data-remove-attachment="${i}" class="underline">${t("att.remove")}</button></div>
+  `.value).join("");
+}
+
+const composeSender = new ComposeSender({ resolve: resolveSignature, encode: encodeAttachment, send: gmail.send });
+
+async function sendMessage(): Promise<void> {
+  const button = $<HTMLButtonElement>("btn-send-msg");
+  button.disabled = true;
+  try {
+    if (state.action === "forward" && state.parent?.has_attachments && state.forwardAttachmentsConfirmedFor !== state.parent.id) {
+      if (!canForward(true, () => window.confirm(t("att.forwardWithout")))) return;
+      state.forwardAttachmentsConfirmedFor = state.parent.id;
+    }
+    const aliasId = input("comp-from").value;
+    if (!config.aliases[aliasId]) throw new Error(t("comp.signatureError"));
+    const parent = state.action === "reply" || state.action === "reply_all" ? state.parent : null;
+    const snapshot = captureSendSnapshot({
+      config, aliasId, action: state.action,
+      recipients: splitRecipients(input("comp-to").value),
+      subject: input("comp-subject").value.trim() || t("comp.noSubject"),
+      body: input("comp-body").value, parent, files: state.composeAttachments,
+    });
+    const result = await composeSender.send(snapshot);
+    $("comp-status").textContent = deliveryStatus(result);
+  } catch (e) {
+    const message = e instanceof DuplicateDeliveryError ? t("comp.duplicate") : String(e instanceof Error ? e.message : e);
+    $("comp-status").textContent = t("comp.error", { e: message });
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // ---------- folder tree, message table, preview ----------
@@ -250,6 +293,17 @@ async function renderFolders(): Promise<void> {
   const sum = all.reduce((t, l) => ({ unread: t.unread + (l.label === "INBOX" ? l.unread : 0), total: t.total + (l.label === "INBOX" ? l.total : 0) }), { unread: 0, total: 0 });
   const accounts = await backend.listAccounts();
   const activeId = await backend.activeAccount();
+  const gmailStatus = await gmail.status();
+  if (gmailStatus.connected) {
+    const id = "__gmail_account";
+    config.aliases[id] = { email: gmailStatus.email, name: "" };
+    for (const selectId of ["sidebar-alias", "comp-from"]) {
+      const select = $<HTMLSelectElement>(selectId);
+      let option = Array.from(select.options).find((o) => o.value === id);
+      if (!option) { option = new Option("", id); select.add(option); }
+      option.textContent = gmailStatus.email;
+    }
+  }
   const icon = (l: string) => (l === "INBOX" ? "📥" : l === "SENT" ? "📤" : l === "STARRED" ? "⭐" : l === "UNREAD" ? "✉️" : l === "PARKED" ? "🅿️" : l === "ATTACHMENTS" ? "📎" : "📁");
   const accountRow = (a: AccountInfo) => a.id === activeId
     ? html`<button data-account="${a.id}" class="w-full flex items-center px-2 py-1 font-semibold text-slate-900"><span class="flex-1 truncate text-left">▾ ${a.email}</span><span class="w-14 text-right">${sum.unread}</span><span class="w-14 text-right">${sum.total}</span></button>`.value
@@ -340,20 +394,48 @@ function renderReader(): void {
   ];
   $("reader-headers").innerHTML = fields.map(([k, v]) => html`<dt class="text-slate-400">${k}:</dt><dd class="text-slate-800 break-words">${v}</dd>`.value).join("");
   $("reader-body").textContent = m.body_text;
+  const list = state.readerAttachments;
+  const error = state.readerAttachmentError;
+  $("reader-attachments").innerHTML = html`
+    ${error ? html`<p>${error}</p>` : ""}
+    ${m.has_attachments && !list && !error ? html`<p>${t("att.loading")}</p>` : ""}
+    ${list && list.state !== "ready" ? html`<p>${t(list.state === "unknown" ? "att.unknown" : list.state === "too_large" ? "att.tooLargeReceived" : list.state === "too_many" ? "att.tooManyReceived" : "att.invalid")}</p>` : ""}
+    ${list?.state === "unknown" ? html`<button id="recover-attachments" class="underline">${t("att.recover")}</button>` : ""}
+    ${list?.items.map((item) => html`<div>${item.filename} (${formatSize(item.size)})
+      ${item.available ? html`<button data-save-attachment="${item.id}" class="underline">${t("att.save")}</button>` : ""}
+    </div>`) ?? []}
+  `.value;
   $("reader-meta").textContent = `${m.rfc_message_id} • ${t("reader.thread")} ${m.gm_thrid}`;
 }
 
 async function selectMessage(id: number): Promise<void> {
   state.selectedId = id;
-  state.current = await backend.getMessage(id);
+  state.readerAttachments = null;
+  state.readerAttachmentError = "";
+  const selected = await backend.getMessage(id);
+  if (state.selectedId !== id) return;
+  state.current = selected;
   if (state.current && !state.current.seen) {
     await backend.setMessageSeen(id, true);
+    if (state.selectedId !== id) return;
     state.current.seen = true;
     const row = state.rows.find((r) => r.id === id);
     if (row) row.seen = true;
   }
   renderTable();
   renderReader();
+  if (state.current?.has_attachments) {
+    try {
+      const list = await backend.listAttachments(id);
+      if (state.selectedId !== id) return;
+      if (!list) throw new Error(t("att.unavailable"));
+      state.readerAttachments = list;
+    } catch (e) {
+      if (state.selectedId !== id) return;
+      state.readerAttachmentError = String(e instanceof Error ? e.message : e);
+    }
+    renderReader();
+  }
   $("msg-rows").querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
   void renderFolders();
 }
@@ -386,13 +468,26 @@ function switchTab(tab: Tab): void {
 
 async function renderSqlite(): Promise<void> {
   const rows = await backend.outbox();
+  const describe = (payload: unknown): string => {
+    if (typeof payload !== "object" || payload === null) return "";
+    const subject = "subject" in payload && typeof payload.subject === "string" ? payload.subject : "";
+    const to = "to" in payload && Array.isArray(payload.to) && payload.to.every((x: unknown) => typeof x === "string")
+      ? payload.to.join(", ") : "";
+    return [subject, to].filter(Boolean).join(" · ");
+  };
   $("sqlite-tables").innerHTML = html`
     <div class="bg-white border border-slate-200 rounded-lg overflow-hidden">
       <div class="px-3 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
         <span class="mono text-xs font-semibold text-slate-800">outbox_mutations</span>
         <span class="text-[11px] text-slate-500">${t("sql.records", { n: rows.length })}</span>
       </div>
-      <pre class="p-3 text-[11px] mono text-slate-700 overflow-x-auto max-h-96">${JSON.stringify(rows, null, 2)}</pre>
+      <div class="p-3 text-xs">
+        ${rows.map((row) => html`<div class="mb-2">#${row.id} · ${describe(row.payload)} · ${row.status} ${row.error}
+          ${row.kind === "smtp_send" && ["pending", "failed"].includes(row.status)
+            ? html`<button data-retry="${row.id}" class="underline">${t("sql.retry")}</button>` : ""}
+        </div>`)}
+        <p>${t("sql.uncertain")}</p>
+      </div>
     </div>`.value;
 }
 
@@ -405,6 +500,20 @@ $("folder-tree").addEventListener("click", (e) => {
   if (account) {
     void (async () => {
       await backend.setActiveAccount(Number(account));
+      const selected = (await backend.listAccounts()).find((a) => a.id === Number(account));
+      const connected = await gmail.status();
+      if (selected && connected.connected && selected.email.toLowerCase() === connected.email.toLowerCase()) {
+        input("sidebar-alias").value = "__gmail_account";
+        input("comp-from").value = "__gmail_account";
+        await updateComposerPreview();
+      } else if (selected) {
+        const alias = Object.entries(config.aliases).find(([, a]) => a.email.toLowerCase() === selected.email.toLowerCase());
+        if (alias) {
+          input("sidebar-alias").value = alias[0];
+          input("comp-from").value = alias[0];
+          await updateComposerPreview();
+        }
+      }
       await selectLabel("INBOX");
     })();
     return;
@@ -477,6 +586,56 @@ $("btn-reply-all").addEventListener("click", () => startReply(true));
 $("btn-forward").addEventListener("click", startForward);
 
 $("btn-inspect-mime").addEventListener("click", () => switchTab("mime"));
+$<HTMLInputElement>("comp-files").addEventListener("change", (event) => {
+  const control = event.target as HTMLInputElement;
+  const files = [...state.composeAttachments, ...Array.from(control.files ?? [])];
+  control.value = "";
+  if (!withinAttachmentLimit(files)) {
+    $("comp-status").textContent = t("att.limit");
+    return;
+  }
+  state.composeAttachments = files;
+  renderComposeAttachments();
+});
+$("comp-attachments").addEventListener("click", (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-remove-attachment]");
+  if (!button) return;
+  state.composeAttachments.splice(Number(button.dataset.removeAttachment), 1);
+  renderComposeAttachments();
+});
+$("reader-attachments").addEventListener("click", (event) => {
+  const recover = (event.target as HTMLElement).closest<HTMLButtonElement>("#recover-attachments");
+  if (recover && state.selectedId !== null) {
+    const id = state.selectedId;
+    recover.disabled = true;
+    void (async () => {
+      try {
+        await backend.recoverAttachments(id);
+        const list = await backend.listAttachments(id);
+        if (state.selectedId !== id) return;
+        if (!list) throw new Error(t("att.unavailable"));
+        state.readerAttachments = list;
+        state.readerAttachmentError = "";
+      } catch (e) {
+        if (state.selectedId !== id) return;
+        state.readerAttachmentError = String(e instanceof Error ? e.message : e);
+      } finally {
+        if (state.selectedId === id) renderReader();
+      }
+    })();
+    return;
+  }
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-save-attachment]");
+  if (!button) return;
+  button.disabled = true;
+  void (async () => {
+    try {
+      if (await backend.saveAttachment(Number(button.dataset.saveAttachment))) $("reader-meta").textContent = t("att.saved");
+    } catch (e) {
+      $("reader-meta").textContent = String(e instanceof Error ? e.message : e);
+    } finally { button.disabled = false; }
+  })();
+});
 $("btn-mime-raw").addEventListener("click", () => { state.mimeMode = "raw"; renderMimeInspector(); });
 $("btn-mime-b64").addEventListener("click", () => { state.mimeMode = "b64"; renderMimeInspector(); });
 $("btn-copy-mime").addEventListener("click", () => void navigator.clipboard.writeText($("mime-output").textContent ?? ""));
@@ -642,7 +801,17 @@ $("btn-run-filters").addEventListener("click", () => {
     }
   })();
 });
-$("btn-send-msg").addEventListener("click", () => void sendSimulated());
+$("btn-send-msg").addEventListener("click", () => void sendMessage());
+$("sqlite-tables").addEventListener("click", (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-retry]");
+  if (!button) return;
+  button.disabled = true;
+  void (async () => {
+    try { alert(deliveryStatus(await gmail.retry(Number(button.dataset.retry)))); }
+    catch (e) { alert(String(e instanceof Error ? e.message : e)); }
+    finally { await renderSqlite(); }
+  })();
+});
 
 $("comp-status").title = t("comp.engine", { name: runtimeName() });
 void Promise.all([renderFolders(), refreshList()]);
@@ -758,6 +927,14 @@ $("gm-connect").addEventListener("click", () => void gmailAction(t("acc.waiting"
   await saveGmailSettings();
   const email = await gmail.connect();
   await renderFolders();
+  const account = (await backend.listAccounts()).find((a) => a.email.toLowerCase() === email.toLowerCase());
+  if (account) {
+    await backend.setActiveAccount(account.id);
+    input("sidebar-alias").value = "__gmail_account";
+    input("comp-from").value = "__gmail_account";
+    await updateComposerPreview();
+    await selectLabel("INBOX");
+  }
   return t("acc.connectedSync", { email });
 }));
 $("gm-sync").addEventListener("click", () => void gmailAction(t("acc.syncing"), async () => {

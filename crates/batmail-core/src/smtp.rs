@@ -1,0 +1,356 @@
+//! Building outgoing MIME and submitting it to Gmail's SMTP service.
+
+use crate::{
+    attachments::{safe_filename, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES},
+    Error, Result,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use lettre::{
+    address::Envelope,
+    message::{header::ContentType, Attachment, Mailbox, MultiPart, SinglePart},
+    transport::smtp::{
+        authentication::{Credentials, Mechanism},
+        SmtpTransport,
+    },
+    Message, Transport,
+};
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+#[derive(Debug, Deserialize)]
+pub struct Draft {
+    pub from_name: String,
+    pub from_email: String,
+    pub to: Vec<String>,
+    pub subject: String,
+    pub body_text: String,
+    pub body_html: String,
+    pub in_reply_to: Option<String>,
+    pub references: Vec<String>,
+    #[serde(default)]
+    pub attachments: Vec<OutgoingAttachment>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OutgoingAttachment {
+    pub filename: String,
+    pub content_type: String,
+    pub content_base64: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Delivery {
+    pub from: String,
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub subject: String,
+    pub mime_base64: String,
+}
+
+fn invalid(message: impl std::fmt::Display) -> Error {
+    Error::Invalid(message.to_string())
+}
+
+fn header_safe(s: &str) -> bool {
+    !s.contains(['\r', '\n', '\0'])
+}
+
+pub fn prepare(draft: Draft) -> Result<Delivery> {
+    if ![&draft.from_name, &draft.from_email, &draft.subject]
+        .iter()
+        .all(|v| header_safe(v))
+        || draft.to.iter().any(|v| !header_safe(v))
+        || draft.in_reply_to.iter().any(|v| !header_safe(v))
+        || draft.references.iter().any(|v| !header_safe(v))
+    {
+        return Err(invalid("nagłówek zawiera niedozwolone znaki"));
+    }
+    if draft.to.is_empty() {
+        return Err(invalid("podaj odbiorcę"));
+    }
+    let from: lettre::Address = draft.from_email.parse().map_err(invalid)?;
+    let mut builder = Message::builder()
+        .from(Mailbox::new(Some(draft.from_name), from.clone()))
+        .subject(&draft.subject)
+        .message_id(None);
+    let mut to = Vec::new();
+    for recipient in &draft.to {
+        let mailbox: Mailbox = recipient.parse().map_err(invalid)?;
+        to.push(mailbox.email.to_string());
+        builder = builder.to(mailbox);
+    }
+    if let Some(id) = draft.in_reply_to.filter(|s| !s.is_empty()) {
+        let mut refs: Vec<_> = draft.references.into_iter().filter(|r| r != &id).collect();
+        refs.push(id.clone());
+        builder = builder.in_reply_to(id).references(refs.join(" "));
+    }
+    if draft.attachments.len() > MAX_ATTACHMENTS {
+        return Err(invalid("zbyt wiele załączników"));
+    }
+    let alternative = MultiPart::alternative()
+        .singlepart(SinglePart::plain(draft.body_text))
+        .singlepart(SinglePart::html(draft.body_html));
+    let message = if draft.attachments.is_empty() {
+        builder.multipart(alternative)
+    } else {
+        let mut mixed = MultiPart::mixed().multipart(alternative);
+        let mut total = 0usize;
+        for attachment in draft.attachments {
+            if attachment.content_base64.len() > MAX_ATTACHMENT_BYTES.div_ceil(3) * 4 {
+                return Err(invalid("załączniki przekraczają łącznie 15 MiB"));
+            }
+            let bytes = STANDARD
+                .decode(&attachment.content_base64)
+                .map_err(invalid)?;
+            total = total
+                .checked_add(bytes.len())
+                .ok_or_else(|| invalid("załączniki są zbyt duże"))?;
+            if total > MAX_ATTACHMENT_BYTES {
+                return Err(invalid("załączniki przekraczają łącznie 15 MiB"));
+            }
+            let content_type = ContentType::parse(&attachment.content_type).map_err(invalid)?;
+            mixed = mixed.singlepart(
+                Attachment::new(safe_filename(&attachment.filename)).body(bytes, content_type),
+            );
+        }
+        builder.multipart(mixed)
+    }
+    .map_err(invalid)?;
+    Ok(Delivery {
+        from: from.to_string(),
+        to,
+        subject: draft.subject,
+        mime_base64: STANDARD.encode(message.formatted()),
+    })
+}
+
+/// A lost connection can happen after acceptance; callers must not automatically retry it.
+pub enum SendFailure {
+    Rejected(String),
+    Uncertain(String),
+}
+
+pub fn send_with(
+    transport: &SmtpTransport,
+    delivery: &Delivery,
+) -> std::result::Result<(), SendFailure> {
+    let from = delivery
+        .from
+        .parse()
+        .map_err(|e| SendFailure::Rejected(format!("{e}")))?;
+    let to = delivery
+        .to
+        .iter()
+        .map(|s| s.parse())
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|e| SendFailure::Rejected(format!("{e}")))?;
+    let envelope =
+        Envelope::new(Some(from), to).map_err(|e| SendFailure::Rejected(e.to_string()))?;
+    let raw = STANDARD
+        .decode(&delivery.mime_base64)
+        .map_err(|e| SendFailure::Rejected(e.to_string()))?;
+    transport
+        .send_raw(&envelope, &raw)
+        .map(|_| ())
+        .map_err(|e| {
+            if e.is_transient() || e.is_permanent() {
+                SendFailure::Rejected(e.to_string())
+            } else {
+                SendFailure::Uncertain(e.to_string())
+            }
+        })
+}
+
+pub fn gmail_transport(email: &str, access_token: &str) -> Result<SmtpTransport> {
+    Ok(SmtpTransport::relay("smtp.gmail.com")
+        .map_err(invalid)?
+        .credentials(Credentials::new(email.into(), access_token.into()))
+        .authentication(vec![Mechanism::Xoauth2])
+        .timeout(Some(Duration::from_secs(30)))
+        .build())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    fn draft() -> Draft {
+        Draft {
+            from_name: "Żaneta".into(),
+            from_email: "sender@example.com".into(),
+            to: vec!["Recipient <recipient@example.org>".into()],
+            subject: "Zażółć".into(),
+            body_text: "Cześć\nŚwiecie".into(),
+            body_html: "<p>Cześć</p>".into(),
+            in_reply_to: Some("<parent@example.org>".into()),
+            references: vec!["<old@example.org>".into(), "<parent@example.org>".into()],
+            attachments: vec![],
+        }
+    }
+
+    #[test]
+    fn prepares_complete_unicode_message_and_rejects_header_injection() {
+        let delivery = prepare(draft()).unwrap();
+        let bytes = STANDARD.decode(&delivery.mime_base64).unwrap();
+        let message = mail_parser::MessageParser::default().parse(&bytes).unwrap();
+        assert_eq!(message.subject(), Some("Zażółć"));
+        assert_eq!(message.body_text(0).unwrap().trim(), "Cześć\r\nŚwiecie");
+        assert!(message.body_html(0).unwrap().contains("Cześć"));
+        assert!(String::from_utf8_lossy(&bytes)
+            .contains("References: <old@example.org> <parent@example.org>"));
+        assert_eq!(delivery.to, ["recipient@example.org"]);
+        let mut bad = draft();
+        bad.subject = "x\r\nBcc: evil@example.com".into();
+        assert!(prepare(bad).is_err());
+        let mut empty = draft();
+        empty.to.clear();
+        assert!(prepare(empty).is_err());
+    }
+
+    #[test]
+    fn sends_attachments_as_mime_and_enforces_the_total_limit() {
+        let mut input = draft();
+        input.attachments.push(OutgoingAttachment {
+            filename: "../../danger.bin".into(),
+            content_type: "application/octet-stream".into(),
+            content_base64: STANDARD.encode([0, 1, 2, 255]),
+        });
+        let delivery = prepare(input).unwrap();
+        let bytes = STANDARD.decode(delivery.mime_base64).unwrap();
+        let parsed = mail_parser::MessageParser::default().parse(&bytes).unwrap();
+        let part = parsed.attachments().next().unwrap();
+        assert_eq!(part.attachment_name(), Some("danger.bin"));
+        assert_eq!(part.decoded().as_ref(), &[0, 1, 2, 255]);
+        let mut too_big = draft();
+        too_big.attachments.push(OutgoingAttachment {
+            filename: "large".into(),
+            content_type: "application/octet-stream".into(),
+            content_base64: STANDARD.encode(vec![0; MAX_ATTACHMENT_BYTES + 1]),
+        });
+        assert!(prepare(too_big).is_err());
+        let half = MAX_ATTACHMENT_BYTES / 2;
+        let mut exact = draft();
+        exact.attachments = vec![
+            OutgoingAttachment {
+                filename: "a".into(),
+                content_type: "application/octet-stream".into(),
+                content_base64: STANDARD.encode(vec![0; half]),
+            },
+            OutgoingAttachment {
+                filename: "b".into(),
+                content_type: "application/octet-stream".into(),
+                content_base64: STANDARD.encode(vec![0; half]),
+            },
+        ];
+        assert!(prepare(exact).is_ok());
+        let mut over_total = draft();
+        over_total.attachments = vec![
+            OutgoingAttachment {
+                filename: "a".into(),
+                content_type: "application/octet-stream".into(),
+                content_base64: STANDARD.encode(vec![0; half]),
+            },
+            OutgoingAttachment {
+                filename: "b".into(),
+                content_type: "application/octet-stream".into(),
+                content_base64: STANDARD.encode(vec![0; half + 1]),
+            },
+        ];
+        assert!(prepare(over_total).is_err());
+    }
+
+    fn server(mode: &'static str) -> (SmtpTransport, thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            stream.write_all(b"220 localhost SMTP\r\n").unwrap();
+            let mut received = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                received.push_str(&line);
+                let response = if line.starts_with("EHLO ") {
+                    "250-localhost\r\n250-AUTH XOAUTH2\r\n250 8BITMIME\r\n"
+                } else if line.starts_with("AUTH XOAUTH2 ") {
+                    let encoded = line.trim().strip_prefix("AUTH XOAUTH2 ").unwrap();
+                    let decoded = STANDARD.decode(encoded).unwrap();
+                    assert_eq!(
+                        decoded,
+                        b"user=sender@example.com\x01auth=Bearer fake-access-token\x01\x01"
+                    );
+                    "235 authenticated\r\n"
+                } else if line.starts_with("MAIL FROM:") {
+                    "250 OK\r\n"
+                } else if line.starts_with("RCPT TO:") {
+                    if mode == "reject" {
+                        "550 rejected\r\n"
+                    } else {
+                        "250 OK\r\n"
+                    }
+                } else if line == "DATA\r\n" {
+                    stream.write_all(b"354 go ahead\r\n").unwrap();
+                    loop {
+                        line.clear();
+                        reader.read_line(&mut line).unwrap();
+                        if line == ".\r\n" {
+                            break;
+                        }
+                        received.push_str(&line);
+                    }
+                    if mode == "lost" {
+                        break;
+                    }
+                    "250 queued\r\n"
+                } else {
+                    break;
+                };
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            received
+        });
+        (
+            SmtpTransport::builder_dangerous("127.0.0.1")
+                .port(port)
+                .credentials(Credentials::new(
+                    "sender@example.com".into(),
+                    "fake-access-token".into(),
+                ))
+                .authentication(vec![Mechanism::Xoauth2])
+                .timeout(Some(Duration::from_secs(5)))
+                .build(),
+            handle,
+        )
+    }
+
+    #[test]
+    fn sends_over_smtp_and_distinguishes_rejection_from_lost_confirmation() {
+        let delivery = prepare(draft()).unwrap();
+        for mode in ["success", "reject", "lost"] {
+            let (transport, handle) = server(mode);
+            let result = send_with(&transport, &delivery);
+            let transcript = handle.join().unwrap();
+            assert!(transcript.contains("MAIL FROM:<sender@example.com>"));
+            match mode {
+                "success" => {
+                    assert!(result.is_ok());
+                    assert!(transcript.contains("RCPT TO:<recipient@example.org>"));
+                    assert!(transcript.contains("Content-Type: multipart/alternative"));
+                }
+                "reject" => assert!(matches!(result, Err(SendFailure::Rejected(_)))),
+                _ => assert!(matches!(result, Err(SendFailure::Uncertain(_)))),
+            }
+        }
+    }
+}

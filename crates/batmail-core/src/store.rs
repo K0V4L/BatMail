@@ -63,6 +63,15 @@ CREATE TABLE IF NOT EXISTS message_recipients (
     domain TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_recipients_message ON message_recipients(message_id);
+CREATE TABLE IF NOT EXISTS message_attachments (
+    id INTEGER PRIMARY KEY,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    content BLOB
+);
+CREATE INDEX IF NOT EXISTS idx_attachments_message ON message_attachments(message_id);
 CREATE TABLE IF NOT EXISTS contacts (
     id INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -85,7 +94,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 6;
 
 pub struct Store {
     conn: Connection,
@@ -153,6 +162,54 @@ pub struct StoredMessage {
     pub starred: bool,
 }
 
+#[derive(Debug, Serialize)]
+pub struct AttachmentInfo {
+    pub id: i64,
+    pub filename: String,
+    pub content_type: String,
+    pub size: i64,
+    pub available: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AttachmentList {
+    pub state: String,
+    pub items: Vec<AttachmentInfo>,
+}
+
+pub struct AttachmentSource {
+    pub folder: String,
+    pub uidvalidity: u32,
+    pub uid: u32,
+    pub gm_msgid: u64,
+}
+
+pub struct OutboxRecord {
+    pub id: i64,
+    pub kind: String,
+    pub payload_json: String,
+    pub status: String,
+    pub error: String,
+}
+
+fn save_parsed_attachments(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    msg: &ParsedMessage,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE messages SET attachments_state = ?2, has_attachments = ?3 WHERE id = ?1",
+        params![id, msg.attachments_state, msg.has_attachments],
+    )?;
+    for attachment in &msg.attachments {
+        tx.execute(
+            "INSERT INTO message_attachments(message_id, filename, content_type, size, content) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, attachment.filename, attachment.content_type, attachment.size as i64, attachment.content],
+        )?;
+    }
+    Ok(())
+}
+
 /// Gmail attributes fetched next to the raw message.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GmailMeta {
@@ -169,6 +226,139 @@ pub struct GmailMeta {
 pub enum Upserted {
     Inserted(i64),
     Updated(i64),
+}
+
+#[cfg(test)]
+mod outbox_delivery_tests {
+    use super::*;
+
+    #[test]
+    fn migration_preserves_legacy_entries_and_delivery_claims_are_account_scoped() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE outbox_mutations (
+                id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, kind TEXT NOT NULL,
+                payload_json TEXT NOT NULL, created_ts INTEGER NOT NULL DEFAULT 0
+            ); INSERT INTO outbox_mutations(account_id, kind, payload_json) VALUES (1, 'send_message', '{}');").unwrap();
+        let store = Store::init(conn).unwrap();
+        let a = store.ensure_account("a@example.org", "").unwrap();
+        let b = store.ensure_account("b@example.org", "").unwrap();
+        assert_eq!(store.delivery_states(a).unwrap()[0].status, "legacy");
+        let id = store.queue_delivery(a, "{}").unwrap();
+        assert!(!store.claim_delivery(b, id).unwrap());
+        assert!(store.claim_delivery(a, id).unwrap());
+        assert!(!store.claim_delivery(a, id).unwrap());
+        store
+            .finish_delivery(a, id, "uncertain", "connection lost")
+            .unwrap();
+        assert!(store.retry_rejected_delivery(a, id).is_err());
+        let rejected = store.queue_delivery(a, "{}").unwrap();
+        assert!(store.claim_delivery(a, rejected).unwrap());
+        store.finish_delivery(a, rejected, "failed", "550").unwrap();
+        store.retry_rejected_delivery(a, rejected).unwrap();
+        assert!(store.claim_delivery(a, rejected).unwrap());
+        store.finish_delivery(a, rejected, "sent", "").unwrap();
+        assert!(store.retry_rejected_delivery(a, rejected).is_err());
+    }
+
+    #[test]
+    fn legacy_attachment_recovery_checks_account_and_message_identity() {
+        let mut store = Store::open_in_memory().unwrap();
+        let account = store.ensure_account("owner@example.org", "").unwrap();
+        let other = store.ensure_account("other@example.org", "").unwrap();
+        let folder = store.ensure_folder(account, "All Mail").unwrap();
+        store.set_folder_state(folder, 12, 4).unwrap();
+        let raw = b"From: a@example.org\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nhello\r\n--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"file.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAQID\r\n--x--\r\n";
+        let parsed = crate::parse::parse_message(raw).unwrap();
+        let meta = GmailMeta {
+            uid: 4,
+            gm_msgid: 55,
+            ..Default::default()
+        };
+        let Upserted::Inserted(id) = store
+            .upsert_message(account, folder, &meta, &parsed)
+            .unwrap()
+        else {
+            panic!("expected insert")
+        };
+        store
+            .conn
+            .execute(
+                "DELETE FROM message_attachments WHERE message_id = ?1",
+                [id],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET attachments_state = 'unknown' WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+        let source = store.attachment_source(account, id).unwrap().unwrap();
+        assert_eq!(
+            (source.uidvalidity, source.uid, source.gm_msgid),
+            (12, 4, 55)
+        );
+        assert!(store.attachment_source(other, id).unwrap().is_none());
+        assert!(store.recover_attachments(account, id, 56, &parsed).is_err());
+        store.recover_attachments(account, id, 55, &parsed).unwrap();
+        let list = store.attachments(account, id).unwrap().unwrap();
+        assert_eq!(list.state, "ready");
+        assert_eq!(
+            store
+                .attachment_content(account, list.items[0].id)
+                .unwrap()
+                .unwrap()
+                .1,
+            [1, 2, 3]
+        );
+        assert!(store.recover_attachments(account, id, 55, &parsed).is_err());
+    }
+
+    #[test]
+    fn migrating_old_messages_preserves_them_and_allows_reimport_to_fill_attachments() {
+        let mut store = Store::open_in_memory().unwrap();
+        let account = store.ensure_account("owner@example.org", "").unwrap();
+        let folder = store.ensure_folder(account, "Import").unwrap();
+        let raw = b"From: a@example.org\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nhello\r\n--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"file.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAQID\r\n--x--\r\n";
+        let parsed = crate::parse::parse_message(raw).unwrap();
+        let meta = GmailMeta {
+            uid: 4,
+            gm_msgid: 55,
+            ..Default::default()
+        };
+        let Upserted::Inserted(id) = store
+            .upsert_message(account, folder, &meta, &parsed)
+            .unwrap()
+        else {
+            panic!("expected insert")
+        };
+        let conn = store.conn;
+        conn.execute_batch("DROP TABLE message_attachments; ALTER TABLE messages DROP COLUMN attachments_state; PRAGMA user_version=5;").unwrap();
+        let mut migrated = Store::init(conn).unwrap();
+        let original = migrated.get_message(account, id).unwrap().unwrap();
+        assert!(original.has_attachments);
+        assert_eq!(
+            migrated.attachments(account, id).unwrap().unwrap().state,
+            "unknown"
+        );
+        assert!(matches!(
+            migrated
+                .upsert_message(account, folder, &meta, &parsed)
+                .unwrap(),
+            Upserted::Updated(_)
+        ));
+        let restored = migrated.attachments(account, id).unwrap().unwrap();
+        assert_eq!(restored.state, "ready");
+        assert_eq!(
+            migrated
+                .attachment_content(account, restored.items[0].id)
+                .unwrap()
+                .unwrap()
+                .1,
+            [1, 2, 3]
+        );
+    }
 }
 
 impl Store {
@@ -201,6 +391,27 @@ impl Store {
         if !has_parked {
             conn.execute_batch(
                 "ALTER TABLE messages ADD COLUMN parked INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
+        let has_outbox_status = conn
+            .prepare("SELECT 1 FROM pragma_table_info('outbox_mutations') WHERE name = 'status'")?
+            .exists([])?;
+        if !has_outbox_status {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE outbox_mutations ADD COLUMN status TEXT NOT NULL DEFAULT 'legacy';
+                 ALTER TABLE outbox_mutations ADD COLUMN last_error TEXT NOT NULL DEFAULT '';
+                 COMMIT;",
+            )?;
+        }
+        let has_attachment_state = conn
+            .prepare(
+                "SELECT 1 FROM pragma_table_info('messages') WHERE name = 'attachments_state'",
+            )?
+            .exists([])?;
+        if !has_attachment_state {
+            conn.execute_batch(
+                "ALTER TABLE messages ADD COLUMN attachments_state TEXT NOT NULL DEFAULT 'unknown'",
             )?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -288,20 +499,20 @@ impl Store {
         msg: &ParsedMessage,
     ) -> Result<Upserted> {
         let tx = self.conn.transaction()?;
-        let existing: Option<i64> = tx
+        let existing: Option<(i64, String)> = tx
             .query_row(
-                "SELECT id FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+                "SELECT id, attachments_state FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
                 params![account_id, meta.gm_msgid as i64],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let (id, inserted) = match existing {
-            Some(id) => {
+        let (id, inserted, save_attachments) = match existing {
+            Some((id, attachment_state)) => {
                 tx.execute(
                     "UPDATE messages SET uid = ?2, folder_id = ?3, seen = ?4, starred = ?5 WHERE id = ?1",
                     params![id, meta.uid, folder_id, meta.seen, meta.starred],
                 )?;
-                (id, false)
+                (id, false, attachment_state == "unknown")
             }
             None => {
                 tx.execute(
@@ -349,9 +560,12 @@ impl Store {
                         )?;
                     }
                 }
-                (id, true)
+                (id, true, true)
             }
         };
+        if save_attachments {
+            save_parsed_attachments(&tx, id, msg)?;
+        }
         tx.execute("DELETE FROM message_labels WHERE message_id = ?1", [id])?;
         for label in &meta.labels {
             tx.execute(
@@ -586,6 +800,81 @@ impl Store {
             .find(|m| m.id == message_id))
     }
 
+    pub fn attachments(&self, account_id: i64, message_id: i64) -> Result<Option<AttachmentList>> {
+        let state: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT attachments_state FROM messages WHERE id = ?1 AND account_id = ?2",
+                params![message_id, account_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(state) = state else { return Ok(None) };
+        let mut stmt = self.conn.prepare(
+            "SELECT id, filename, content_type, size, content IS NOT NULL
+             FROM message_attachments WHERE message_id = ?1 ORDER BY id",
+        )?;
+        let items = stmt
+            .query_map([message_id], |r| {
+                Ok(AttachmentInfo {
+                    id: r.get(0)?,
+                    filename: r.get(1)?,
+                    content_type: r.get(2)?,
+                    size: r.get(3)?,
+                    available: r.get(4)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(Some(AttachmentList { state, items }))
+    }
+
+    pub fn attachment_content(
+        &self,
+        account_id: i64,
+        attachment_id: i64,
+    ) -> Result<Option<(String, Vec<u8>)>> {
+        Ok(self.conn.query_row(
+            "SELECT a.filename, a.content FROM message_attachments a JOIN messages m ON m.id = a.message_id
+             WHERE a.id = ?1 AND m.account_id = ?2 AND a.content IS NOT NULL",
+            params![attachment_id, account_id], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?)
+    }
+
+    pub fn attachment_source(
+        &self,
+        account_id: i64,
+        message_id: i64,
+    ) -> Result<Option<AttachmentSource>> {
+        Ok(self.conn.query_row(
+            "SELECT f.name, f.uidvalidity, m.uid, m.gm_msgid FROM messages m JOIN folders f ON f.id = m.folder_id
+             WHERE m.id = ?1 AND m.account_id = ?2 AND m.attachments_state = 'unknown' AND m.has_attachments = 1",
+            params![message_id, account_id],
+            |r| Ok(AttachmentSource { folder: r.get(0)?, uidvalidity: r.get(1)?, uid: r.get(2)?, gm_msgid: r.get::<_, i64>(3)? as u64 }),
+        ).optional()?)
+    }
+
+    pub fn recover_attachments(
+        &mut self,
+        account_id: i64,
+        message_id: i64,
+        gm_msgid: u64,
+        msg: &ParsedMessage,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let valid = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1 AND account_id = ?2 AND gm_msgid = ?3 AND attachments_state = 'unknown')",
+            params![message_id, account_id, gm_msgid as i64], |r| r.get::<_, bool>(0),
+        )?;
+        if !valid {
+            return Err(crate::Error::Invalid(
+                "wiadomość uległa zmianie; wybierz ją ponownie".into(),
+            ));
+        }
+        save_parsed_attachments(&tx, message_id, msg)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn set_message_starred(&self, message_id: i64, starred: bool) -> Result<()> {
         self.conn.execute(
             "UPDATE messages SET starred = ?2 WHERE id = ?1",
@@ -643,6 +932,101 @@ impl Store {
             .prepare("SELECT id, kind, payload_json FROM outbox_mutations ORDER BY id")?;
         let rows = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Old simulated entries are deliberately not eligible for delivery.
+    pub fn queue_delivery(&self, account_id: i64, payload_json: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO outbox_mutations(account_id, kind, payload_json, status)
+             VALUES (?1, 'smtp_send', ?2, 'pending')",
+            params![account_id, payload_json],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn delivery(&self, account_id: i64, id: i64) -> Result<Option<(String, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT payload_json, status FROM outbox_mutations
+             WHERE id = ?1 AND account_id = ?2 AND kind = 'smtp_send'",
+                params![id, account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Atomically claims a queued delivery so two callers cannot send it at once.
+    pub fn claim_delivery(&self, account_id: i64, id: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE outbox_mutations SET status = 'sending', last_error = ''
+             WHERE id = ?1 AND account_id = ?2 AND kind = 'smtp_send' AND status = 'pending'",
+            params![id, account_id],
+        )? == 1)
+    }
+
+    pub fn pending_delivery_error(&self, account_id: i64, id: i64, error: &str) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE outbox_mutations SET last_error = ?3
+             WHERE id = ?1 AND account_id = ?2 AND kind = 'smtp_send' AND status = 'pending'",
+            params![id, account_id, error],
+        )? == 1)
+    }
+
+    pub fn finish_delivery(
+        &self,
+        account_id: i64,
+        id: i64,
+        status: &str,
+        error: &str,
+    ) -> Result<()> {
+        if !matches!(status, "sent" | "failed" | "uncertain") {
+            return Err(crate::Error::Invalid("nieprawidłowy stan wysyłki".into()));
+        }
+        if self.conn.execute(
+            "UPDATE outbox_mutations SET status = ?3, last_error = ?4
+             WHERE id = ?1 AND account_id = ?2 AND status = 'sending'",
+            params![id, account_id, status, error],
+        )? != 1
+        {
+            return Err(crate::Error::Invalid(
+                "nie znaleziono wysyłanej wiadomości".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn retry_rejected_delivery(&self, account_id: i64, id: i64) -> Result<()> {
+        if self.conn.execute(
+            "UPDATE outbox_mutations SET status = 'pending', last_error = ''
+             WHERE id = ?1 AND account_id = ?2 AND kind = 'smtp_send' AND status = 'failed'",
+            params![id, account_id],
+        )? != 1
+        {
+            return Err(crate::Error::Invalid(
+                "tej wiadomości nie można bezpiecznie ponowić".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn delivery_states(&self, account_id: i64) -> Result<Vec<OutboxRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, payload_json, status, last_error FROM outbox_mutations
+             WHERE account_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([account_id], |r| {
+                Ok(OutboxRecord {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    payload_json: r.get(2)?,
+                    status: r.get(3)?,
+                    error: r.get(4)?,
+                })
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
