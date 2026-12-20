@@ -11,11 +11,12 @@ import { INTERVALS, Scheduler, checkInterval, setCheckInterval, singleFlight } f
 import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./updates";
 import { buildMime, toBase64Url } from "./lib/mime";
 import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files";
+import { MAX_TEXT_PREVIEW_BYTES, attachmentIcon, blobType, blockedRemoteCount, decodeText, htmlPreviewDocument, previewKind } from "./lib/attachment-preview";
 import { beginForward, canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "./lib/send-composition";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
-  AccountInfo, AttachmentList, DeliveryResult,
+  AccountInfo, AttachmentInfo, AttachmentList, DeliveryResult,
   ComposeAction, Contact, FilterDef, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage,
 } from "./lib/types";
 
@@ -43,6 +44,8 @@ const state = {
   forwardAttachmentsConfirmedFor: null as number | null,
   readerAttachments: null as AttachmentList | null,
   readerAttachmentError: "",
+  /** Attachment highlighted in the bar (and shown in the preview, if it can be). */
+  selectedAttachment: null as number | null,
 };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => {
@@ -397,22 +400,200 @@ function renderReader(): void {
   $("reader-body").textContent = m.body_text;
   const list = state.readerAttachments;
   const error = state.readerAttachmentError;
+  const items = list?.items ?? [];
+  const saveAllCount = items.filter((a) => a.available).length;
   $("reader-attachments").innerHTML = html`
     ${error ? html`<p>${error}</p>` : ""}
     ${m.has_attachments && !list && !error ? html`<p>${t("att.loading")}</p>` : ""}
     ${list && list.state !== "ready" ? html`<p>${t(list.state === "unknown" ? "att.unknown" : list.state === "too_large" ? "att.tooLargeReceived" : list.state === "too_many" ? "att.tooManyReceived" : "att.invalid")}</p>` : ""}
     ${list?.state === "unknown" ? html`<button id="recover-attachments" class="underline">${t("att.recover")}</button>` : ""}
-    ${list?.items.map((item) => html`<div>${item.filename} (${formatSize(item.size)})
-      ${item.available ? html`<button data-save-attachment="${item.id}" class="underline">${t("att.save")}</button>` : ""}
-    </div>`) ?? []}
+    ${items.length ? html`<div class="att-bar" role="listbox" aria-label="${t("att.count", { n: items.length })}" title="${t("att.hint")}">
+      <span class="text-slate-400 mr-1">📎 ${t("att.count", { n: items.length })}:</span>
+      ${items.map((a) => html`<button class="att-chip ${a.id === state.selectedAttachment ? "selected" : ""} ${a.available ? "" : "unavailable"}"
+          role="option" aria-selected="${a.id === state.selectedAttachment ? "true" : "false"}" data-att-id="${a.id}" title="${a.filename} (${a.content_type})">
+        <span aria-hidden="true">${attachmentIcon(a.filename, a.content_type, a.risky)}</span>
+        <span class="att-name">${a.filename}</span>
+        <span class="att-size">${a.available ? formatSize(a.size) : list?.state === "ready" ? t("att.deleted") : formatSize(a.size)}</span>
+      </button>`)}
+      ${saveAllCount > 1 ? html`<button id="att-save-all" class="att-tool ml-auto">${t("att.saveAll")}</button>` : ""}
+    </div>` : ""}
   `.value;
   $("reader-meta").textContent = `${m.rfc_message_id} • ${t("reader.thread")} ${m.gm_thrid}`;
+}
+
+function findAttachment(id: number): AttachmentInfo | undefined {
+  return state.readerAttachments?.items.find((a) => a.id === id);
+}
+
+/** Highlights the selected chip in place (rebuilding the bar between two clicks would break double-click). */
+function markSelectedChip(): void {
+  $("reader-attachments").querySelectorAll<HTMLElement>("[data-att-id]").forEach((chip) => {
+    const on = Number(chip.dataset.attId) === state.selectedAttachment;
+    chip.classList.toggle("selected", on);
+    chip.setAttribute("aria-selected", String(on));
+  });
+}
+
+function attachmentStatus(text: string): void {
+  $("reader-meta").textContent = text;
+}
+
+const errorText = (e: unknown) => String(e instanceof Error ? e.message : e);
+
+/** Object URL of the open preview, released when the preview closes. */
+let previewUrl: string | null = null;
+
+function closeAttachmentPreview(): void {
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+  state.selectedAttachment = null;
+  $("viewer-content").replaceChildren();
+  markSelectedChip();
+  $("attachment-viewer").classList.add("hidden");
+  $("reader-body").classList.remove("hidden");
+}
+
+/** Single click in the bar: select the attachment and show it in place of the message text. */
+async function previewAttachment(id: number): Promise<void> {
+  const item = findAttachment(id);
+  const messageId = state.selectedId;
+  if (!item) return;
+  if (state.selectedAttachment === id && !$("attachment-viewer").classList.contains("hidden")) return;
+  closeAttachmentPreview();
+  state.selectedAttachment = id;
+  markSelectedChip();
+  const kind = item.available ? previewKind(item.filename, item.content_type) : "none";
+  const content = $("viewer-content");
+  const note = $("viewer-note");
+  $("viewer-title").textContent = `${attachmentIcon(item.filename, item.content_type, item.risky)} ${item.filename} (${formatSize(item.size)})`;
+  ($("viewer-open") as HTMLButtonElement).disabled = !item.available;
+  ($("viewer-save") as HTMLButtonElement).disabled = !item.available;
+  note.classList.add("hidden");
+  $("attachment-viewer").classList.remove("hidden");
+  $("reader-body").classList.add("hidden");
+  const message = (text: string) => content.replaceChildren(Object.assign(document.createElement("p"), { className: "p-3 text-xs text-slate-500", textContent: text }));
+  if (kind === "none") { message(item.available ? t("att.noPreview") : t("att.unavailable")); return; }
+  if ((kind === "html" || kind === "text") && item.size > MAX_TEXT_PREVIEW_BYTES) { message(t("att.tooBigPreview")); return; }
+  message(t("att.loading"));
+  let bytes: Uint8Array;
+  try {
+    bytes = await backend.attachmentBytes(id);
+  } catch (e) {
+    if (state.selectedAttachment === id) message(errorText(e));
+    return;
+  }
+  if (state.selectedAttachment !== id || state.selectedId !== messageId) return;
+  if (kind === "html") {
+    const source = decodeText(bytes, item.content_type, true);
+    const frame = document.createElement("iframe");
+    // Empty sandbox: no scripts, forms, popups or same-origin access; the document is inert.
+    frame.setAttribute("sandbox", "");
+    frame.setAttribute("referrerpolicy", "no-referrer");
+    frame.className = "att-frame";
+    frame.title = item.filename;
+    frame.srcdoc = htmlPreviewDocument(source);
+    content.replaceChildren(frame);
+    const blocked = blockedRemoteCount(source);
+    note.textContent = blocked ? t("att.blocked", { n: blocked }) : t("att.scriptsOff");
+    note.classList.remove("hidden");
+  } else if (kind === "text") {
+    content.replaceChildren(Object.assign(document.createElement("pre"), { className: "att-text", textContent: decodeText(bytes, item.content_type) }));
+  } else {
+    previewUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: blobType(kind, item.filename, item.content_type) }));
+    if (kind === "image") {
+      content.replaceChildren(Object.assign(document.createElement("img"), { className: "att-image", src: previewUrl, alt: item.filename }));
+    } else {
+      const frame = Object.assign(document.createElement("iframe"), { className: "att-frame", src: previewUrl, title: item.filename });
+      content.replaceChildren(frame);
+    }
+  }
+}
+
+/** Double click (The Bat!): open in the default app, with a warning for files that can run code. */
+async function openAttachment(id: number): Promise<void> {
+  const item = findAttachment(id);
+  if (!item?.available) return;
+  if (item.risky && !window.confirm(t("att.riskyConfirm", { name: item.filename }))) return;
+  try {
+    await backend.openAttachment(id, item.risky);
+    attachmentStatus(t("att.opened", { name: item.filename }));
+  } catch (e) {
+    attachmentStatus(errorText(e));
+  }
+}
+
+async function saveAttachment(id: number): Promise<void> {
+  try {
+    if (await backend.saveAttachment(id)) attachmentStatus(t("att.saved"));
+  } catch (e) {
+    attachmentStatus(errorText(e));
+  }
+}
+
+async function saveAllAttachments(): Promise<void> {
+  if (state.selectedId === null) return;
+  try {
+    const n = await backend.saveAllAttachments(state.selectedId);
+    if (n) attachmentStatus(t("att.savedAll", { n }));
+  } catch (e) {
+    attachmentStatus(errorText(e));
+  }
+}
+
+async function deleteAttachment(id: number): Promise<void> {
+  const item = findAttachment(id);
+  const messageId = state.selectedId;
+  if (!item?.available || messageId === null) return;
+  if (!window.confirm(t("att.deleteConfirm", { name: item.filename }))) return;
+  try {
+    await backend.deleteAttachment(id);
+    const list = await backend.listAttachments(messageId);
+    if (state.selectedId !== messageId) return;
+    if (list) state.readerAttachments = list;
+    if (state.selectedAttachment === id) closeAttachmentPreview();
+  } catch (e) {
+    attachmentStatus(errorText(e));
+  }
+  renderReader();
+}
+
+/** Right-click menu (same look as the menu bar). */
+function showContextMenu(x: number, y: number, items: MenuItem[]): void {
+  document.querySelector(".context-pop")?.remove();
+  const pop = document.createElement("div");
+  pop.setAttribute("role", "menu");
+  pop.className = "menu-pop context-pop";
+  for (const it of items) {
+    if (it.sep) { pop.appendChild(Object.assign(document.createElement("hr"), { className: "menu-sep" })); continue; }
+    const b = document.createElement("button");
+    b.setAttribute("role", "menuitem");
+    b.className = "menu-entry";
+    b.disabled = !!it.disabled || !it.run;
+    b.append(Object.assign(document.createElement("span"), { textContent: it.label }), Object.assign(document.createElement("span"), { className: "menu-hint", textContent: it.hint ?? "" }));
+    b.addEventListener("click", () => { pop.remove(); it.run?.(); });
+    pop.appendChild(b);
+  }
+  document.body.appendChild(pop);
+  const r = pop.getBoundingClientRect();
+  pop.style.left = `${Math.min(x, window.innerWidth - r.width - 4)}px`;
+  pop.style.top = `${Math.min(y, window.innerHeight - r.height - 4)}px`;
+  const close = (e: Event) => {
+    if (e instanceof KeyboardEvent && e.key !== "Escape") return;
+    if (e.type === "mousedown" && pop.contains(e.target as Node)) return;
+    pop.remove();
+    document.removeEventListener("mousedown", close, true);
+    document.removeEventListener("keydown", close, true);
+  };
+  document.addEventListener("mousedown", close, true);
+  document.addEventListener("keydown", close, true);
+  pop.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
 }
 
 async function selectMessage(id: number): Promise<void> {
   state.selectedId = id;
   state.readerAttachments = null;
   state.readerAttachmentError = "";
+  closeAttachmentPreview();
   const selected = await backend.getMessage(id);
   if (state.selectedId !== id) return;
   state.current = selected;
@@ -627,17 +808,45 @@ $("reader-attachments").addEventListener("click", (event) => {
     })();
     return;
   }
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-save-attachment]");
-  if (!button) return;
-  button.disabled = true;
-  void (async () => {
-    try {
-      if (await backend.saveAttachment(Number(button.dataset.saveAttachment))) $("reader-meta").textContent = t("att.saved");
-    } catch (e) {
-      $("reader-meta").textContent = String(e instanceof Error ? e.message : e);
-    } finally { button.disabled = false; }
-  })();
+  if ((event.target as HTMLElement).closest("#att-save-all")) { void saveAllAttachments(); return; }
+  const chip = (event.target as HTMLElement).closest<HTMLElement>("[data-att-id]");
+  if (chip) void previewAttachment(Number(chip.dataset.attId));
 });
+$("reader-attachments").addEventListener("dblclick", (event) => {
+  const chip = (event.target as HTMLElement).closest<HTMLElement>("[data-att-id]");
+  if (chip) void openAttachment(Number(chip.dataset.attId));
+});
+$("reader-attachments").addEventListener("keydown", (event) => {
+  const chip = (event.target as HTMLElement).closest<HTMLElement>("[data-att-id]");
+  if (!chip) return;
+  const id = Number(chip.dataset.attId);
+  if (event.key === "Enter" && (event.metaKey || event.altKey)) { event.preventDefault(); void openAttachment(id); }
+  else if (event.key === "Backspace" && event.metaKey) { event.preventDefault(); void deleteAttachment(id); }
+  else if (event.key === "s" && event.metaKey) { event.preventDefault(); void saveAttachment(id); }
+});
+$("reader-attachments").addEventListener("contextmenu", (event) => {
+  const chip = (event.target as HTMLElement).closest<HTMLElement>("[data-att-id]");
+  if (!chip) return;
+  event.preventDefault();
+  const item = findAttachment(Number(chip.dataset.attId));
+  if (!item) return;
+  state.selectedAttachment = item.id;
+  markSelectedChip();
+  const canPreview = item.available && previewKind(item.filename, item.content_type) !== "none";
+  const available = (state.readerAttachments?.items ?? []).filter((a) => a.available).length;
+  showContextMenu(event.clientX, event.clientY, [
+    { label: t("att.open"), hint: "⌥↩", run: item.available ? () => void openAttachment(item.id) : undefined },
+    { label: t("att.preview"), run: canPreview ? () => void previewAttachment(item.id) : undefined },
+    { label: "", sep: true },
+    { label: t("att.save"), hint: "⌘S", run: item.available ? () => void saveAttachment(item.id) : undefined },
+    { label: t("att.saveAll"), run: available ? () => void saveAllAttachments() : undefined },
+    { label: "", sep: true },
+    { label: t("att.delete"), hint: "⌘⌫", run: item.available ? () => void deleteAttachment(item.id) : undefined },
+  ]);
+});
+$("viewer-close").addEventListener("click", () => { closeAttachmentPreview(); renderReader(); });
+$("viewer-open").addEventListener("click", () => { if (state.selectedAttachment !== null) void openAttachment(state.selectedAttachment); });
+$("viewer-save").addEventListener("click", () => { if (state.selectedAttachment !== null) void saveAttachment(state.selectedAttachment); });
 $("btn-mime-raw").addEventListener("click", () => { state.mimeMode = "raw"; renderMimeInspector(); });
 $("btn-mime-b64").addEventListener("click", () => { state.mimeMode = "b64"; renderMimeInspector(); });
 $("btn-copy-mime").addEventListener("click", () => void navigator.clipboard.writeText($("mime-output").textContent ?? ""));

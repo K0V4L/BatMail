@@ -240,6 +240,125 @@ async fn save_attachment(app: tauri::AppHandle, id: i64) -> CmdResult<bool> {
     .map_err(err)?
 }
 
+/// Raw bytes of an attachment for the in-app preview (returned as an ArrayBuffer, not JSON).
+#[tauri::command]
+fn attachment_bytes(state: State<AppState>, id: i64) -> CmdResult<tauri::ipc::Response> {
+    let (_, _, data) = state
+        .store
+        .lock()
+        .map_err(err)?
+        .attachment_file(acc(&state)?, id)
+        .map_err(err)?
+        .ok_or("Załącznik jest niedostępny")?;
+    Ok(tauri::ipc::Response::new(data))
+}
+
+/// Folder for attachments opened in other apps; emptied at every start of BatMail.
+fn opened_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("opened-attachments")
+}
+
+/// Marks a file as downloaded from the internet, so Gatekeeper checks it before it can run.
+#[cfg(target_os = "macos")]
+fn quarantine(path: &std::path::Path) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = std::process::Command::new("/usr/bin/xattr")
+        .arg("-w")
+        .arg("com.apple.quarantine")
+        .arg(format!("0081;{secs:x};BatMail;"))
+        .arg(path)
+        .status();
+}
+
+/// Opens an attachment in the system's default app for its type (double-click in The Bat!).
+/// Files that could run code are refused unless the user confirmed the warning.
+#[tauri::command]
+async fn open_attachment(app: tauri::AppHandle, id: i64, confirmed: bool) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let (filename, content_type, data) = state
+        .store
+        .lock()
+        .map_err(err)?
+        .attachment_file(acc(&state)?, id)
+        .map_err(err)?
+        .ok_or("Załącznik jest niedostępny")?;
+    if batmail_core::attachments::is_risky(&filename, &content_type) && !confirmed {
+        return Err("Ten plik może uruchomić program; potwierdź otwarcie".into());
+    }
+    let dir = opened_dir(&state.data_dir).join(id.to_string());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        let path = dir.join(batmail_core::attachments::safe_filename(&filename));
+        write_attachment(&path, &data)?;
+        #[cfg(target_os = "macos")]
+        {
+            quarantine(&path);
+            std::process::Command::new("/usr/bin/open").arg(&path).status().map_err(err)?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        std::process::Command::new("xdg-open").arg(&path).spawn().map_err(err)?;
+        Ok(())
+    })
+    .await
+    .map_err(err)?
+}
+
+/// "Save all": asks for a folder and writes every stored attachment of the message into it,
+/// never overwriting a file (a repeated or existing name gets " (2)"). Returns how many were saved.
+#[tauri::command]
+async fn save_all_attachments(app: tauri::AppHandle, message_id: i64) -> CmdResult<usize> {
+    let state = app.state::<AppState>();
+    let files = state
+        .store
+        .lock()
+        .map_err(err)?
+        .message_attachment_files(acc(&state)?, message_id)
+        .map_err(err)?;
+    if files.is_empty() {
+        return Err("Brak załączników do zapisania".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(folder) = app.dialog().file().blocking_pick_folder() else {
+            return Ok(0);
+        };
+        let folder = folder.into_path().map_err(err)?;
+        let mut taken = std::collections::HashSet::new();
+        if let Ok(entries) = std::fs::read_dir(&folder) {
+            for e in entries.flatten() {
+                taken.insert(e.file_name().to_string_lossy().to_lowercase());
+            }
+        }
+        for (name, data) in &files {
+            let safe = batmail_core::attachments::safe_filename(name);
+            let unique = batmail_core::attachments::unique_name(&safe, &mut taken);
+            write_attachment(&folder.join(unique), data)?;
+        }
+        Ok(files.len())
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Removes the local copy of an attachment; the message on the server stays as it is.
+#[tauri::command]
+fn delete_attachment(state: State<AppState>, id: i64) -> CmdResult<()> {
+    let removed = state
+        .store
+        .lock()
+        .map_err(err)?
+        .delete_attachment_content(acc(&state)?, id)
+        .map_err(err)?;
+    if removed {
+        Ok(())
+    } else {
+        Err("Załącznik jest niedostępny".into())
+    }
+}
+
 #[tauri::command]
 async fn recover_attachments(app: tauri::AppHandle, message_id: i64) -> CmdResult<()> {
     let account_id = acc(&app.state::<AppState>())?;
@@ -426,6 +545,8 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
+            // Copies of attachments opened in other apps are only needed while they are open.
+            let _ = std::fs::remove_dir_all(opened_dir(&dir));
             let mut store = Store::open(dir.join("batmail.sqlite"))?;
             let account_id = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski")?;
             if store.message_count()? == 0 {
@@ -453,6 +574,10 @@ pub fn run() {
             get_message,
             list_attachments,
             save_attachment,
+            attachment_bytes,
+            open_attachment,
+            save_all_attachments,
+            delete_attachment,
             recover_attachments,
             set_message_seen,
             set_message_starred,

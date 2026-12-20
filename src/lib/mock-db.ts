@@ -1,7 +1,7 @@
 // In-memory stand-in for the Rust store, used only when the UI runs in a plain browser (`npm run dev`).
 // Same data as crates/batmail-core/src/demo.rs.
 import { t } from "../i18n";
-import type { SavedContact, Contact, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
+import type { AttachmentInfo, SavedContact, Contact, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
 
 interface MockMessage extends StoredMessage { labels: string[] }
 
@@ -24,6 +24,24 @@ const messages: MockMessage[] = [
   m(5, 104, "<sent104@firma.pl>", [], "Oferta wstępna", "Jan Kowalski", "jan.kowalski@firma.pl", ["anna.nowak@klient.pl"], [], "2026-12-17T10:00:00+01:00",
     "Dzień dobry, przesyłam ofertę wstępną. Pozdrawiam, Jan Kowalski", ["SENT"], true, false),
 ];
+
+// Attachments of the demo invoice (message 2), as in demo.rs.
+const enc = (text: string) => new TextEncoder().encode(text);
+const DEMO_INVOICE_HTML = `<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8"><title>Faktura VAT 12/2026</title>
+<style>body{font-family:-apple-system,Helvetica,sans-serif;color:#222;margin:24px}h1{font-size:20px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:6px 8px;text-align:left}th{background:#eef3f8}.sum{font-weight:bold;text-align:right}</style></head>
+<body><h1>Faktura VAT nr 12/2026</h1><p>Sprzedawca: Biuro Rachunkowe, ul. Przykładowa 1, 00-001 Warszawa<br>Nabywca: Jan Kowalski, Firma</p>
+<table><tr><th>Usługa</th><th>Ilość</th><th>Netto</th><th>VAT</th><th>Brutto</th></tr><tr><td>Obsługa księgowa — grudzień 2026</td><td>1</td><td>800,00 zł</td><td>23%</td><td>984,00 zł</td></tr>
+<tr><td colspan="4" class="sum">Razem do zapłaty</td><td class="sum">984,00 zł</td></tr></table>
+<p>Termin płatności: 14 dni. <img src="https://example.invalid/tracker.png" alt="(zdalny obrazek zablokowany)"></p>
+<script>document.body.append("Ten skrypt nie powinien się wykonać w podglądzie.")</script></body></html>`;
+const DEMO_PNG = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mOwbvpGEmIY1TCqYfhqAACHB7MQtp/9lwAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+const attachmentFiles = new Map<number, { info: AttachmentInfo; message: number; data: Uint8Array | null }>([
+  [1, { message: 2, info: { id: 1, filename: "Faktura_12_2026.html", content_type: "text/html; charset=UTF-8", size: 0, available: true, risky: false }, data: enc(DEMO_INVOICE_HTML) }],
+  [2, { message: 2, info: { id: 2, filename: "uwagi.txt", content_type: "text/plain; charset=UTF-8", size: 0, available: true, risky: false }, data: enc("Uwagi do faktury 12/2026\n\n- płatność przelewem\n- w tytule podaj numer faktury\n") }],
+  [3, { message: 2, info: { id: 3, filename: "logo.png", content_type: "image/png", size: 0, available: true, risky: false }, data: DEMO_PNG }],
+]);
+for (const a of attachmentFiles.values()) a.info.size = a.data?.length ?? 0;
+messages[1].has_attachments = true;
 
 const outboxRows: OutboxEntry[] = [];
 const contacts: SavedContact[] = [];
@@ -63,7 +81,17 @@ export const mockBackend = {
     ];
   },
   async getMessage(id: number): Promise<StoredMessage | null> { return messages.find((x) => x.id === id) ?? null; },
-  async listAttachments() { return { state: "ready", items: [] }; },
+  async listAttachments(id: number) {
+    return { state: "ready", items: [...attachmentFiles.values()].filter((a) => a.message === id).map((a) => ({ ...a.info, available: !!a.data })) };
+  },
+  async attachmentBytes(id: number): Promise<Uint8Array> {
+    const data = attachmentFiles.get(id)?.data;
+    if (!data) throw new Error(t("att.unavailable"));
+    return data;
+  },
+  async openAttachment(): Promise<void> { throw new Error(t("att.onlyApp")); },
+  async saveAllAttachments(): Promise<number> { throw new Error(t("att.onlyApp")); },
+  async deleteAttachment(id: number) { const a = attachmentFiles.get(id); if (a) a.data = null; },
   async saveAttachment(): Promise<boolean> { throw new Error(t("be.onlyAppGmail")); },
   async recoverAttachments(): Promise<void> { throw new Error(t("be.onlyAppGmail")); },
   async setMessageSeen(id: number, seen: boolean) { const x = messages.find((m) => m.id === id); if (x) x.seen = seen; },
