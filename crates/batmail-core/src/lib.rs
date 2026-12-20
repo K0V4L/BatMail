@@ -2,6 +2,7 @@
 
 pub mod demo;
 pub mod filters;
+pub mod imap;
 pub mod import;
 pub mod parse;
 pub mod signatures;
