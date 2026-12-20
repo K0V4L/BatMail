@@ -5,6 +5,7 @@ import { backend, gmail, expandTemplate, resolveSignature, runtimeName } from ".
 import { mountFilterEditor, newFilter } from "./filter-editor";
 import { html } from "./lib/html";
 import { mountMenus, type MenuItem } from "./menus";
+import { ZOOM_LEVELS, currentZoom, initZoom, setZoom, stepZoom } from "./zoom";
 import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./updates";
 import { buildMime, toBase64Url } from "./lib/mime";
 import { splitRecipients } from "./lib/signatures";
@@ -650,6 +651,7 @@ void updateComposerPreview();
 // ---------- menu bar ----------
 
 const cur = () => state.current;
+initZoom();
 mountMenus($("menubar"), {
   message: () => [
     { label: "Nowa wiadomość", hint: "⌘N", run: startNew },
@@ -686,6 +688,12 @@ mountMenus($("menubar"), {
     ...([["all", "Wszystkie"], ["unread", "Nieprzeczytane"], ["flagged", "Z gwiazdką"], ["parked", "Zaparkowane"]] as const).map(([f, n]): MenuItem => ({
       label: n, hint: state.filter === f ? "✓" : "", run: () => { state.filter = f; renderTable(); },
     })),
+    { sep: true, label: "" },
+    ...ZOOM_LEVELS.map((z): MenuItem => ({
+      label: `Powiększenie ${z}%`, hint: currentZoom() === z ? "✓" : z === 100 ? "⌘0" : "", run: () => void setZoom(z),
+    })),
+    { label: "Powiększ", hint: "⌘+", disabled: currentZoom() === 175, run: () => void setZoom(stepZoom(currentZoom(), 1)) },
+    { label: "Pomniejsz", hint: "⌘−", disabled: currentZoom() === 100, run: () => void setZoom(stepZoom(currentZoom(), -1)) },
     { sep: true, label: "" },
     { label: "Poczta", run: () => switchTab("mail") },
   ],
