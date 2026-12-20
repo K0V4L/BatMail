@@ -501,10 +501,14 @@ async fn restore_backup(app: tauri::AppHandle, path: String) -> CmdResult<Restor
         let state = app.state::<AppState>();
         let live = db_path(&state.data_dir);
         let staging = state.data_dir.join("batmail.restore.sqlite");
-        let (_, extras) = backup::prepare_restore(std::path::Path::new(&path), &staging).map_err(err)?;
+        let (_, extras) =
+            backup::prepare_restore(std::path::Path::new(&path), &staging).map_err(err)?;
         let mut store = state.store.lock().map_err(err)?;
         // Close the live database so its WAL is folded back in before the file is moved.
-        drop(std::mem::replace(&mut *store, Store::open_in_memory().map_err(err)?));
+        drop(std::mem::replace(
+            &mut *store,
+            Store::open_in_memory().map_err(err)?,
+        ));
         let swapped = backup::swap_in(&staging, &live);
         *store = Store::open(&live).map_err(err)?;
         let previous = swapped.map_err(err)?;
@@ -513,7 +517,9 @@ async fn restore_backup(app: tauri::AppHandle, path: String) -> CmdResult<Restor
         if !accounts.iter().any(|a| a.id == *active) {
             *active = match accounts.first() {
                 Some(a) => a.id,
-                None => store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").map_err(err)?,
+                None => store
+                    .ensure_account(DEMO_ACCOUNT, "Jan Kowalski")
+                    .map_err(err)?,
             };
         }
         gmail::restore_settings(&state.data_dir, &extras.account_settings)?;

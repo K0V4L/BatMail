@@ -110,7 +110,12 @@ fn info(conn: &Connection) -> Result<BackupInfo> {
 }
 
 /// Writes a backup of `store` to `dest`, replacing a file the user chose to overwrite.
-pub fn create(store: &Store, dest: &Path, extras: &Extras, app_version: &str) -> Result<BackupInfo> {
+pub fn create(
+    store: &Store,
+    dest: &Path,
+    extras: &Extras,
+    app_version: &str,
+) -> Result<BackupInfo> {
     let part = with_suffix(dest, ".part");
     remove_db_files(&part)?;
     let result = (|| {
@@ -166,7 +171,10 @@ fn open_checked(path: &Path, flags: OpenFlags) -> Result<Connection> {
         return Err(not_a_backup());
     }
     let newer = |key: &str, mine: i64| -> Result<bool> {
-        Ok(meta(&conn, key)?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(i64::MAX) > mine)
+        Ok(meta(&conn, key)?
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(i64::MAX)
+            > mine)
     };
     if newer("format_version", FORMAT_VERSION)? || newer("schema_version", SCHEMA_VERSION)? {
         return Err(invalid(
@@ -284,7 +292,9 @@ mod tests {
 
         // Mail arriving after the backup is dropped by the restore.
         let account = store.list_accounts().unwrap()[0].id;
-        store.delete_contact(account, store.list_contacts(account).unwrap()[0].id).unwrap();
+        store
+            .delete_contact(account, store.list_contacts(account).unwrap()[0].id)
+            .unwrap();
         drop(store);
 
         let staging = dir.join("restore.sqlite");
@@ -304,8 +314,18 @@ mod tests {
             .unwrap()
             .exists([])
             .unwrap();
-        assert!(!has_meta, "the marker table must not stay in the live database");
-        assert_eq!(Store::open(&previous).unwrap().list_contacts(account).unwrap().len(), 0);
+        assert!(
+            !has_meta,
+            "the marker table must not stay in the live database"
+        );
+        assert_eq!(
+            Store::open(&previous)
+                .unwrap()
+                .list_contacts(account)
+                .unwrap()
+                .len(),
+            0
+        );
         drop(restored);
         std::fs::remove_dir_all(dir).unwrap();
     }

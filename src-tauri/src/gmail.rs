@@ -468,12 +468,27 @@ mod tests {
         let json = backup_settings(&dir);
         assert!(!json.contains("s3cret"));
         restore_settings(&dir, &json).unwrap();
-        assert_eq!(load(&dir).client_secret, "s3cret", "same client keeps its secret");
+        assert_eq!(
+            load(&dir).client_secret,
+            "s3cret",
+            "same client keeps its secret"
+        );
         restore_settings(&dir, r#"{"client_id":"id-2","email":"a@b.c"}"#).unwrap();
         let s = load(&dir);
-        assert_eq!((s.client_id.as_str(), s.email.as_str(), s.client_secret.as_str()), ("id-2", "a@b.c", ""));
+        assert_eq!(
+            (
+                s.client_id.as_str(),
+                s.email.as_str(),
+                s.client_secret.as_str()
+            ),
+            ("id-2", "a@b.c", "")
+        );
         restore_settings(&dir, "{}").unwrap();
-        assert_eq!(load(&dir).client_id, "id-2", "an empty backup keeps the current settings");
+        assert_eq!(
+            load(&dir).client_id,
+            "id-2",
+            "an empty backup keeps the current settings"
+        );
     }
 
     #[test]
