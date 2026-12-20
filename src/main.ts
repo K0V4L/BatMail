@@ -1,7 +1,8 @@
 import "./styles.css";
 import defaultConfig from "./lib/default-config.json";
 import { withSignature } from "./lib/compose";
-import { backend, gmail, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
+import { backend, backups, gmail, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
+import { applySettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountFilterEditor, newFilter } from "./filter-editor";
 import { html } from "./lib/html";
 import { mountMenus, type MenuItem } from "./menus";
@@ -21,7 +22,16 @@ import type {
 type Tab = "mail" | "contacts" | "rules" | "mime" | "sqlite" | "accounts";
 type SortKey = "from" | "subject" | "date";
 
-let config: SignatureConfig = structuredClone(defaultConfig) as SignatureConfig;
+const CONFIG_KEY = "batmail.config";
+/** Signatures, templates and filters; kept across launches and carried by backups. */
+let config: SignatureConfig = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CONFIG_KEY) ?? "null") as SignatureConfig | null;
+    if (saved?.aliases && saved.signatures) return saved;
+  } catch { /* fall back to the defaults */ }
+  return structuredClone(defaultConfig) as SignatureConfig;
+})();
+const saveConfig = () => { try { localStorage.setItem(CONFIG_KEY, JSON.stringify(config)); } catch { /* storage unavailable */ } };
 const state = {
   activeTab: "mail" as Tab,
   activeLabel: "INBOX",
@@ -646,6 +656,7 @@ $("btn-apply-rules").addEventListener("click", () => {
     const parsed = JSON.parse($<HTMLTextAreaElement>("rules-editor").value) as SignatureConfig;
     if (!parsed.aliases || !parsed.signatures) throw new Error(t("rules.required"));
     config = parsed;
+    saveConfig();
     err.classList.add("hidden");
     renderFilterList();
     void updateComposerPreview();
@@ -722,12 +733,14 @@ $("btn-add-contact").addEventListener("click", () => {
 // ----- Sorting Office list -----
 
 const filterEditor = mountFilterEditor($("filter-list"), () => (config.filters ??= []) as FilterDef[], () => {
+  saveConfig();
   $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
 });
 const renderFilterList = () => filterEditor.render();
 $("btn-filter-new").addEventListener("click", () => {
   const list = (config.filters ??= []) as FilterDef[];
   list.push(newFilter(list));
+  saveConfig();
   $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
   renderFilterList();
 });
@@ -853,6 +866,9 @@ mountMenus($("menubar"), {
     { label: t("tab.rules"), run: () => switchTab("rules") },
     { label: t("tab.mime"), run: () => switchTab("mime") },
     { label: t("m.sqlite"), run: () => switchTab("sqlite") },
+    { sep: true, label: "" },
+    { label: t("m.backup"), run: () => void makeBackup() },
+    { label: t("m.restore"), run: () => void restoreBackup() },
   ],
   view: () => [
     ...([["all", "m.viewAll"], ["unread", "m.viewUnread"], ["flagged", "m.viewFlagged"], ["parked", "m.viewParked"]] as const).map(([f, n]): MenuItem => ({
@@ -885,6 +901,41 @@ let version = "";
 void appVersion().then((v) => { version = v; });
 // A quiet check a few seconds after start: the window opens only when a newer version exists.
 if (autoCheckEnabled()) setTimeout(() => void checkForUpdates(true), 5000);
+
+// ---------- backup and restore (Tools menu, as in The Bat!) ----------
+
+function backupStatus(text: string): void { $("import-status").textContent = text; }
+const errorText = (e: unknown) => String(e instanceof Error ? e.message : e);
+
+async function makeBackup(): Promise<void> {
+  try {
+    backupStatus(t("bk.creating"));
+    const path = await backups.create(backupFileName(new Date()), collectSettings(localStorage));
+    backupStatus(path ? t("bk.created", { path }) : "");
+  } catch (e) {
+    backupStatus("");
+    alert(t("bk.failed", { e: errorText(e) }));
+  }
+}
+
+async function restoreBackup(): Promise<void> {
+  try {
+    const picked = await backups.pick();
+    if (!picked) return;
+    const { info } = picked;
+    const date = new Date(info.created_at * 1000).toLocaleString(locale());
+    if (!window.confirm(t("bk.confirm", { date, version: info.app_version || "?", accounts: info.accounts, messages: info.messages, contacts: info.contacts }))) return;
+    backupStatus(t("bk.restoring"));
+    const restored = await backups.restore(picked.path);
+    applySettings(localStorage, restored.ui_settings);
+    alert(t("bk.restored"));
+    // Settings are read at start-up, so the window starts afresh on the restored data.
+    location.reload();
+  } catch (e) {
+    backupStatus("");
+    alert(t("bk.failed", { e: errorText(e) }));
+  }
+}
 
 // ---------- Gmail account tab ----------
 

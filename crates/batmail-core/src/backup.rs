@@ -1,0 +1,348 @@
+//! Backup and restore of the whole mailbox to one file, like Tools > Backup in The Bat!.
+//!
+//! A backup is a plain SQLite snapshot of the local database (`VACUUM INTO`) with one extra
+//! table, `batmail_backup`, holding the format marker, the creation time and the settings that
+//! live outside the database (the interface's settings and the account's OAuth client id).
+//! Secrets are never written: refresh tokens stay in the Keychain and the client secret is left
+//! out. The Bat!'s own `.tbk` files use an undocumented format and cannot be read here.
+
+use crate::{
+    store::{Store, SCHEMA_VERSION},
+    Error, Result,
+};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// File extension of BatMail backups (`.tbk` belongs to The Bat!).
+pub const EXTENSION: &str = "bmbk";
+const FORMAT: &str = "batmail-backup";
+const FORMAT_VERSION: i64 = 1;
+const META_TABLE: &str = "batmail_backup";
+
+/// Settings stored next to the database snapshot, as JSON text chosen by the caller.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct Extras {
+    /// Interface settings (templates, filters, colours, language...).
+    #[serde(default)]
+    pub ui_settings: String,
+    /// Account settings without secrets.
+    #[serde(default)]
+    pub account_settings: String,
+}
+
+/// What a backup holds, shown before it is restored.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BackupInfo {
+    pub created_at: i64,
+    pub app_version: String,
+    pub accounts: i64,
+    pub messages: i64,
+    pub contacts: i64,
+}
+
+fn invalid(msg: &str) -> Error {
+    Error::Invalid(msg.to_string())
+}
+
+fn not_a_backup() -> Error {
+    invalid("To nie jest kopia zapasowa BatMail (pliki .tbk z The Bat! nie są obsługiwane)")
+}
+
+/// `path` with a suffix appended to the file name (`x.sqlite` -> `x.sqlite-wal`).
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+fn remove_if_exists(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Error::Invalid(format!("{}: {e}", path.display()))),
+    }
+}
+
+fn remove_db_files(path: &Path) -> Result<()> {
+    remove_if_exists(path)?;
+    remove_if_exists(&with_suffix(path, "-wal"))?;
+    remove_if_exists(&with_suffix(path, "-shm"))?;
+    remove_if_exists(&with_suffix(path, "-journal"))
+}
+
+fn rename(from: &Path, to: &Path) -> Result<()> {
+    std::fs::rename(from, to)
+        .map_err(|e| Error::Invalid(format!("{} -> {}: {e}", from.display(), to.display())))
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn count(conn: &Connection, table: &str) -> Result<i64> {
+    Ok(conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?)
+}
+
+fn meta(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT value FROM {META_TABLE} WHERE key = ?1"),
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn info(conn: &Connection) -> Result<BackupInfo> {
+    Ok(BackupInfo {
+        created_at: meta(conn, "created_at")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        app_version: meta(conn, "app_version")?.unwrap_or_default(),
+        accounts: count(conn, "accounts")?,
+        messages: count(conn, "messages")?,
+        contacts: count(conn, "contacts")?,
+    })
+}
+
+/// Writes a backup of `store` to `dest`, replacing a file the user chose to overwrite.
+pub fn create(store: &Store, dest: &Path, extras: &Extras, app_version: &str) -> Result<BackupInfo> {
+    let part = with_suffix(dest, ".part");
+    remove_db_files(&part)?;
+    let result = (|| {
+        let target = part
+            .to_str()
+            .ok_or_else(|| invalid("nieobsługiwana ścieżka pliku"))?;
+        store.conn.execute("VACUUM INTO ?1", [target])?;
+        let conn = Connection::open(&part)?;
+        conn.pragma_update(None, "journal_mode", "DELETE")?;
+        conn.execute_batch(&format!(
+            "CREATE TABLE {META_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        ))?;
+        let rows = [
+            ("format", FORMAT.to_string()),
+            ("format_version", FORMAT_VERSION.to_string()),
+            ("schema_version", SCHEMA_VERSION.to_string()),
+            ("created_at", now().to_string()),
+            ("app_version", app_version.to_string()),
+            ("ui_settings", extras.ui_settings.clone()),
+            ("account_settings", extras.account_settings.clone()),
+        ];
+        for (k, v) in rows {
+            conn.execute(
+                &format!("INSERT INTO {META_TABLE} (key, value) VALUES (?1, ?2)"),
+                params![k, v],
+            )?;
+        }
+        let info = info(&conn)?;
+        drop(conn);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // The backup holds the whole mailbox: readable only by the user.
+            std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| Error::Invalid(e.to_string()))?;
+        }
+        rename(&part, dest)?;
+        Ok(info)
+    })();
+    if result.is_err() {
+        let _ = remove_db_files(&part);
+    }
+    result
+}
+
+fn open_checked(path: &Path, flags: OpenFlags) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, flags)?;
+    let has_meta = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")
+        .and_then(|mut s| s.exists([META_TABLE]))
+        .map_err(|_| not_a_backup())?;
+    if !has_meta || meta(&conn, "format")?.as_deref() != Some(FORMAT) {
+        return Err(not_a_backup());
+    }
+    let newer = |key: &str, mine: i64| -> Result<bool> {
+        Ok(meta(&conn, key)?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(i64::MAX) > mine)
+    };
+    if newer("format_version", FORMAT_VERSION)? || newer("schema_version", SCHEMA_VERSION)? {
+        return Err(invalid(
+            "Kopia pochodzi z nowszej wersji BatMail; zaktualizuj aplikację",
+        ));
+    }
+    let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    if check != "ok" {
+        return Err(invalid("Plik kopii jest uszkodzony"));
+    }
+    Ok(conn)
+}
+
+/// Checks that `path` is a BatMail backup this version can restore, and says what it holds.
+pub fn inspect(path: &Path) -> Result<BackupInfo> {
+    let conn = open_checked(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    info(&conn)
+}
+
+/// Copies the backup to `staging` and turns it into a regular database (migrated to the current
+/// schema). Nothing live is touched; [`swap_in`] then puts it in place.
+pub fn prepare_restore(src: &Path, staging: &Path) -> Result<(BackupInfo, Extras)> {
+    inspect(src)?;
+    remove_db_files(staging)?;
+    let result = (|| {
+        std::fs::copy(src, staging).map_err(|e| Error::Invalid(e.to_string()))?;
+        let conn = open_checked(staging, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let info = info(&conn)?;
+        let extras = Extras {
+            ui_settings: meta(&conn, "ui_settings")?.unwrap_or_default(),
+            account_settings: meta(&conn, "account_settings")?.unwrap_or_default(),
+        };
+        conn.execute_batch(&format!("DROP TABLE {META_TABLE}"))?;
+        drop(conn);
+        // Runs the migrations; closing it checkpoints the WAL back into the file.
+        drop(Store::open(staging)?);
+        Ok((info, extras))
+    })();
+    if result.is_err() {
+        let _ = remove_db_files(staging);
+    }
+    result
+}
+
+/// Replaces the database at `live` with `staging`. The previous database is kept next to it as
+/// `<name>.before-restore`, whose path is returned when there was one. Every connection to
+/// `live` must be closed first.
+pub fn swap_in(staging: &Path, live: &Path) -> Result<Option<PathBuf>> {
+    let previous = with_suffix(live, ".before-restore");
+    let kept = if live.exists() {
+        remove_db_files(&previous)?;
+        for sidecar in ["-wal", "-shm"] {
+            let from = with_suffix(live, sidecar);
+            if from.exists() {
+                rename(&from, &with_suffix(&previous, sidecar))?;
+            }
+        }
+        rename(live, &previous)?;
+        Some(previous)
+    } else {
+        None
+    };
+    rename(staging, live)?;
+    remove_if_exists(&with_suffix(staging, "-wal"))?;
+    remove_if_exists(&with_suffix(staging, "-shm"))?;
+    Ok(kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo::{DemoServer, ALL_MAIL, DEMO_ACCOUNT};
+    use crate::sync::sync_folder;
+
+    fn tmp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "batmail-backup-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn demo_store(path: &Path) -> Store {
+        let mut store = Store::open(path).unwrap();
+        let account = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
+        sync_folder(&mut store, &mut DemoServer, account, ALL_MAIL).unwrap();
+        store
+            .save_contact(account, None, "Ala", "ala@example.com", "")
+            .unwrap();
+        store
+    }
+
+    #[test]
+    fn backup_round_trip_restores_mail_contacts_and_settings() {
+        let dir = tmp_dir("roundtrip");
+        let live = dir.join("batmail.sqlite");
+        let store = demo_store(&live);
+        let messages = store.message_count().unwrap();
+        assert!(messages > 0);
+        let extras = Extras {
+            ui_settings: r#"{"batmail.lang":"en"}"#.into(),
+            account_settings: r#"{"client_id":"abc"}"#.into(),
+        };
+        let file = dir.join("kopia.bmbk");
+        std::fs::write(&file, b"old file the user chose to overwrite").unwrap();
+        let made = create(&store, &file, &extras, "0.1.0").unwrap();
+        assert_eq!(made.messages, messages);
+        assert_eq!(made.contacts, 1);
+        assert_eq!(made.accounts, 1);
+        assert!(!with_suffix(&file, ".part").exists());
+        assert_eq!(inspect(&file).unwrap(), made);
+
+        // Mail arriving after the backup is dropped by the restore.
+        let account = store.list_accounts().unwrap()[0].id;
+        store.delete_contact(account, store.list_contacts(account).unwrap()[0].id).unwrap();
+        drop(store);
+
+        let staging = dir.join("restore.sqlite");
+        let (info, got) = prepare_restore(&file, &staging).unwrap();
+        assert_eq!(info, made);
+        assert_eq!(got, extras);
+        let previous = swap_in(&staging, &live).unwrap().unwrap();
+        assert!(previous.exists());
+        assert!(!staging.exists());
+
+        let restored = Store::open(&live).unwrap();
+        assert_eq!(restored.message_count().unwrap(), messages);
+        assert_eq!(restored.list_contacts(account).unwrap().len(), 1);
+        let has_meta: bool = restored
+            .conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE name = 'batmail_backup'")
+            .unwrap()
+            .exists([])
+            .unwrap();
+        assert!(!has_meta, "the marker table must not stay in the live database");
+        assert_eq!(Store::open(&previous).unwrap().list_contacts(account).unwrap().len(), 0);
+        drop(restored);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_files_that_are_not_batmail_backups() {
+        let dir = tmp_dir("reject");
+        let tbk = dir.join("TheBat.tbk");
+        std::fs::write(&tbk, b"TBK\x00 proprietary archive of The Bat!").unwrap();
+        assert!(inspect(&tbk).unwrap_err().to_string().contains(".tbk"));
+
+        // A BatMail database itself (without the marker) is not a backup either.
+        let db = dir.join("plain.sqlite");
+        drop(demo_store(&db));
+        assert!(inspect(&db).is_err());
+
+        let staging = dir.join("staging.sqlite");
+        assert!(prepare_restore(&tbk, &staging).is_err());
+        assert!(!staging.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_backups_from_a_newer_version() {
+        let dir = tmp_dir("newer");
+        let store = demo_store(&dir.join("live.sqlite"));
+        let file = dir.join("new.bmbk");
+        create(&store, &file, &Extras::default(), "9.9.9").unwrap();
+        Connection::open(&file)
+            .unwrap()
+            .execute(
+                "UPDATE batmail_backup SET value = ?1 WHERE key = 'schema_version'",
+                [(SCHEMA_VERSION + 1).to_string()],
+            )
+            .unwrap();
+        assert!(inspect(&file).unwrap_err().to_string().contains("nowszej"));
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
