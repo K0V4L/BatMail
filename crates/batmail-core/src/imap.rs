@@ -207,10 +207,12 @@ impl<'a> Parser<'a> {
 struct FetchItem {
     uid: u32,
     flags: Vec<String>,
+    flags_present: bool,
     msgid: u64,
     thrid: u64,
     labels: Vec<String>,
     body: Option<Vec<u8>>,
+    modseq: Option<u64>,
 }
 
 fn parse_fetch(resp: &[u8]) -> Result<Option<FetchItem>> {
@@ -240,7 +242,13 @@ fn parse_fetch(resp: &[u8]) -> Result<Option<FetchItem>> {
             "X-GM-THRID" => out.thrid = v.text().and_then(|s| s.parse().ok()).unwrap_or(0),
             "FLAGS" => {
                 if let Value::List(l) = v {
+                    out.flags_present = true;
                     out.flags = l.iter().filter_map(Value::text).collect();
+                }
+            }
+            "MODSEQ" => {
+                if let Value::List(l) = v {
+                    out.modseq = l.first().and_then(Value::text).and_then(|s| s.parse().ok());
                 }
             }
             "X-GM-LABELS" => {
@@ -293,10 +301,84 @@ pub struct ImapClient<S: Read + Write> {
     stream: S,
     tag: u32,
     selected: Option<(String, FolderStatus)>,
+    conditional_store: bool,
+    standard_selected: bool,
 }
 
 struct Reply {
     untagged: Vec<Vec<u8>>,
+    completion: String,
+}
+
+fn parse_selection(reply: &Reply) -> Result<(FolderStatus, bool, bool)> {
+    let (mut validity, mut next, mut has_modseq, mut no_modseq) = (0u32, 0u32, false, false);
+    for line in reply
+        .untagged
+        .iter()
+        .map(|line| String::from_utf8_lossy(line).into_owned())
+        .chain(std::iter::once(reply.completion.clone()))
+    {
+        let line = line.to_ascii_uppercase();
+        let number = |key: &str| {
+            line.find(key).and_then(|p| {
+                line[p + key.len()..]
+                    .split(|c: char| !c.is_ascii_digit())
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+        };
+        if let Some(n) = number("[UIDVALIDITY ") {
+            validity = u32::try_from(n).map_err(|_| err("invalid UIDVALIDITY"))?;
+        }
+        if let Some(n) = number("[UIDNEXT ") {
+            next = u32::try_from(n).map_err(|_| err("invalid UIDNEXT"))?;
+        }
+        if number("[HIGHESTMODSEQ ").is_some_and(|n| n > 0) {
+            has_modseq = true;
+        }
+        if line.contains("[NOMODSEQ]") {
+            no_modseq = true;
+        }
+    }
+    if validity == 0 || next == 0 {
+        return Err(err("server did not report UIDVALIDITY and UIDNEXT"));
+    }
+    Ok((
+        FolderStatus {
+            uidvalidity: validity,
+            uid_next: next,
+        },
+        has_modseq,
+        no_modseq,
+    ))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandardFolder {
+    pub name: String,
+    pub attributes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandardMessage {
+    pub uid: u32,
+    pub seen: bool,
+    pub starred: bool,
+    pub modseq: Option<u64>,
+    pub raw: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConditionalFlag {
+    Seen,
+    Starred,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreResult {
+    Applied,
+    Conflict,
 }
 
 impl<S: Read + Write> ImapClient<S> {
@@ -306,6 +388,8 @@ impl<S: Read + Write> ImapClient<S> {
             stream,
             tag: 0,
             selected: None,
+            conditional_store: false,
+            standard_selected: false,
         };
         let greeting = c.read_line()?;
         if !greeting.starts_with(b"* OK") && !greeting.starts_with(b"* PREAUTH") {
@@ -376,8 +460,15 @@ impl<S: Read + Write> ImapClient<S> {
                 .and_then(|r| r.strip_prefix(b" "))
             {
                 let text = String::from_utf8_lossy(rest).trim().to_string();
-                return if text.to_ascii_uppercase().starts_with("OK") {
-                    Ok(Reply { untagged })
+                return if text
+                    .split_ascii_whitespace()
+                    .next()
+                    .is_some_and(|status| status.eq_ignore_ascii_case("OK"))
+                {
+                    Ok(Reply {
+                        untagged,
+                        completion: text,
+                    })
                 } else {
                     Err(err(format!(
                         "{cmd_name}: {text}",
@@ -396,6 +487,180 @@ impl<S: Read + Write> ImapClient<S> {
             xoauth2_initial_response(user, access_token)
         ))
         .map(|_| ())
+    }
+
+    /// LOGIN is only suitable after a verified TLS connection has been established.
+    pub fn authenticate_password(&mut self, user: &str, password: &str) -> Result<()> {
+        fn credential(s: &str) -> Result<String> {
+            if s.contains(['\r', '\n', '\0']) {
+                return Err(err("invalid character in IMAP credentials"));
+            }
+            Ok(format!(
+                "\"{}\"",
+                s.replace('\\', "\\\\").replace('"', "\\\"")
+            ))
+        }
+        self.command(&format!(
+            "LOGIN {} {}",
+            credential(user)?,
+            credential(password)?
+        ))
+        .map(|_| ())
+    }
+
+    pub fn capabilities(&mut self) -> Result<Vec<String>> {
+        let reply = self.command("CAPABILITY")?;
+        let mut capabilities = Vec::new();
+        for line in reply.untagged {
+            let text = String::from_utf8_lossy(&line);
+            if let Some(rest) = text.strip_prefix("* CAPABILITY ") {
+                capabilities.extend(
+                    rest.split_ascii_whitespace()
+                        .map(|s| s.to_ascii_uppercase()),
+                );
+            }
+        }
+        if capabilities.is_empty() {
+            return Err(err("server did not report IMAP capabilities"));
+        }
+        Ok(capabilities)
+    }
+
+    pub fn standard_folders(&mut self) -> Result<Vec<StandardFolder>> {
+        let reply = self.command("LIST \"\" \"*\"")?;
+        let mut folders = Vec::new();
+        for line in reply.untagged {
+            let Some(rest) = line.strip_prefix(b"* LIST ") else {
+                continue;
+            };
+            let mut parser = Parser { b: rest, i: 0 };
+            let (Value::List(attrs), _, name) = (parser.value()?, parser.value()?, parser.value()?)
+            else {
+                return Err(err("malformed LIST response"));
+            };
+            let name = name.text().ok_or_else(|| err("missing folder name"))?;
+            let attributes = attrs.iter().filter_map(Value::text).collect();
+            folders.push(StandardFolder {
+                name: utf7_decode(&name),
+                attributes,
+            });
+        }
+        Ok(folders)
+    }
+
+    /// Selects a folder; lacking CONDSTORE or a persistent MODSEQ makes it read-only for mutations.
+    pub fn select_standard(
+        &mut self,
+        folder: &str,
+        supports_condstore: bool,
+    ) -> Result<(FolderStatus, bool)> {
+        self.selected = None;
+        self.conditional_store = false;
+        self.standard_selected = true;
+        let suffix = if supports_condstore {
+            " (CONDSTORE)"
+        } else {
+            ""
+        };
+        let command = if supports_condstore {
+            "SELECT"
+        } else {
+            "EXAMINE"
+        };
+        let reply = self.command(&format!("{command} {}{suffix}", quote(folder)))?;
+        let (status, has_modseq, no_modseq) = parse_selection(&reply)?;
+        let writable = supports_condstore
+            && has_modseq
+            && !no_modseq
+            && reply
+                .completion
+                .to_ascii_uppercase()
+                .contains("[READ-WRITE]");
+        self.conditional_store = writable;
+        self.selected = Some((folder.to_string(), status));
+        Ok((status, writable))
+    }
+
+    pub fn fetch_standard(
+        &mut self,
+        from: u32,
+        to: u32,
+        bodies: bool,
+    ) -> Result<Vec<StandardMessage>> {
+        if self.selected.is_none() || from == 0 || from > to {
+            return Err(err("invalid IMAP folder or UID range"));
+        }
+        let items = match (self.conditional_store, bodies) {
+            (true, true) => "UID FLAGS MODSEQ BODY.PEEK[]",
+            (true, false) => "UID FLAGS MODSEQ",
+            (false, true) => "UID FLAGS BODY.PEEK[]",
+            (false, false) => "UID FLAGS",
+        };
+        self.fetch(&format!("{from}:{to}"), items)?
+            .into_iter()
+            .map(|item| {
+                if item.uid == 0
+                    || item.uid < from
+                    || item.uid > to
+                    || !item.flags_present
+                    || (bodies && item.body.is_none())
+                    || (self.conditional_store && !item.modseq.is_some_and(|n| n > 0))
+                {
+                    return Err(err("incomplete or invalid IMAP FETCH response"));
+                }
+                Ok(StandardMessage {
+                    uid: item.uid,
+                    seen: item.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Seen")),
+                    starred: item
+                        .flags
+                        .iter()
+                        .any(|f| f.eq_ignore_ascii_case("\\Flagged")),
+                    modseq: item.modseq,
+                    raw: item.body,
+                })
+            })
+            .collect()
+    }
+
+    pub fn store_flag_conditional(
+        &mut self,
+        uid: u32,
+        modseq: u64,
+        flag: ConditionalFlag,
+        value: bool,
+    ) -> Result<StoreResult> {
+        if !self.conditional_store || uid == 0 || modseq == 0 {
+            return Err(err("conditional IMAP writes are unavailable"));
+        }
+        let flag = match flag {
+            ConditionalFlag::Seen => "\\Seen",
+            ConditionalFlag::Starred => "\\Flagged",
+        };
+        let op = if value { "+FLAGS" } else { "-FLAGS" };
+        let reply = self.command(&format!(
+            "UID STORE {uid} (UNCHANGEDSINCE {modseq}) {op} ({flag})"
+        ))?;
+        let modified = reply.completion.to_ascii_uppercase().contains("[MODIFIED")
+            || reply.untagged.iter().any(|line| {
+                String::from_utf8_lossy(line)
+                    .to_ascii_uppercase()
+                    .contains("[MODIFIED")
+            });
+        if modified {
+            return Ok(StoreResult::Conflict);
+        }
+        for line in &reply.untagged {
+            if let Some(item) = parse_fetch(line)? {
+                if item.uid == uid
+                    && item.flags_present
+                    && item.modseq.is_some_and(|current| current >= modseq)
+                    && item.flags.iter().any(|f| f.eq_ignore_ascii_case(flag)) == value
+                {
+                    return Ok(StoreResult::Applied);
+                }
+            }
+        }
+        Err(err("IMAP server did not confirm the requested flag change"))
     }
 
     pub fn logout(&mut self) -> Result<()> {
@@ -479,6 +744,9 @@ impl<S: Read + Write> ImapClient<S> {
 
 impl<S: Read + Write> MailServer for ImapClient<S> {
     fn select(&mut self, folder: &str) -> Result<FolderStatus> {
+        self.selected = None;
+        self.conditional_store = false;
+        self.standard_selected = false;
         let reply = self.command(&format!("SELECT {}", quote(folder)))?;
         let (mut validity, mut next) = (0u32, 0u32);
         for r in &reply.untagged {
@@ -541,6 +809,11 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
     /// `UID STORE +FLAGS.SILENT (\Seen)`: only adds the read flag; BatMail never sends
     /// EXPUNGE, MOVE or a `\Deleted` flag, so mail always stays on Gmail.
     fn mark_seen(&mut self, folder: &str, uids: &[u32]) -> Result<()> {
+        if self.standard_selected {
+            return Err(err(
+                "unconditional writes are unavailable for standard IMAP",
+            ));
+        }
         if uids.is_empty() {
             return Ok(());
         }
@@ -759,6 +1032,184 @@ mod tests {
         let commands = String::from_utf8(client.stream.output).unwrap();
         assert!(commands
             .contains("UID FETCH 7 (UID FLAGS X-GM-MSGID X-GM-THRID X-GM-LABELS BODY.PEEK[])"));
+    }
+
+    #[test]
+    fn standard_imap_detects_conditional_write_conflicts() {
+        let script = concat!(
+            "* OK ready\r\n",
+            "A1 OK logged in\r\n",
+            "* CAPABILITY IMAP4rev1 CONDSTORE\r\nA2 OK capabilities\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\nA3 OK listed\r\n",
+            "* OK [UIDVALIDITY 55] v\r\n* OK [UIDNEXT 8] n\r\n",
+            "* OK [HIGHESTMODSEQ 123] modseq\r\nA4 OK [READ-WRITE] selected\r\n",
+            "* 1 FETCH (UID 7 FLAGS (\\Seen) MODSEQ (123))\r\nA5 OK fetched\r\n",
+            "A6 OK [MODIFIED 7] changed\r\n",
+            "* 1 FETCH (UID 7 FLAGS (\\Seen \\Flagged) MODSEQ (125))\r\nA7 OK stored\r\n"
+        );
+        let mut client = ImapClient::new(scripted(script)).unwrap();
+        client
+            .authenticate_password("user@example.org", "fake\"password")
+            .unwrap();
+        assert!(client
+            .capabilities()
+            .unwrap()
+            .contains(&"CONDSTORE".to_string()));
+        assert_eq!(client.standard_folders().unwrap()[0].name, "INBOX");
+        let (_, writable) = client.select_standard("INBOX", true).unwrap();
+        assert!(writable);
+        let messages = client.fetch_standard(7, 7, false).unwrap();
+        assert_eq!(messages[0].modseq, Some(123));
+        assert!(messages[0].seen);
+        assert_eq!(
+            client
+                .store_flag_conditional(7, 123, ConditionalFlag::Seen, false)
+                .unwrap(),
+            StoreResult::Conflict
+        );
+        assert_eq!(
+            client
+                .store_flag_conditional(7, 124, ConditionalFlag::Starred, true)
+                .unwrap(),
+            StoreResult::Applied
+        );
+        let commands = String::from_utf8(client.stream.output).unwrap();
+        assert!(commands.contains("LOGIN \"user@example.org\" \"fake\\\"password\""));
+        assert!(commands.contains("UID STORE 7 (UNCHANGEDSINCE 123) -FLAGS (\\Seen)"));
+    }
+
+    #[test]
+    fn standard_imap_never_writes_without_condstore() {
+        let script = concat!(
+            "* OK ready\r\n",
+            "* OK [UIDVALIDITY 5] v\r\n* OK [UIDNEXT 3] n\r\n",
+            "* OK [NOMODSEQ] unsupported\r\nA1 OK [READ-WRITE] selected\r\n"
+        );
+        let mut client = ImapClient::new(scripted(script)).unwrap();
+        let (_, writable) = client.select_standard("INBOX", true).unwrap();
+        assert!(!writable);
+        assert!(client
+            .store_flag_conditional(1, 1, ConditionalFlag::Seen, true)
+            .is_err());
+        assert!(!String::from_utf8(client.stream.output)
+            .unwrap()
+            .contains("UID STORE"));
+        let mut client = ImapClient::new(scripted(concat!(
+            "* OK ready\r\n",
+            "* OK [UIDVALIDITY 5] v\r\n* OK [UIDNEXT 3] n\r\n",
+            "A1 OK [READ-ONLY] examined\r\n"
+        )))
+        .unwrap();
+        assert!(!client.select_standard("INBOX", false).unwrap().1);
+        assert!(client.mark_seen("INBOX", &[1]).is_err());
+        let commands = String::from_utf8(client.stream.output).unwrap();
+        assert!(commands.contains("EXAMINE \"INBOX\""));
+        assert!(!commands.contains("UID STORE"));
+        let mut client = ImapClient::new(scripted("* OK ready\r\n")).unwrap();
+        assert!(client
+            .authenticate_password("bad\r\nNOOP", "secret")
+            .is_err());
+        assert!(client.stream.output.is_empty());
+    }
+
+    #[test]
+    fn conditional_store_does_not_claim_success_for_an_expunged_uid() {
+        let script = concat!(
+            "* OK ready\r\n",
+            "* OK [UIDVALIDITY 5] v\r\n* OK [UIDNEXT 3] n\r\n",
+            "* OK [HIGHESTMODSEQ 10] m\r\nA1 OK [READ-WRITE] selected\r\n",
+            "A2 OK stored\r\n"
+        );
+        let mut client = ImapClient::new(scripted(script)).unwrap();
+        assert!(client.select_standard("INBOX", true).unwrap().1);
+        assert!(client
+            .store_flag_conditional(1, 10, ConditionalFlag::Seen, true)
+            .is_err());
+    }
+
+    #[test]
+    fn standard_fetch_rejects_missing_flags_and_invalid_modseq() {
+        let script = concat!(
+            "* OK ready\r\n",
+            "* OK [UIDVALIDITY 5] v\r\n* OK [UIDNEXT 3] n\r\n",
+            "* OK [HIGHESTMODSEQ 10] m\r\nA1 OK [READ-WRITE] selected\r\n",
+            "* 1 FETCH (UID 1 MODSEQ (10))\r\nA2 OK fetched\r\n",
+            "* 1 FETCH (UID 1 FLAGS () MODSEQ (0))\r\nA3 OK fetched\r\n"
+        );
+        let mut client = ImapClient::new(scripted(script)).unwrap();
+        assert!(client.select_standard("INBOX", true).unwrap().1);
+        assert!(client.fetch_standard(1, 1, false).is_err());
+        assert!(client.fetch_standard(1, 1, false).is_err());
+    }
+
+    #[test]
+    fn standard_selection_requires_explicit_read_write_confirmation() {
+        let script = concat!(
+            "* OK ready\r\n",
+            "* OK [UIDVALIDITY 5] v\r\n* OK [UIDNEXT 3] n\r\n",
+            "* OK [HIGHESTMODSEQ 10] m\r\nA1 OK selected\r\n"
+        );
+        let mut client = ImapClient::new(scripted(script)).unwrap();
+        assert!(!client.select_standard("INBOX", true).unwrap().1);
+        assert!(client
+            .store_flag_conditional(1, 10, ConditionalFlag::Seen, true)
+            .is_err());
+    }
+
+    #[test]
+    fn standard_imap_exchanges_conditional_store_with_emulated_server() {
+        use std::io::{BufRead, BufReader};
+        use std::net::{TcpListener, TcpStream};
+        use std::thread;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            socket.write_all(b"* OK test server\r\n").unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            for (expected, response) in [
+                ("A1 LOGIN \"user\" \"example-password\"\r\n", "A1 OK logged in\r\n"),
+                ("A2 CAPABILITY\r\n", "* CAPABILITY IMAP4rev1 CONDSTORE\r\nA2 OK capabilities\r\n"),
+                ("A3 SELECT \"INBOX\" (CONDSTORE)\r\n", "* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 3] next\r\n* OK [HIGHESTMODSEQ 10] modseq\r\nA3 OK [READ-WRITE] selected\r\n"),
+                ("A4 UID FETCH 1:1 (UID FLAGS MODSEQ)\r\n", "* 1 FETCH (UID 1 FLAGS () MODSEQ (10))\r\nA4 OK fetched\r\n"),
+                ("A5 UID STORE 1 (UNCHANGEDSINCE 10) +FLAGS (\\Seen)\r\n", "A5 OK [MODIFIED 1] conflict\r\n"),
+            ] {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line, expected);
+                socket.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut client = ImapClient::new(stream).unwrap();
+        client
+            .authenticate_password("user", "example-password")
+            .unwrap();
+        assert!(client
+            .capabilities()
+            .unwrap()
+            .iter()
+            .any(|c| c == "CONDSTORE"));
+        assert!(client.select_standard("INBOX", true).unwrap().1);
+        assert_eq!(
+            client.fetch_standard(1, 1, false).unwrap()[0].modseq,
+            Some(10)
+        );
+        assert_eq!(
+            client
+                .store_flag_conditional(1, 10, ConditionalFlag::Seen, true)
+                .unwrap(),
+            StoreResult::Conflict
+        );
+        server.join().unwrap();
     }
 
     #[test]
