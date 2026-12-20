@@ -4,6 +4,7 @@ pub mod demo;
 pub mod filters;
 pub mod imap;
 pub mod import;
+pub mod oauth;
 pub mod parse;
 pub mod signatures;
 pub mod store;
