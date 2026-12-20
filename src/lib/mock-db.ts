@@ -30,7 +30,7 @@ let contactSeq = 0;
 const fold = (s: string) => s.replace(/[łŁ]/g, "l").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 const matches = (x: MockMessage, label: string, q: string) =>
-  (label === "STARRED" ? x.starred : x.labels.includes(label)) &&
+  (label === "STARRED" ? x.starred : label === "UNREAD" ? !x.seen : label === "PARKED" ? parked.has(x.id) : label === "ATTACHMENTS" ? x.has_attachments : x.labels.includes(label)) &&
   (!q || q.split(/\s+/).every((w) => fold(`${x.subject} ${x.from_name} ${x.from_email} ${x.body_text}`).includes(w)));
 
 const snippet = (x: MockMessage) => x.body_text.split(/\s+/).join(" ").slice(0, 120);
@@ -56,6 +56,9 @@ export const mockBackend = {
         return { label, total: ms.length, unread: ms.filter((x) => !x.seen).length };
       }),
       { label: "STARRED", total: starred.length, unread: starred.filter((x) => !x.seen).length },
+      { label: "UNREAD", total: messages.filter((x) => !x.seen).length, unread: messages.filter((x) => !x.seen).length },
+      { label: "PARKED", total: [...parked].length, unread: messages.filter((x) => parked.has(x.id) && !x.seen).length },
+      { label: "ATTACHMENTS", total: messages.filter((x) => x.has_attachments).length, unread: messages.filter((x) => x.has_attachments && !x.seen).length },
     ];
   },
   async getMessage(id: number): Promise<StoredMessage | null> { return messages.find((x) => x.id === id) ?? null; },

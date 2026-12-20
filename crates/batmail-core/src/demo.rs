@@ -302,6 +302,35 @@ mod tests {
     }
 
     #[test]
+    fn virtual_folders_follow_message_state() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
+        sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+        let count = |s: &Store, l: &str| s.list_messages(acc, l, None, 50).unwrap().len() as i64;
+        let info = |s: &Store, l: &str| {
+            s.list_labels(acc)
+                .unwrap()
+                .into_iter()
+                .find(|x| x.label == l)
+                .unwrap()
+        };
+        let unread = count(&store, "UNREAD");
+        assert!(unread > 0);
+        assert_eq!(info(&store, "UNREAD").total, unread);
+        let first = store.list_messages(acc, "UNREAD", None, 50).unwrap()[0].id;
+        store.set_seen(first, true).unwrap();
+        assert_eq!(count(&store, "UNREAD"), unread - 1);
+        assert_eq!(count(&store, "PARKED"), 0);
+        store.set_message_parked(first, true).unwrap();
+        assert_eq!(count(&store, "PARKED"), 1);
+        assert_eq!(info(&store, "PARKED").total, 1);
+        assert_eq!(
+            count(&store, "ATTACHMENTS"),
+            info(&store, "ATTACHMENTS").total
+        );
+    }
+
+    #[test]
     fn parking_and_size_in_message_rows() {
         let mut store = Store::open_in_memory().unwrap();
         let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
