@@ -5,6 +5,7 @@ import { backend, gmail, expandTemplate, resolveSignature, runtimeName } from ".
 import { mountFilterEditor, newFilter } from "./filter-editor";
 import { html } from "./lib/html";
 import { mountMenus, type MenuItem } from "./menus";
+import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./updates";
 import { buildMime, toBase64Url } from "./lib/mime";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
@@ -690,8 +691,18 @@ mountMenus($("menubar"), {
   ],
   workspace: () => [{ label: "Poczta", run: () => switchTab("mail") }, { label: "Książka adresowa", run: () => switchTab("contacts") }],
   options: () => [{ label: "Edytor konfiguracji (JSON)", run: () => switchTab("rules") }],
-  help: () => [{ label: `BatMail — prototyp (${runtimeName()})`, disabled: true }],
+  help: () => [
+    { label: "Sprawdź aktualizacje…", run: () => void checkForUpdates() },
+    { label: "Sprawdzaj aktualizacje przy starcie", hint: autoCheckEnabled() ? "✓" : "", run: () => setAutoCheck(!autoCheckEnabled()) },
+    { sep: true, label: "" },
+    { label: `BatMail ${version} — prototyp (${runtimeName()})`, disabled: true },
+  ],
 });
+
+let version = "";
+void appVersion().then((v) => { version = v; });
+// A quiet check a few seconds after start: the window opens only when a newer version exists.
+if (autoCheckEnabled()) setTimeout(() => void checkForUpdates(true), 5000);
 
 // ---------- Gmail account tab ----------
 

@@ -21,6 +21,7 @@ Plan i porównanie z The Bat!: [BatMail: przegląd repo i plan klienta macOS](ht
 - Zakładka „Książka adresowa”: ręcznie dodawane i edytowane kontakty (zapisane mają ★ w podpowiedziach), przycisk „Dodaj nadawcę do kontaktów” w czytniku.
 - Wizualny edytor filtrów Sorting Office (warunki, akcje, kolejność, włączanie) w zakładce reguł.
 - Szablony per konto (alias): `alias_templates` w konfiguracji nadpisuje szablony globalne.
+- Aktualizacje: Pomoc → „Sprawdź aktualizacje…” sprawdza wydania na GitHubie, pobiera podpisaną paczkę z paskiem postępu, instaluje ją i proponuje ponowne uruchomienie; ciche sprawdzenie przy starcie (do wyłączenia w tym samym menu).
 - Brak: logowanie do Gmaila, IMAP, SMTP (odłożone do czasu ukończenia prototypu).
 
 ## Struktura
@@ -49,3 +50,17 @@ Aplikacja czyta pocztę z lokalnej bazy `batmail.sqlite` (katalog danych aplikac
 Testy: `npm test` (TypeScript) i `cargo test -p batmail-core` (Rust). Test end-to-end prawdziwej aplikacji na Linuksie (tauri-driver): `tests/e2e/import_e2e.py` (opis w nagłówku pliku).
 
 Aplikacja nie jest jeszcze podpisana. Przy pierwszym uruchomieniu zbudowanej wersji: prawy klik na BatMail.app → Otwórz.
+
+## Wydania i aktualizacje
+
+Aplikacja sprawdza `https://github.com/K0V4L/BatMail/releases/latest/download/latest.json` (wtyczka `tauri-plugin-updater`). Paczki aktualizacji są podpisane kluczem updatera; klucz publiczny jest w `src-tauri/tauri.conf.json`, a prywatny tylko w sekretach repozytorium (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). Bez tego klucza nie da się wydać aktualizacji, którą przyjmą zainstalowane kopie, więc trzymaj jego kopię zapasową (np. w menedżerze haseł).
+
+Nowe wydanie:
+
+```sh
+node scripts/bump-version.mjs 0.2.0   # wersja w package.json, Cargo.toml i tauri.conf.json
+cargo check && git commit -am "Wersja 0.2.0" && git push
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+Tag uruchamia workflow `Release`: buduje BatMail dla Apple Silicon i Intela, wgrywa `.dmg`, podpisane `.app.tar.gz` i `latest.json` do wydania i publikuje je dopiero, gdy obie architektury są gotowe. Lokalny `npm run tauri build` nie tworzy paczek updatera (robi to tylko `src-tauri/tauri.release.conf.json` w CI), więc nie potrzebuje klucza.
