@@ -1,5 +1,6 @@
 // In-memory stand-in for the Rust store, used only when the UI runs in a plain browser (`npm run dev`).
 // Same data as crates/batmail-core/src/demo.rs.
+import { t } from "../i18n";
 import type { SavedContact, Contact, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
 
 interface MockMessage extends StoredMessage { labels: string[] }
@@ -122,6 +123,6 @@ export const mockBackend = {
     const i = contacts.findIndex((c) => c.id === id);
     if (i >= 0) contacts.splice(i, 1);
   },
-  async importMail(): Promise<never> { throw new Error("Import działa tylko w aplikacji (silnik w Rust)"); },
-  async runFilters(): Promise<never> { throw new Error("Sorting Office działa tylko w aplikacji (silnik w Rust)"); },
+  async importMail(): Promise<never> { throw new Error(t("be.onlyAppImport")); },
+  async runFilters(): Promise<never> { throw new Error(t("be.onlyAppFilters")); },
 };

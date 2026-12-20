@@ -3,6 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { onLangChange, t } from "./i18n";
 
 const AUTO_KEY = "batmail.updates.auto";
 const RELEASES_URL = "https://github.com/K0V4L/BatMail/releases";
@@ -44,8 +45,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, te
 function getDialog(): Dialog {
   if (dialog) return dialog;
   const root = el("dialog", "update-dialog");
-  root.setAttribute("aria-label", "Aktualizacje BatMail");
-  const title = el("h2", "text-sm font-semibold text-slate-800 mb-2", "Aktualizacje BatMail");
+  root.setAttribute("aria-label", t("up.title"));
+  const title = el("h2", "text-sm font-semibold text-slate-800 mb-2", t("up.title"));
+  onLangChange(() => { root.setAttribute("aria-label", t("up.title")); title.textContent = t("up.title"); });
   const status = el("p", "text-xs text-slate-600 mb-2");
   status.setAttribute("role", "status");
   const notes = el("pre", "hidden text-xs text-slate-600 bg-slate-100 rounded p-2 mb-2 max-h-48 overflow-y-auto whitespace-pre-wrap");
@@ -77,14 +79,14 @@ function show(text: string, buttons: HTMLButtonElement[], notes = ""): void {
   if (!d.root.open) d.root.showModal();
 }
 
-const closeBtn = (label = "Zamknij") => button(label, false, () => getDialog().root.close());
+const closeBtn = (label = t("up.close")) => button(label, false, () => getDialog().root.close());
 
 async function install(update: Update): Promise<void> {
   const d = getDialog();
   busy = true;
   let total = 0;
   let got = 0;
-  show(`Pobieram BatMail ${update.version}…`, []);
+  show(t("up.downloading", { version: update.version }), []);
   d.bar.classList.remove("hidden");
   d.bar.removeAttribute("value");
   try {
@@ -93,22 +95,22 @@ async function install(update: Update): Promise<void> {
       if (ev.event === "Progress") {
         got += ev.data.chunkLength;
         if (total) d.bar.value = got / total;
-        d.status.textContent = `Pobieram BatMail ${update.version}… ${formatBytes(got)}${total ? ` z ${formatBytes(total)}` : ""}`;
+        d.status.textContent = `${t("up.downloading", { version: update.version })} ${formatBytes(got)}${total ? t("up.of", { total: formatBytes(total) }) : ""}`;
       }
-      if (ev.event === "Finished") d.status.textContent = "Instaluję…";
+      if (ev.event === "Finished") d.status.textContent = t("up.installing");
     });
     busy = false;
     d.bar.classList.add("hidden");
-    show(`Zainstalowano BatMail ${update.version}. Uruchom program ponownie, aby zacząć z niej korzystać.`, [
-      closeBtn("Później"),
-      button("Uruchom ponownie", true, () => void relaunch()),
+    show(t("up.installed", { version: update.version }), [
+      closeBtn(t("up.later")),
+      button(t("up.restart"), true, () => void relaunch()),
     ]);
   } catch (e) {
     busy = false;
     d.bar.classList.add("hidden");
-    show(`Nie udało się pobrać aktualizacji: ${e instanceof Error ? e.message : String(e)}`, [
+    show(t("up.downloadFailed", { e: e instanceof Error ? e.message : String(e) }), [
       closeBtn(),
-      button("Spróbuj ponownie", true, () => void install(update)),
+      button(t("up.retry"), true, () => void install(update)),
     ]);
   }
 }
@@ -120,28 +122,28 @@ async function install(update: Update): Promise<void> {
 export async function checkForUpdates(quiet = false): Promise<void> {
   if (busy) { getDialog().root.showModal(); return; }
   if (!isTauri()) {
-    if (!quiet) show("Aktualizacje działają tylko w zainstalowanej aplikacji BatMail.", [closeBtn()]);
+    if (!quiet) show(t("up.onlyApp"), [closeBtn()]);
     return;
   }
   const current = await appVersion();
-  if (!quiet) show(`Sprawdzam, czy jest nowsza wersja niż ${current}…`, []);
+  if (!quiet) show(t("up.checking", { current }), []);
   let update: Update | null;
   try {
     update = await check();
   } catch (e) {
     if (!quiet) {
-      show(`Nie udało się sprawdzić aktualizacji: ${e instanceof Error ? e.message : String(e)}. Wydania są też na ${RELEASES_URL}`, [closeBtn()]);
+      show(t("up.checkFailed", { e: e instanceof Error ? e.message : String(e), url: RELEASES_URL }), [closeBtn()]);
     }
     return;
   }
   if (!update) {
-    if (!quiet) show(`Masz najnowszą wersję BatMail (${current}).`, [closeBtn("OK")]);
+    if (!quiet) show(t("up.latest", { current }), [closeBtn("OK")]);
     return;
   }
   const found = update;
-  const date = found.date ? ` z ${found.date.slice(0, 10)}` : "";
-  show(`Dostępna jest nowa wersja BatMail ${found.version}${date} (masz ${current}).`, [
-    closeBtn("Nie teraz"),
-    button("Pobierz i zainstaluj", true, () => void install(found)),
+  const date = found.date ? t("up.from", { date: found.date.slice(0, 10) }) : "";
+  show(t("up.available", { version: found.version, date, current }), [
+    closeBtn(t("up.notNow")),
+    button(t("up.install"), true, () => void install(found)),
   ], found.body?.trim() ?? "");
 }

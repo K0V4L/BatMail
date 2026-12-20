@@ -6,6 +6,7 @@ import { mountFilterEditor, newFilter } from "./filter-editor";
 import { html } from "./lib/html";
 import { mountMenus, type MenuItem } from "./menus";
 import { ZOOM_LEVELS, currentZoom, initZoom, setZoom, stepZoom } from "./zoom";
+import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t, type Key } from "./i18n";
 import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./updates";
 import { buildMime, toBase64Url } from "./lib/mime";
 import { splitRecipients } from "./lib/signatures";
@@ -47,8 +48,8 @@ const input = (id: string) => $<HTMLInputElement>(id);
 const ownEmails = () => new Set(Object.values(config.aliases).map((a) => a.email.toLowerCase()));
 const emailOnly = (addr: string) => (addr.match(/<([^>]+)>/)?.[1] ?? addr).trim();
 
-const LABEL_NAMES: Record<string, string> = { INBOX: "Odebrane", SENT: "Wysłane", STARRED: "Oznaczone gwiazdką", UNREAD: "Nieprzeczytane", PARKED: "Zaparkowane", ATTACHMENTS: "Z załącznikami" };
-const labelName = (l: string) => LABEL_NAMES[l] ?? l;
+const SYSTEM_LABELS = new Set(["INBOX", "SENT", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS"]);
+const labelName = (l: string) => (SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
 /** System folders first, user labels after, like the folder tree of The Bat!. */
 const LABEL_ORDER = ["INBOX", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "SENT"];
 const VIRTUAL = new Set(["STARRED", "UNREAD", "PARKED", "ATTACHMENTS"]);
@@ -57,8 +58,8 @@ const VIRTUAL = new Set(["STARRED", "UNREAD", "PARKED", "ATTACHMENTS"]);
 function formatDate(ts: number): string {
   const d = new Date(ts * 1000);
   return d.toDateString() === new Date().toDateString()
-    ? d.toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleDateString("pl-PL", { day: "numeric", month: "short" });
+    ? d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString(locale(), { day: "numeric", month: "short" });
 }
 /** Row tint per colour group (full class names so Tailwind keeps them). */
 const COLOR_ROW: Record<string, string> = {
@@ -80,13 +81,13 @@ async function updateComposerPreview(): Promise<void> {
     });
     if (seq !== resolveSeq) return; // a newer request already answered
     state.resolved = res;
-    badge.textContent = res.rule_id ? `Reguła: ${res.rule_id} → ${res.signature_id}` : `Domyślna → ${res.signature_id}`;
+    badge.textContent = res.rule_id ? t("comp.rule", { rule: res.rule_id, sig: res.signature_id }) : t("comp.ruleDefault", { sig: res.signature_id });
     // Signature HTML comes from the user's own template; substituted values are escaped by the engine.
     $("comp-sig-preview").innerHTML = res.html;
   } catch (e) {
     if (seq !== resolveSeq) return;
     state.resolved = null;
-    badge.textContent = `Błąd: ${String(e)}`;
+    badge.textContent = t("comp.error", { e: String(e) });
     $("comp-sig-preview").textContent = "";
   }
   if (state.activeTab === "mime") renderMimeInspector();
@@ -122,8 +123,8 @@ const withPrefix = (prefix: string, subject: string) =>
 const nowParts = () => {
   const d = new Date();
   return {
-    date: d.toLocaleDateString("pl-PL"),
-    time: d.toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" }),
+    date: d.toLocaleDateString(locale()),
+    time: d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }),
   };
 };
 
@@ -137,8 +138,8 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
       from_name: parent.from_name || parent.from_email,
       from_addr: parent.from_email,
       subject: parent.subject,
-      date: new Date(parent.date_ts * 1000).toLocaleDateString("pl-PL"),
-      time: new Date(parent.date_ts * 1000).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" }),
+      date: new Date(parent.date_ts * 1000).toLocaleDateString(locale()),
+      time: new Date(parent.date_ts * 1000).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }),
       message_id: parent.rfc_message_id,
       body: parent.body_text,
     },
@@ -195,7 +196,7 @@ function startForward(): void {
 /** Plain and HTML bodies of the message being composed, with the signature placed by rule or `%Signature`. */
 function composedBodies(): { text: string; html: string } {
   const res = state.resolved;
-  const body = input("comp-body").value.trim() || "Treść wiadomości...";
+  const body = input("comp-body").value.trim() || t("comp.body.placeholder");
   if (!res) return { text: body.split(SIGNATURE_MARKER).join(""), html: html`<div>${body}</div>`.value.replace(/\n/g, "<br>") };
   return withSignature(body, res.text, res.html, res.signature_id, res.placement);
 }
@@ -209,7 +210,7 @@ function currentMime(): string {
     fromName: alias?.name ?? "",
     fromEmail: alias?.email ?? "nieznany@localhost",
     to: input("comp-to").value.trim() || "odbiorca@example.com",
-    subject: input("comp-subject").value.trim() || "(bez tematu)",
+    subject: input("comp-subject").value.trim() || t("comp.noSubject"),
     bodyText: text,
     bodyHtml,
     inReplyTo: parent?.rfc_message_id,
@@ -229,12 +230,12 @@ async function sendSimulated(): Promise<void> {
   const id = await backend.queueSend(JSON.stringify({
     from: alias.email,
     to: splitRecipients(input("comp-to").value),
-    subject: input("comp-subject").value.trim() || "(bez tematu)",
+    subject: input("comp-subject").value.trim() || t("comp.noSubject"),
     body_text: composedBodies().text,
     rule_applied: res?.rule_id ?? "default",
     mime_base64url_size: toBase64Url(currentMime()).length,
   }));
-  $("comp-status").textContent = `Zapisano w kolejce wysyłki (outbox #${id}, reguła: ${res?.rule_id ?? "domyślna"}). SMTP dojdzie razem z logowaniem do Gmaila.`;
+  $("comp-status").textContent = t("comp.queued", { id, rule: res?.rule_id ?? t("comp.ruleDefaultName") });
 }
 
 // ---------- folder tree, message table, preview ----------
@@ -242,10 +243,10 @@ async function sendSimulated(): Promise<void> {
 async function renderFolders(): Promise<void> {
   const labels = await backend.listLabels();
   const rank = (l: LabelInfo) => { const i = LABEL_ORDER.indexOf(l.label); return i < 0 ? LABEL_ORDER.length : i; };
-  const sorted = [...labels].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, "pl"));
+  const sorted = [...labels].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, locale()));
   const known = new Set(sorted.map((l) => l.label));
   const all: LabelInfo[] = LABEL_ORDER.filter((l) => !known.has(l)).map((label) => ({ label, total: 0, unread: 0 })).concat(sorted)
-    .sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, "pl"));
+    .sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, locale()));
   const sum = all.reduce((t, l) => ({ unread: t.unread + (l.label === "INBOX" ? l.unread : 0), total: t.total + (l.label === "INBOX" ? l.total : 0) }), { unread: 0, total: 0 });
   const accounts = await backend.listAccounts();
   const activeId = await backend.activeAccount();
@@ -271,8 +272,8 @@ function sortedRows(): MessageRow[] {
   });
 }
 
-const FOLDER_COLORS: Record<string, [string, string]> = {
-  pink: ["Różowy", "#e8a0a0"], blue: ["Niebieski", "#8ec5f5"], purple: ["Fioletowy", "#c9a0dc"], green: ["Zielony", "#9ad3a0"], yellow: ["Żółty", "#e6d68a"],
+const FOLDER_COLORS: Record<string, [Key, string]> = {
+  pink: ["color.pink", "#e8a0a0"], blue: ["color.blue", "#8ec5f5"], purple: ["color.purple", "#c9a0dc"], green: ["color.green", "#9ad3a0"], yellow: ["color.yellow", "#e6d68a"],
 };
 const folderColors: Record<string, string> = (() => { try { return JSON.parse(localStorage.getItem("batmail.folderColors") ?? "{}"); } catch { return {}; } })();
 function setFolderColor(label: string, color: string | null): void {
@@ -300,9 +301,9 @@ function renderTable(): void {
     ? rows.map((r) => html`
       <div data-id="${r.id}" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${r.id === state.selectedId ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
         <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
-          <span class="${r.seen ? "" : "text-sky-400"}" aria-label="${r.seen ? "przeczytana" : "nieprzeczytana"}">${r.seen ? "○" : "●"}</span>
-          <button data-star="${r.id}" data-starred="${r.starred}" aria-label="Gwiazdka" class="leading-none ${r.starred ? "text-amber-400" : "hover:text-amber-400"}">${r.starred ? "★" : "☆"}</button>
-          <button data-park="${r.id}" data-parked="${r.parked}" aria-label="Zaparkowana" title="Parked" class="text-[10px] leading-none border rounded-sm px-0.5 ${r.parked ? "bg-sky-500 text-white border-sky-500" : "border-slate-400 hover:text-sky-400"}">P</button>
+          <span class="${r.seen ? "" : "text-sky-400"}" aria-label="${r.seen ? t("row.read") : t("row.unread")}">${r.seen ? "○" : "●"}</span>
+          <button data-star="${r.id}" data-starred="${r.starred}" aria-label="${t("row.star")}" class="leading-none ${r.starred ? "text-amber-400" : "hover:text-amber-400"}">${r.starred ? "★" : "☆"}</button>
+          <button data-park="${r.id}" data-parked="${r.parked}" aria-label="${t("row.parked")}" title="${t("row.parked")}" class="text-[10px] leading-none border rounded-sm px-0.5 ${r.parked ? "bg-sky-500 text-white border-sky-500" : "border-slate-400 hover:text-sky-400"}">P</button>
         </div>
         <div class="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-semibold" style="background:${AVATAR_COLORS[r.from_email.length % AVATAR_COLORS.length]}">${initials(fromLabel(r))}</div>
         <div class="min-w-0 flex-1 text-xs">
@@ -311,7 +312,7 @@ function renderTable(): void {
           <div class="text-slate-500 line-clamp-2">${r.snippet}</div>
         </div>
       </div>`.value).join("")
-    : `<div class="p-6 text-center text-slate-400 text-xs">Brak wiadomości.</div>`;
+    : `<div class="p-6 text-center text-slate-400 text-xs">${t("list.empty")}</div>`;
   for (const id of ["btn-reply", "btn-reply-all", "btn-forward"]) $<HTMLButtonElement>(id).disabled = !state.current;
 }
 
@@ -332,14 +333,14 @@ function renderReader(): void {
   if (!m) return;
   $("reader-subject").textContent = m.subject;
   const fields: [string, string][] = [
-    ["Od", m.from_name ? `${m.from_name} <${m.from_email}>` : m.from_email],
-    ["Do", m.to.join(", ")],
-    ...(m.cc.length ? [["DW", m.cc.join(", ")] as [string, string]] : []),
-    ["Data", new Date(m.date_ts * 1000).toLocaleString("pl-PL")],
+    [t("hdr.from"), m.from_name ? `${m.from_name} <${m.from_email}>` : m.from_email],
+    [t("hdr.to"), m.to.join(", ")],
+    ...(m.cc.length ? [[t("hdr.cc"), m.cc.join(", ")] as [string, string]] : []),
+    [t("hdr.date"), new Date(m.date_ts * 1000).toLocaleString(locale())],
   ];
   $("reader-headers").innerHTML = fields.map(([k, v]) => html`<dt class="text-slate-400">${k}:</dt><dd class="text-slate-800 break-words">${v}</dd>`.value).join("");
   $("reader-body").textContent = m.body_text;
-  $("reader-meta").textContent = `${m.rfc_message_id} • wątek ${m.gm_thrid}`;
+  $("reader-meta").textContent = `${m.rfc_message_id} • ${t("reader.thread")} ${m.gm_thrid}`;
 }
 
 async function selectMessage(id: number): Promise<void> {
@@ -389,7 +390,7 @@ async function renderSqlite(): Promise<void> {
     <div class="bg-white border border-slate-200 rounded-lg overflow-hidden">
       <div class="px-3 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
         <span class="mono text-xs font-semibold text-slate-800">outbox_mutations</span>
-        <span class="text-[11px] text-slate-500">${rows.length} rekordów</span>
+        <span class="text-[11px] text-slate-500">${t("sql.records", { n: rows.length })}</span>
       </div>
       <pre class="p-3 text-[11px] mono text-slate-700 overflow-x-auto max-h-96">${JSON.stringify(rows, null, 2)}</pre>
     </div>`.value;
@@ -484,13 +485,13 @@ $("btn-apply-rules").addEventListener("click", () => {
   const err = $("rules-error");
   try {
     const parsed = JSON.parse($<HTMLTextAreaElement>("rules-editor").value) as SignatureConfig;
-    if (!parsed.aliases || !parsed.signatures) throw new Error("wymagane pola: aliases, signatures");
+    if (!parsed.aliases || !parsed.signatures) throw new Error(t("rules.required"));
     config = parsed;
     err.classList.add("hidden");
     renderFilterList();
     void updateComposerPreview();
   } catch (e) {
-    err.textContent = `Błąd JSON: ${(e as Error).message}`;
+    err.textContent = t("rules.jsonError", { e: (e as Error).message });
     err.classList.remove("hidden");
   }
 });
@@ -503,7 +504,7 @@ function fillContactForm(c: SavedContact | null): void {
   input("contact-name").value = c?.name ?? "";
   input("contact-email").value = c?.email ?? "";
   $<HTMLTextAreaElement>("contact-note").value = c?.note ?? "";
-  $("contact-form-title").textContent = c ? "Edycja kontaktu" : "Nowy kontakt";
+  $("contact-form-title").textContent = c ? t("ct.formEdit") : t("ct.formNew");
   $("btn-contact-delete").classList.toggle("hidden", !c);
 }
 
@@ -515,7 +516,7 @@ async function renderContacts(): Promise<void> {
     <li data-contact="${c.id}" class="px-3 py-2 cursor-pointer hover:bg-slate-50 ${c.id === editingContact ? "bg-blue-50" : ""}">
       <div class="font-medium text-slate-800 truncate">${c.name || c.email}</div>
       <div class="text-slate-500 truncate">${c.name ? c.email : ""}${c.note ? ` · ${c.note}` : ""}</div>
-    </li>`.value).join("") : `<li class="p-4 text-center text-slate-400">${all.length ? "Brak wyników." : "Książka jest pusta."}</li>`;
+    </li>`.value).join("") : `<li class="p-4 text-center text-slate-400">${all.length ? t("ct.noResults") : t("ct.emptyBook")}</li>`;
 }
 
 async function saveContactFromForm(): Promise<void> {
@@ -523,7 +524,7 @@ async function saveContactFromForm(): Promise<void> {
   try {
     const c = await backend.saveContact(editingContact, input("contact-name").value, input("contact-email").value, $<HTMLTextAreaElement>("contact-note").value);
     fillContactForm(c);
-    status.textContent = "Zapisano.";
+    status.textContent = t("ct.saved");
     await renderContacts();
   } catch (e) {
     status.textContent = String(e instanceof Error ? e.message : e);
@@ -538,7 +539,7 @@ $("btn-contact-delete").addEventListener("click", () => {
     if (editingContact === null) return;
     await backend.deleteContact(editingContact);
     fillContactForm(null);
-    $("contact-status").textContent = "Usunięto.";
+    $("contact-status").textContent = t("ct.deleted");
     await renderContacts();
   })();
 });
@@ -556,7 +557,7 @@ $("btn-add-contact").addEventListener("click", () => {
   fillContactForm(null);
   input("contact-name").value = m.from_name;
   input("contact-email").value = m.from_email;
-  $("contact-status").textContent = "Uzupełnij i zapisz.";
+  $("contact-status").textContent = t("ct.fillIn");
 });
 
 // ----- Sorting Office list -----
@@ -587,7 +588,7 @@ input("import-file").addEventListener("change", () => {
       }
       // "On receive": freshly imported mail goes through Sorting Office right away.
       const fr = await backend.runFilters(config.filters ?? []);
-      status.textContent = `Import: dodano ${added}, już były ${dup}, pominięto ${skipped}; filtry zmieniły ${fr.changed}.`;
+      status.textContent = t("import.done", { added, dup, skipped, changed: fr.changed });
       await selectLabel("Import");
     } catch (e) {
       status.textContent = String(e instanceof Error ? e.message : e);
@@ -634,7 +635,7 @@ $("btn-run-filters").addEventListener("click", () => {
     const out = $("filters-result");
     try {
       const r = await backend.runFilters(config.filters ?? []);
-      out.textContent = `Sorting Office: sprawdzono ${r.processed}, zmieniono ${r.changed}.`;
+      out.textContent = t("rules.result", { processed: r.processed, changed: r.changed });
       await Promise.all([renderFolders(), refreshList()]);
     } catch (e) {
       out.textContent = String(e instanceof Error ? e.message : e);
@@ -643,7 +644,7 @@ $("btn-run-filters").addEventListener("click", () => {
 });
 $("btn-send-msg").addEventListener("click", () => void sendSimulated());
 
-$("comp-status").title = `Silnik reguł: ${runtimeName()}`;
+$("comp-status").title = t("comp.engine", { name: runtimeName() });
 void Promise.all([renderFolders(), refreshList()]);
 void updateComposerPreview();
 
@@ -654,24 +655,24 @@ const cur = () => state.current;
 initZoom();
 mountMenus($("menubar"), {
   message: () => [
-    { label: "Nowa wiadomość", hint: "⌘N", run: startNew },
+    { label: t("m.newMessage"), hint: "⌘N", run: startNew },
     { sep: true, label: "" },
-    { label: "Odpowiedz", hint: "⌘R", run: () => startReply(false), disabled: !cur() },
-    { label: "Odpowiedz wszystkim", hint: "⇧⌘R", run: () => startReply(true), disabled: !cur() },
-    { label: "Przekaż", hint: "⌘J", run: startForward, disabled: !cur() },
+    { label: t("m.reply"), hint: "⌘R", run: () => startReply(false), disabled: !cur() },
+    { label: t("m.replyAll"), hint: "⇧⌘R", run: () => startReply(true), disabled: !cur() },
+    { label: t("m.forward"), hint: "⌘J", run: startForward, disabled: !cur() },
     { sep: true, label: "" },
-    { label: cur()?.starred ? "Usuń gwiazdkę" : "Oznacz gwiazdką", disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
-    { label: state.rows.find((r) => r.id === cur()?.id)?.parked ? "Odparkuj" : "Zaparkuj (P)", disabled: !cur(), run: () => { const r = state.rows.find((x) => x.id === cur()?.id); if (r) void backend.setMessageParked(r.id, !r.parked).then(refreshList); } },
-    { label: cur()?.seen ? "Oznacz jako nieprzeczytaną" : "Oznacz jako przeczytaną", disabled: !cur(), run: () => { const m = cur(); if (!m) return; const next = !m.seen; void backend.setMessageSeen(m.id, next).then(async () => { const row = state.rows.find((r) => r.id === m.id); if (row) row.seen = next; m.seen = next; renderTable(); await renderFolders(); }); } },
+    { label: cur()?.starred ? t("m.unstar") : t("m.star"), disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
+    { label: state.rows.find((r) => r.id === cur()?.id)?.parked ? t("m.unpark") : t("m.park"), disabled: !cur(), run: () => { const r = state.rows.find((x) => x.id === cur()?.id); if (r) void backend.setMessageParked(r.id, !r.parked).then(refreshList); } },
+    { label: cur()?.seen ? t("m.markUnread") : t("m.markRead"), disabled: !cur(), run: () => { const m = cur(); if (!m) return; const next = !m.seen; void backend.setMessageSeen(m.id, next).then(async () => { const row = state.rows.find((r) => r.id === m.id); if (row) row.seen = next; m.seen = next; renderTable(); await renderFolders(); }); } },
   ],
   specials: () => [
-    { label: "Uruchom Sorting Office", run: () => { switchTab("rules"); $("btn-run-filters").click(); } },
-    { label: "Importuj .eml / .mbox…", run: () => $("btn-import").click() },
-    { label: "Edytor filtrów…", run: () => switchTab("rules") },
+    { label: t("m.runFilters"), run: () => { switchTab("rules"); $("btn-run-filters").click(); } },
+    { label: t("m.import"), run: () => $("btn-import").click() },
+    { label: t("m.filterEditor"), run: () => switchTab("rules") },
   ],
   folder: () => [
-    ...Object.entries(FOLDER_COLORS).map(([id, [name]]): MenuItem => ({ label: `Kolor folderu: ${name}`, run: () => setFolderColor(state.activeLabel, id) })),
-    { label: "Usuń kolor folderu", run: () => setFolderColor(state.activeLabel, null) },
+    ...Object.entries(FOLDER_COLORS).map(([id, [name]]): MenuItem => ({ label: t("m.folderColor", { name: t(name) }), run: () => setFolderColor(state.activeLabel, id) })),
+    { label: t("m.folderColorNone"), run: () => setFolderColor(state.activeLabel, null) },
   ],
   account: () => Array.from($<HTMLSelectElement>("sidebar-alias").options).map((o): MenuItem => ({
     label: o.textContent ?? o.value,
@@ -679,31 +680,35 @@ mountMenus($("menubar"), {
     run: () => { const sel = $<HTMLSelectElement>("sidebar-alias"); sel.value = o.value; sel.dispatchEvent(new Event("change")); void renderFolders(); },
   })),
   tools: () => [
-    { label: "Książka adresowa", run: () => switchTab("contacts") },
-    { label: "Stopki i reguły", run: () => switchTab("rules") },
-    { label: "Inspektor MIME", run: () => switchTab("mime") },
-    { label: "Podgląd bazy SQLite", run: () => switchTab("sqlite") },
+    { label: t("tab.contacts"), run: () => switchTab("contacts") },
+    { label: t("tab.rules"), run: () => switchTab("rules") },
+    { label: t("tab.mime"), run: () => switchTab("mime") },
+    { label: t("m.sqlite"), run: () => switchTab("sqlite") },
   ],
   view: () => [
-    ...([["all", "Wszystkie"], ["unread", "Nieprzeczytane"], ["flagged", "Z gwiazdką"], ["parked", "Zaparkowane"]] as const).map(([f, n]): MenuItem => ({
-      label: n, hint: state.filter === f ? "✓" : "", run: () => { state.filter = f; renderTable(); },
+    ...([["all", "m.viewAll"], ["unread", "m.viewUnread"], ["flagged", "m.viewFlagged"], ["parked", "m.viewParked"]] as const).map(([f, n]): MenuItem => ({
+      label: t(n), hint: state.filter === f ? "✓" : "", run: () => { state.filter = f; renderTable(); },
     })),
     { sep: true, label: "" },
     ...ZOOM_LEVELS.map((z): MenuItem => ({
-      label: `Powiększenie ${z}%`, hint: currentZoom() === z ? "✓" : z === 100 ? "⌘0" : "", run: () => void setZoom(z),
+      label: t("m.zoom", { z }), hint: currentZoom() === z ? "✓" : z === 100 ? "⌘0" : "", run: () => void setZoom(z),
     })),
-    { label: "Powiększ", hint: "⌘+", disabled: currentZoom() === 175, run: () => void setZoom(stepZoom(currentZoom(), 1)) },
-    { label: "Pomniejsz", hint: "⌘−", disabled: currentZoom() === 100, run: () => void setZoom(stepZoom(currentZoom(), -1)) },
+    { label: t("m.zoomIn"), hint: "⌘+", disabled: currentZoom() === 175, run: () => void setZoom(stepZoom(currentZoom(), 1)) },
+    { label: t("m.zoomOut"), hint: "⌘−", disabled: currentZoom() === 100, run: () => void setZoom(stepZoom(currentZoom(), -1)) },
     { sep: true, label: "" },
-    { label: "Poczta", run: () => switchTab("mail") },
+    { label: t("tab.mail"), run: () => switchTab("mail") },
   ],
-  workspace: () => [{ label: "Poczta", run: () => switchTab("mail") }, { label: "Książka adresowa", run: () => switchTab("contacts") }],
-  options: () => [{ label: "Edytor konfiguracji (JSON)", run: () => switchTab("rules") }],
-  help: () => [
-    { label: "Sprawdź aktualizacje…", run: () => void checkForUpdates() },
-    { label: "Sprawdzaj aktualizacje przy starcie", hint: autoCheckEnabled() ? "✓" : "", run: () => setAutoCheck(!autoCheckEnabled()) },
+  workspace: () => [{ label: t("tab.mail"), run: () => switchTab("mail") }, { label: t("tab.contacts"), run: () => switchTab("contacts") }],
+  options: () => [
+    { label: t("m.configEditor"), run: () => switchTab("rules") },
     { sep: true, label: "" },
-    { label: `BatMail ${version} — prototyp (${runtimeName()})`, disabled: true },
+    ...LANGS.map((l): MenuItem => ({ label: t("m.language", { name: LANG_NAMES[l] }), hint: lang() === l ? "✓" : "", run: () => setLang(l) })),
+  ],
+  help: () => [
+    { label: t("m.checkUpdates"), run: () => void checkForUpdates() },
+    { label: t("m.autoUpdates"), hint: autoCheckEnabled() ? "✓" : "", run: () => setAutoCheck(!autoCheckEnabled()) },
+    { sep: true, label: "" },
+    { label: t("m.about", { version, runtime: runtimeName() }), disabled: true },
   ],
 });
 
@@ -724,8 +729,8 @@ async function renderAccounts(): Promise<void> {
   const st = await gmail.status();
   input("gm-client-id").value = st.client_id;
   input("gm-client-secret").value = "";
-  input("gm-client-secret").placeholder = st.has_secret ? "(zapisany, bez zmian)" : "(opcjonalny)";
-  gmStatus(st.connected ? `Połączono jako ${st.email}.` : "Nie połączono.");
+  input("gm-client-secret").placeholder = st.has_secret ? t("acc.secretSaved") : t("acc.secretOptional");
+  gmStatus(st.connected ? t("acc.connectedAs", { email: st.email }) : t("acc.notConnected"));
 }
 
 /** Runs a slow Gmail action with the buttons disabled and any error shown in the status line. */
@@ -744,24 +749,41 @@ async function gmailAction(busy: string, run: () => Promise<string>): Promise<vo
 
 const saveGmailSettings = () => gmail.saveSettings(input("gm-client-id").value, input("gm-client-secret").value, false);
 
-$("gm-save").addEventListener("click", () => void gmailAction("Zapisuję…", async () => {
+$("gm-save").addEventListener("click", () => void gmailAction(t("acc.saving"), async () => {
   await saveGmailSettings();
   await renderAccounts();
-  return "Zapisano.";
+  return t("acc.saved");
 }));
-$("gm-connect").addEventListener("click", () => void gmailAction("Czekam na logowanie w przeglądarce (do 5 minut)…", async () => {
+$("gm-connect").addEventListener("click", () => void gmailAction(t("acc.waiting"), async () => {
   await saveGmailSettings();
   const email = await gmail.connect();
   await renderFolders();
-  return `Połączono jako ${email}. Kliknij „Synchronizuj”, aby pobrać pocztę.`;
+  return t("acc.connectedSync", { email });
 }));
-$("gm-sync").addEventListener("click", () => void gmailAction("Synchronizuję z Gmailem (pierwszy raz może to potrwać)…", async () => {
+$("gm-sync").addEventListener("click", () => void gmailAction(t("acc.syncing"), async () => {
   const r = await gmail.sync();
   await renderFolders();
   await refreshList();
-  return `Gotowe (${r.folder}): ${r.added} nowych, ${r.refreshed} odświeżonych${r.skipped ? `, ${r.skipped} pominiętych` : ""}.`;
+  return t("acc.syncDone", { folder: r.folder, added: r.added, refreshed: r.refreshed, skipped: r.skipped ? t("acc.syncSkipped", { n: r.skipped }) : "" });
 }));
-$("gm-disconnect").addEventListener("click", () => void gmailAction("Odłączam…", async () => {
+$("gm-disconnect").addEventListener("click", () => void gmailAction(t("acc.disconnecting"), async () => {
   await gmail.disconnect();
-  return "Odłączono. Pobrana poczta zostaje w lokalnej bazie.";
+  return t("acc.disconnected");
 }));
+
+// ---------- interface language ----------
+
+applyStatic();
+// Text built in code is redrawn in the new language; static text was already swapped by setLang.
+onLangChange(() => {
+  $("comp-status").title = t("comp.engine", { name: runtimeName() });
+  renderTable();
+  renderReader();
+  renderFilterList();
+  if (state.activeTab === "contacts") void renderContacts();
+  if (state.activeTab === "sqlite") void renderSqlite();
+  if (state.activeTab === "accounts") void renderAccounts();
+  if (editingContact !== null) $("contact-form-title").textContent = t("ct.formEdit");
+  void renderFolders();
+  void updateComposerPreview();
+});
