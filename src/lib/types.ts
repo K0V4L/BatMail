@@ -80,7 +80,15 @@ export interface StoredMessage {
   seen: boolean;
   starred: boolean;
 }
-export interface OutboxEntry { id: number; kind: string; payload: unknown }
+export interface OutboxEntry { id: number; kind: string; payload: unknown; status: string; error: string }
+export interface SendDraft {
+  from_name: string; from_email: string; to: string[]; subject: string;
+  body_text: string; body_html: string; in_reply_to: string | null; references: string[];
+  attachments: { filename: string; content_type: string; content_base64: string }[];
+}
+export interface DeliveryResult { id: number; status: string; error: string }
+export interface AttachmentInfo { id: number; filename: string; content_type: string; size: number; available: boolean }
+export interface AttachmentList { state: string; items: AttachmentInfo[] }
 export interface ImportReport { found: number; added: number; duplicates: number; skipped: number }
 export interface Contact { name: string; email: string; count: number; saved: boolean }
 export interface SavedContact { id: number; name: string; email: string; note: string }

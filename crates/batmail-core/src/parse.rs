@@ -1,6 +1,9 @@
 //! RFC 5322 / MIME parsing of fetched messages (wraps `mail-parser`).
 
-use crate::{Error, Result};
+use crate::{
+    attachments::{safe_filename, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES},
+    Error, Result,
+};
 use mail_parser::MessageParser;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -32,6 +35,16 @@ pub struct ParsedMessage {
     pub body_text: String,
     pub body_html: Option<String>,
     pub has_attachments: bool,
+    pub attachments_state: String,
+    pub attachments: Vec<ParsedAttachment>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedAttachment {
+    pub filename: String,
+    pub content_type: String,
+    pub size: usize,
+    pub content: Option<Vec<u8>>,
 }
 
 impl ParsedMessage {
@@ -76,7 +89,46 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
     let from = addresses(msg.from()).into_iter().next().unwrap_or_default();
     let body_text = msg.body_text(0).map(|b| b.to_string()).unwrap_or_default();
     let body_html = msg.body_html(0).map(|b| b.to_string());
-    let has_attachments = msg.attachments().next().is_some();
+    let parts: Vec<_> = msg.attachments().take(MAX_ATTACHMENTS + 1).collect();
+    let has_attachments = !parts.is_empty();
+    let total = parts
+        .iter()
+        .try_fold(0usize, |n, part| n.checked_add(part.decoded_len()));
+    let mut attachments_state = if parts.len() > MAX_ATTACHMENTS {
+        "too_many"
+    } else if total.is_none_or(|n| n > MAX_ATTACHMENT_BYTES) {
+        "too_large"
+    } else {
+        "ready"
+    }
+    .to_string();
+    let attachments = parts
+        .into_iter()
+        .take(MAX_ATTACHMENTS)
+        .map(|part| {
+            let content_type = part
+                .content_type()
+                .and_then(|ct| ct.subtype().map(|sub| format!("{}/{}", ct.ctype(), sub)))
+                .unwrap_or_else(|| "application/octet-stream".into());
+            let content = if attachments_state == "ready" {
+                let (bytes, problems) = part.decoded_checked();
+                if problems != Default::default() {
+                    attachments_state = "invalid".into();
+                    None
+                } else {
+                    Some(bytes.into_owned())
+                }
+            } else {
+                None
+            };
+            ParsedAttachment {
+                filename: safe_filename(part.attachment_name().unwrap_or("zalacznik")),
+                content_type,
+                size: part.decoded_len(),
+                content,
+            }
+        })
+        .collect();
     Ok(ParsedMessage {
         message_id: msg
             .message_id()
@@ -96,6 +148,8 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
         body_text,
         body_html,
         has_attachments,
+        attachments_state,
+        attachments,
     })
 }
 
@@ -124,5 +178,32 @@ mod tests {
     #[test]
     fn garbage_is_an_error_not_a_panic() {
         assert!(parse_message(b"").is_err());
+    }
+
+    #[test]
+    fn decodes_attachments_but_keeps_message_when_limit_is_exceeded() {
+        let raw = b"From: a@example.org\r\nSubject: test\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nhello\r\n--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"../../evil.txt\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAAEC/w==\r\n--x--\r\n";
+        let msg = parse_message(raw).unwrap();
+        assert_eq!(msg.attachments_state, "ready");
+        assert_eq!(msg.attachments[0].filename, "evil.txt");
+        assert_eq!(
+            msg.attachments[0].content.as_deref(),
+            Some(&[0, 1, 2, 255][..])
+        );
+        let mut large = b"From: a@example.org\r\nSubject: oversized\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nhello\r\n--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"large.bin\"\r\n\r\n".to_vec();
+        large.extend(vec![b'x'; MAX_ATTACHMENT_BYTES + 1]);
+        large.extend_from_slice(b"\r\n--x--\r\n");
+        let msg = parse_message(&large).unwrap();
+        assert_eq!(msg.subject, "oversized");
+        assert_eq!(msg.attachments_state, "too_large");
+        assert!(msg.attachments[0].content.is_none());
+        let last_byte = large.len() - b"\r\n--x--\r\n".len() - 1;
+        large.remove(last_byte);
+        let exact = parse_message(&large).unwrap();
+        assert_eq!(exact.attachments_state, "ready");
+        assert_eq!(
+            exact.attachments[0].content.as_ref().unwrap().len(),
+            MAX_ATTACHMENT_BYTES
+        );
     }
 }

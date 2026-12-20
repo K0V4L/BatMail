@@ -453,6 +453,28 @@ impl<S: Read + Write> ImapClient<S> {
         }
         Ok(out)
     }
+
+    /// Fetch exactly one UID without advancing incremental synchronization.
+    pub fn fetch_one(&mut self, folder: &str, uid: u32) -> Result<Option<FetchedMessage>> {
+        if uid == 0 {
+            return Err(err("invalid UID"));
+        }
+        self.ensure_selected(folder)?;
+        let items = self.fetch(
+            &uid.to_string(),
+            "UID FLAGS X-GM-MSGID X-GM-THRID X-GM-LABELS BODY.PEEK[]",
+        )?;
+        Ok(items
+            .into_iter()
+            .find(|item| item.uid == uid && item.body.is_some())
+            .map(|item| {
+                let meta = to_meta(&item);
+                FetchedMessage {
+                    meta,
+                    raw: item.body.unwrap_or_default(),
+                }
+            }))
+    }
 }
 
 impl<S: Read + Write> MailServer for ImapClient<S> {
@@ -688,6 +710,23 @@ mod tests {
                 uid_next: 9
             }
         );
+    }
+
+    #[test]
+    fn fetch_one_requests_and_returns_only_the_exact_uid() {
+        let raw = mail("a@x", "Example", "body");
+        let script = format!(
+            "* OK ready\r\n* OK [UIDVALIDITY 5] v\r\n* OK [UIDNEXT 8] n\r\nA1 OK selected\r\n{}A2 OK fetched\r\n",
+            fetch_line(1, 7, "", "\\Inbox", &raw)
+        );
+        let mut client = ImapClient::new(scripted(&script)).unwrap();
+        let result = client.fetch_one("INBOX", 7).unwrap().unwrap();
+        assert_eq!(result.meta.uid, 7);
+        assert_eq!(result.meta.gm_msgid, 1007);
+        assert_eq!(result.raw, raw.as_bytes());
+        let commands = String::from_utf8(client.stream.output).unwrap();
+        assert!(commands
+            .contains("UID FETCH 7 (UID FLAGS X-GM-MSGID X-GM-THRID X-GM-LABELS BODY.PEEK[])"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// Outgoing MIME preview. Real message building moves to Rust (mail-builder) in Etap 2.
+// Illustrative MIME preview. Actual outgoing MIME is built by the Rust SMTP backend.
 
 /** RFC 2047 encoded-word for non-ASCII header text. */
 export function encodeHeaderWord(value: string): string {
