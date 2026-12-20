@@ -44,10 +44,11 @@ const input = (id: string) => $<HTMLInputElement>(id);
 const ownEmails = () => new Set(Object.values(config.aliases).map((a) => a.email.toLowerCase()));
 const emailOnly = (addr: string) => (addr.match(/<([^>]+)>/)?.[1] ?? addr).trim();
 
-const LABEL_NAMES: Record<string, string> = { INBOX: "Odebrane", SENT: "Wysłane", STARRED: "Oznaczone gwiazdką" };
+const LABEL_NAMES: Record<string, string> = { INBOX: "Odebrane", SENT: "Wysłane", STARRED: "Oznaczone gwiazdką", UNREAD: "Nieprzeczytane", PARKED: "Zaparkowane", ATTACHMENTS: "Z załącznikami" };
 const labelName = (l: string) => LABEL_NAMES[l] ?? l;
 /** System folders first, user labels after, like the folder tree of The Bat!. */
-const LABEL_ORDER = ["INBOX", "STARRED", "SENT"];
+const LABEL_ORDER = ["INBOX", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "SENT"];
+const VIRTUAL = new Set(["STARRED", "UNREAD", "PARKED", "ATTACHMENTS"]);
 
 /** Time today, otherwise the date. */
 function formatDate(ts: number): string {
@@ -244,11 +245,11 @@ async function renderFolders(): Promise<void> {
     .sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, "pl"));
   const sum = all.reduce((t, l) => ({ unread: t.unread + (l.label === "INBOX" ? l.unread : 0), total: t.total + (l.label === "INBOX" ? l.total : 0) }), { unread: 0, total: 0 });
   const acct = $<HTMLSelectElement>("sidebar-alias").selectedOptions[0]?.textContent ?? "";
-  const icon = (l: string) => (l === "INBOX" ? "📥" : l === "SENT" ? "📤" : l === "STARRED" ? "⭐" : "📁");
+  const icon = (l: string) => (l === "INBOX" ? "📥" : l === "SENT" ? "📤" : l === "STARRED" ? "⭐" : l === "UNREAD" ? "✉️" : l === "PARKED" ? "🅿️" : l === "ATTACHMENTS" ? "📎" : "📁");
   $("folder-tree").innerHTML = html`
     <div class="flex items-center px-2 py-1 font-semibold text-slate-900"><span class="flex-1 truncate">▾ ${acct}</span><span class="w-14 text-right">${sum.unread}</span><span class="w-14 text-right">${sum.total}</span></div>`.value
     + all.map((l) => html`
-    <button data-label="${l.label}" style="${l.label !== state.activeLabel && folderColors[l.label] && FOLDER_COLORS[folderColors[l.label]] ? `background:${FOLDER_COLORS[folderColors[l.label]][1]};color:#1b1b1b` : ""}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l.label === state.activeLabel ? "bg-sky-400/80 text-slate-900" : "text-slate-700 hover:bg-slate-200/60"} ${l.unread ? "font-semibold" : ""}">
+    <button data-label="${l.label}" style="${l.label !== state.activeLabel && folderColors[l.label] && FOLDER_COLORS[folderColors[l.label]] ? `background:${FOLDER_COLORS[folderColors[l.label]][1]};color:#1b1b1b` : ""}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l.label === state.activeLabel ? "bg-sky-400/80 text-slate-900" : "text-slate-700 hover:bg-slate-200/60"} ${l.unread ? "font-semibold" : ""} ${VIRTUAL.has(l.label) ? "italic" : ""}">
       <span class="flex-1 truncate text-left">${icon(l.label)} ${labelName(l.label)}</span>
       <span class="w-14 text-right">${l.unread || ""}</span><span class="w-14 text-right opacity-70">${l.total}</span>
     </button>`.value).join("");

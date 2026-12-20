@@ -476,7 +476,10 @@ impl Store {
                     length(CAST(m.body_text AS BLOB)) + length(CAST(COALESCE(m.body_html, '') AS BLOB))
              FROM messages m
              WHERE m.account_id = ?1
-               AND (CASE WHEN ?2 = 'STARRED' THEN m.starred = 1
+               AND (CASE ?2 WHEN 'STARRED' THEN m.starred = 1
+                    WHEN 'UNREAD' THEN m.seen = 0
+                    WHEN 'PARKED' THEN m.parked = 1
+                    WHEN 'ATTACHMENTS' THEN m.has_attachments = 1
                     ELSE EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = ?2) END)
                AND (?3 IS NULL OR m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?3))
              ORDER BY m.date_ts DESC, m.id DESC
@@ -504,7 +507,8 @@ impl Store {
         Ok(rows)
     }
 
-    /// Every label with message and unread counts, plus the virtual `STARRED`.
+    /// Every label with message and unread counts, plus the virtual folders
+    /// `STARRED`, `UNREAD`, `PARKED` and `ATTACHMENTS`.
     pub fn list_labels(&self, account_id: i64) -> Result<Vec<LabelInfo>> {
         let mut stmt = self.conn.prepare(
             "SELECT ml.label, COUNT(*), SUM(m.seen = 0) FROM message_labels ml
@@ -520,16 +524,24 @@ impl Store {
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let (total, unread): (i64, i64) = self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(seen = 0), 0) FROM messages WHERE account_id = ?1 AND starred = 1",
-            [account_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        out.push(LabelInfo {
-            label: "STARRED".into(),
-            total,
-            unread,
-        });
+        // Virtual folders: computed from message state, not stored as labels.
+        for (label, cond) in [
+            ("STARRED", "starred = 1"),
+            ("UNREAD", "seen = 0"),
+            ("PARKED", "parked = 1"),
+            ("ATTACHMENTS", "has_attachments = 1"),
+        ] {
+            let (total, unread): (i64, i64) = self.conn.query_row(
+                &format!("SELECT COUNT(*), COALESCE(SUM(seen = 0), 0) FROM messages WHERE account_id = ?1 AND {cond}"),
+                [account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            out.push(LabelInfo {
+                label: label.into(),
+                total,
+                unread,
+            });
+        }
         Ok(out)
     }
 
