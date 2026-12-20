@@ -21,6 +21,7 @@
           <button data-tab="contacts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Książka adresowa</button>
           <button data-tab="rules" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Stopki i reguły</button>
           <button data-tab="mime" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Inspektor MIME</button>
+          <button data-tab="accounts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Konta</button>
           <button data-tab="sqlite" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">SQLite</button>
         </nav>
       </div>
@@ -219,6 +220,38 @@
         </div>
       </div>
       <pre id="mime-output" class="flex-1 overflow-auto mono text-xs bg-slate-900 text-slate-100 p-4 rounded-lg border border-slate-700 whitespace-pre-wrap break-all"></pre>
+    </main>
+
+    <!-- TAB: KONTA (Gmail: OAuth + synchronizacja) -->
+    <main id="view-accounts" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0 overflow-y-auto">
+      <div class="max-w-2xl space-y-4 text-xs">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-900">Konto Gmail (IMAP + OAuth)</h2>
+          <p class="text-slate-500 mt-1">Logowanie odbywa się w przeglądarce, hasło nie trafia do BatMail. Token odświeżania jest w Pęku kluczy macOS. Działa tylko w aplikacji, nie w oknie przeglądarki.</p>
+        </div>
+        <details class="bg-white border border-slate-200 rounded-lg p-3">
+          <summary class="cursor-pointer font-medium text-slate-700">Jak uzyskać Client ID</summary>
+          <ol class="list-decimal ml-5 mt-2 space-y-1 text-slate-600">
+            <li>W Google Cloud Console utwórz projekt i włącz ekran zgody OAuth (typ „Zewnętrzny”, tryb testowy); dodaj siebie jako użytkownika testowego.</li>
+            <li>Dodaj zakres <code class="mono">https://mail.google.com/</code>.</li>
+            <li>W „Dane logowania” utwórz „Identyfikator klienta OAuth” typu <b>Aplikacja na komputer</b>.</li>
+            <li>Wklej poniżej Client ID (i Client secret, jeśli Google go pokazał).</li>
+          </ol>
+        </details>
+        <div class="grid grid-cols-[8rem_1fr] gap-2 items-center">
+          <label for="gm-client-id" class="text-slate-600">Client ID</label>
+          <input id="gm-client-id" type="text" autocomplete="off" spellcheck="false" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+          <label for="gm-client-secret" class="text-slate-600">Client secret</label>
+          <input id="gm-client-secret" type="password" autocomplete="off" placeholder="(bez zmian)" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button id="gm-save" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium">Zapisz ustawienia</button>
+          <button id="gm-connect" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium">Połącz z Gmailem</button>
+          <button id="gm-sync" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium">Synchronizuj</button>
+          <button id="gm-disconnect" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium">Odłącz</button>
+        </div>
+        <p id="gm-status" class="text-slate-500" role="status"></p>
+      </div>
     </main>
 
     <!-- TAB 4: SQLITE CACHE -->

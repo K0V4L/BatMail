@@ -63,6 +63,9 @@ export const mockBackend = {
   },
   async getMessage(id: number): Promise<StoredMessage | null> { return messages.find((x) => x.id === id) ?? null; },
   async setMessageSeen(id: number, seen: boolean) { const x = messages.find((m) => m.id === id); if (x) x.seen = seen; },
+  async listAccounts() { return [{ id: 1, email: "jan.kowalski@firma.pl", display_name: "Jan Kowalski" }]; },
+  async activeAccount() { return 1; },
+  async setActiveAccount() { /* a single demo account */ },
   async setMessageParked(id: number, value: boolean) { if (value) parked.add(id); else parked.delete(id); },
   async setMessageStarred(id: number, starred: boolean) { const x = messages.find((m) => m.id === id); if (x) x.starred = starred; },
   async queueSend(payloadJson: string) {

@@ -402,6 +402,38 @@ impl<S: Read + Write> ImapClient<S> {
         self.command("LOGOUT").map(|_| ())
     }
 
+    /// Finds the folder flagged `\All` (Gmail's "All Mail", whose name depends on the UI language,
+    /// e.g. `[Gmail]/Wszystkie wiadomości`).
+    pub fn find_all_mail_folder(&mut self) -> Result<String> {
+        let reply = self.command("LIST \"\" \"*\"")?;
+        for r in &reply.untagged {
+            let text = String::from_utf8_lossy(r);
+            if !text.starts_with("* LIST ") {
+                continue;
+            }
+            let mut p = Parser {
+                b: &r["* LIST ".len()..],
+                i: 0,
+            };
+            let (Ok(Value::List(attrs)), Ok(_delim), Ok(name)) = (p.value(), p.value(), p.value())
+            else {
+                continue;
+            };
+            if attrs
+                .iter()
+                .filter_map(Value::text)
+                .any(|a| a.eq_ignore_ascii_case("\\All"))
+            {
+                if let Some(n) = name.text() {
+                    return Ok(utf7_decode(&n));
+                }
+            }
+        }
+        Err(err(
+            "no folder with the \\All attribute (is this a Gmail account with IMAP enabled?)",
+        ))
+    }
+
     fn ensure_selected(&mut self, folder: &str) -> Result<FolderStatus> {
         if let Some((f, s)) = &self.selected {
             if f == folder {
@@ -614,6 +646,24 @@ mod tests {
         assert_eq!(utf7_decode(&enc), name);
         assert_eq!(utf7_decode("R&-D"), "R&D");
         assert_eq!(utf7_encode("R&D"), "R&-D");
+    }
+
+    #[test]
+    fn finds_localised_all_mail_folder() {
+        let mut c = ImapClient::new(scripted(
+            "* OK ready\r\n\
+             * LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n\
+             * LIST (\\HasNoChildren \\Drafts) \"/\" \"[Gmail]/Wersje robocze\"\r\n\
+             * LIST (\\HasNoChildren \\All) \"/\" \"[Gmail]/Wszystkie wiadomo&AVs-ci\"\r\n\
+             A1 OK Success\r\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            c.find_all_mail_folder().unwrap(),
+            "[Gmail]/Wszystkie wiadomości"
+        );
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        assert_eq!(out, "A1 LIST \"\" \"*\"\r\n");
     }
 
     #[test]

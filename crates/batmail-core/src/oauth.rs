@@ -123,7 +123,7 @@ pub struct Authorization {
 pub fn begin(cfg: &ClientConfig, login_hint: Option<&str>) -> Result<Authorization> {
     if cfg.client_id.trim().is_empty() {
         return Err(Error::Invalid(
-            "brak identyfikatora klienta OAuth (Ustawienia → Konto Gmail)".into(),
+            "brak identyfikatora klienta OAuth (zakładka Konta)".into(),
         ));
     }
     let listener =

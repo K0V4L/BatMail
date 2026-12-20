@@ -3,7 +3,7 @@ import { mockBackend } from "./mock-db";
 import { resolveSignatureLocal } from "./signatures";
 import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
 import type {
-  ComposeContext, Contact, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
+  AccountInfo, ComposeContext, Contact, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
 
 export interface Backend {
@@ -21,6 +21,9 @@ export interface Backend {
   listContacts(): Promise<SavedContact[]>;
   saveContact(id: number | null, name: string, email: string, note: string): Promise<SavedContact>;
   deleteContact(id: number): Promise<void>;
+  listAccounts(): Promise<AccountInfo[]>;
+  activeAccount(): Promise<number>;
+  setActiveAccount(id: number): Promise<void>;
 }
 
 /** Rust store inside the app; in-memory TypeScript stand-in in a plain browser. */
@@ -40,6 +43,20 @@ const tauriBackend: Backend = {
   listContacts: () => invoke("list_contacts"),
   saveContact: (id, name, email, note) => invoke("save_contact", { id, name, email, note }),
   deleteContact: (id) => invoke("delete_contact", { id }),
+  listAccounts: () => invoke("list_accounts"),
+  activeAccount: () => invoke("active_account"),
+  setActiveAccount: (id) => invoke("set_active_account", { id }),
+};
+
+/** Gmail login and sync exist only in the app (Rust core); a browser has nothing to connect to. */
+const noGmail = (): never => { throw new Error("Logowanie do Gmaila działa tylko w aplikacji (silnik w Rust)"); };
+export const gmail = {
+  status: (): Promise<GmailStatus> => (isTauri() ? invoke("gmail_status") : Promise.resolve({ client_id: "", has_secret: false, email: "", connected: false })),
+  saveSettings: (clientId: string, clientSecret: string, clearSecret: boolean): Promise<void> =>
+    isTauri() ? invoke("gmail_save_settings", { clientId, clientSecret, clearSecret }) : noGmail(),
+  connect: (): Promise<string> => (isTauri() ? invoke("gmail_connect") : noGmail()),
+  disconnect: (): Promise<void> => (isTauri() ? invoke("gmail_disconnect") : noGmail()),
+  sync: (): Promise<SyncSummary> => (isTauri() ? invoke("gmail_sync") : noGmail()),
 };
 
 export const backend: Backend = isTauri() ? tauriBackend : mockBackend;
