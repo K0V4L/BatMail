@@ -12,6 +12,7 @@ export interface Backend {
   getMessage(id: number): Promise<StoredMessage | null>;
   setMessageSeen(id: number, seen: boolean): Promise<void>;
   setMessageStarred(id: number, starred: boolean): Promise<void>;
+  setMessageParked(id: number, parked: boolean): Promise<void>;
   queueSend(payloadJson: string): Promise<number>;
   outbox(): Promise<OutboxEntry[]>;
   runFilters(filters: unknown[]): Promise<FilterReport>;
@@ -29,6 +30,7 @@ const tauriBackend: Backend = {
   getMessage: (id) => invoke("get_message", { id }),
   setMessageSeen: (id, seen) => invoke("set_message_seen", { id, seen }),
   setMessageStarred: (id, starred) => invoke("set_message_starred", { id, starred }),
+  setMessageParked: (id, parked) => invoke("set_message_parked", { id, parked }),
   queueSend: (payloadJson) => invoke("queue_send", { payloadJson }),
   outbox: () => invoke("outbox"),
   runFilters: (filters) => invoke("run_filters", { filters }),

@@ -65,10 +65,11 @@
           <div id="msg-rows" class="divide-y divide-slate-200"></div>
         </div>
         <div id="filter-tabs" class="flex text-[11px] border-t border-slate-200 select-none shrink-0">
-          <button data-filter="all" class="ftab px-3 py-1">Wszystkie</button>
-          <button data-filter="unread" class="ftab px-3 py-1 text-emerald-500">Nieprzeczytane</button>
-          <button data-filter="flagged" class="ftab px-3 py-1 text-red-400">Z gwiazdką</button>
-          <select id="sort-select" class="ml-auto bg-transparent text-[11px] text-slate-500 px-1" aria-label="Sortowanie">
+          <button data-filter="all" class="ftab px-2 py-1 whitespace-nowrap">Wszystkie</button>
+          <button data-filter="unread" class="ftab px-2 py-1 whitespace-nowrap text-emerald-500">Nieprzecz.</button>
+          <button data-filter="flagged" class="ftab px-2 py-1 whitespace-nowrap text-red-400">Gwiazdka</button>
+          <button data-filter="parked" class="ftab px-2 py-1 whitespace-nowrap text-sky-400">Parked</button>
+          <select id="sort-select" class="ml-auto w-20 bg-transparent text-[11px] text-slate-500" aria-label="Sortowanie">
             <option value="date:desc">Data ↓</option><option value="date:asc">Data ↑</option><option value="from:asc">Od A–Z</option><option value="subject:asc">Temat A–Z</option>
           </select>
         </div>

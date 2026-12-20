@@ -195,6 +195,16 @@ fn set_message_starred(state: State<AppState>, id: i64, starred: bool) -> CmdRes
         .map_err(err)
 }
 
+#[tauri::command]
+fn set_message_parked(state: State<AppState>, id: i64, parked: bool) -> CmdResult<()> {
+    state
+        .store
+        .lock()
+        .map_err(err)?
+        .set_message_parked(id, parked)
+        .map_err(err)
+}
+
 /// Records a message the user "sent". There is no SMTP yet, so it only lands in the outbox.
 #[tauri::command]
 fn queue_send(state: State<AppState>, payload_json: String) -> CmdResult<i64> {
@@ -259,6 +269,7 @@ pub fn run() {
             get_message,
             set_message_seen,
             set_message_starred,
+            set_message_parked,
             queue_send,
             outbox
         ])

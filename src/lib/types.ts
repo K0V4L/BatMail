@@ -56,6 +56,9 @@ export interface MessageRow {
   seen: boolean;
   starred: boolean;
   color: string | null;
+  parked: boolean;
+  /** Approximate size in bytes. */
+  size: number;
 }
 export interface LabelInfo { label: string; total: number; unread: number }
 export interface StoredMessage {
