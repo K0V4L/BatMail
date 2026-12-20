@@ -7,6 +7,7 @@ import { html } from "./lib/html";
 import { mountMenus, type MenuItem } from "./menus";
 import { ZOOM_LEVELS, currentZoom, initZoom, setZoom, stepZoom } from "./zoom";
 import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t, type Key } from "./i18n";
+import { INTERVALS, Scheduler, checkInterval, setCheckInterval, singleFlight } from "./mailcheck";
 import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./updates";
 import { buildMime, toBase64Url } from "./lib/mime";
 import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files";
@@ -557,6 +558,7 @@ document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.addEventListene
 document.addEventListener("keydown", (e) => {
   const mod = e.metaKey || e.ctrlKey;
   const typing = (e.target as HTMLElement).closest("input, textarea, select") !== null;
+  if (e.key === "F2" || (mod && e.shiftKey && e.key.toLowerCase() === "n")) { e.preventDefault(); void getNewMail(); return; }
   if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); startNew(); return; }
   if (mod && e.key.toLowerCase() === "r") { e.preventDefault(); startReply(e.shiftKey); return; }
   if (mod && e.key.toLowerCase() === "j") { e.preventDefault(); startForward(); return; }
@@ -843,11 +845,15 @@ mountMenus($("menubar"), {
     ...Object.entries(FOLDER_COLORS).map(([id, [name]]): MenuItem => ({ label: t("m.folderColor", { name: t(name) }), run: () => setFolderColor(state.activeLabel, id) })),
     { label: t("m.folderColorNone"), run: () => setFolderColor(state.activeLabel, null) },
   ],
-  account: () => Array.from($<HTMLSelectElement>("sidebar-alias").options).map((o): MenuItem => ({
-    label: o.textContent ?? o.value,
-    hint: o.selected ? "✓" : "",
-    run: () => { const sel = $<HTMLSelectElement>("sidebar-alias"); sel.value = o.value; sel.dispatchEvent(new Event("change")); void renderFolders(); },
-  })),
+  account: () => [
+    { label: t("m.getMail"), hint: "F2", run: () => void getNewMail() },
+    { sep: true, label: "" },
+    ...Array.from($<HTMLSelectElement>("sidebar-alias").options).map((o): MenuItem => ({
+      label: o.textContent ?? o.value,
+      hint: o.selected ? "✓" : "",
+      run: () => { const sel = $<HTMLSelectElement>("sidebar-alias"); sel.value = o.value; sel.dispatchEvent(new Event("change")); void renderFolders(); },
+    })),
+  ],
   tools: () => [
     { label: t("tab.contacts"), run: () => switchTab("contacts") },
     { label: t("tab.rules"), run: () => switchTab("rules") },
@@ -938,15 +944,68 @@ $("gm-connect").addEventListener("click", () => void gmailAction(t("acc.waiting"
   return t("acc.connectedSync", { email });
 }));
 $("gm-sync").addEventListener("click", () => void gmailAction(t("acc.syncing"), async () => {
-  const r = await gmail.sync();
-  await renderFolders();
-  await refreshList();
+  const r = await syncMail();
   return t("acc.syncDone", { folder: r.folder, added: r.added, refreshed: r.refreshed, skipped: r.skipped ? t("acc.syncSkipped", { n: r.skipped }) : "" });
 }));
 $("gm-disconnect").addEventListener("click", () => void gmailAction(t("acc.disconnecting"), async () => {
   await gmail.disconnect();
   return t("acc.disconnected");
 }));
+
+// ---------- getting new mail (toolbar, F2, Account menu, periodic check) ----------
+
+/** One Gmail sync at a time, then the tree and list are redrawn (the selection is kept). */
+const syncMail = singleFlight(async () => {
+  const r = await gmail.sync();
+  await renderFolders();
+  await refreshList();
+  return r;
+});
+
+const clock = () => new Date().toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+function mailStatus(text: string, bad = false): void {
+  const el = $("mailcheck-status");
+  el.textContent = text;
+  el.className = `text-[11px] truncate ml-2 ${bad ? "text-red-400" : "text-slate-500"}`;
+}
+
+/** `quiet`: the periodic check says nothing when there is no account and shows only new mail or errors. */
+async function getNewMail(quiet = false): Promise<void> {
+  const st = await gmail.status().catch(() => null);
+  if (!st?.connected) {
+    if (!quiet) mailStatus(t("mc.notConnected"), true);
+    return;
+  }
+  const btn = $<HTMLButtonElement>("btn-get-mail");
+  btn.disabled = true;
+  if (!quiet) mailStatus(t("mc.checking"));
+  try {
+    const r = await syncMail();
+    if (r.added > 0) mailStatus(t("mc.new", { n: r.added, time: clock() }));
+    else if (!quiet) mailStatus(t("mc.none", { time: clock() }));
+  } catch (e) {
+    mailStatus(t("mc.error", { msg: String(e instanceof Error ? e.message : e) }), true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$("btn-get-mail").addEventListener("click", () => void getNewMail());
+
+const mailTimer = new Scheduler(() => void getNewMail(true));
+function renderIntervalSelect(): void {
+  const sel = $<HTMLSelectElement>("gm-interval");
+  sel.innerHTML = INTERVALS.map((n) => html`<option value="${String(n)}">${n === 0 ? t("acc.intervalOff") : t("acc.intervalMin", { n })}</option>`.value).join("");
+  sel.value = String(checkInterval());
+}
+$<HTMLSelectElement>("gm-interval").addEventListener("change", (e) => {
+  setCheckInterval(Number((e.target as HTMLSelectElement).value));
+  mailTimer.restart(checkInterval());
+});
+renderIntervalSelect();
+mailTimer.restart(checkInterval());
+// Like The Bat!'s "check mail at startup": a quiet check shortly after the window opens.
+setTimeout(() => void getNewMail(true), 3000);
 
 // ---------- interface language ----------
 
@@ -960,6 +1019,7 @@ onLangChange(() => {
   if (state.activeTab === "contacts") void renderContacts();
   if (state.activeTab === "sqlite") void renderSqlite();
   if (state.activeTab === "accounts") void renderAccounts();
+  renderIntervalSelect();
   if (editingContact !== null) $("contact-form-title").textContent = t("ct.formEdit");
   void renderFolders();
   void updateComposerPreview();
