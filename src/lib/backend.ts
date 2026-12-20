@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { mockBackend } from "./mock-db";
+import { t } from "../i18n";
 import { resolveSignatureLocal } from "./signatures";
 import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
 import type {
@@ -49,7 +50,7 @@ const tauriBackend: Backend = {
 };
 
 /** Gmail login and sync exist only in the app (Rust core); a browser has nothing to connect to. */
-const noGmail = (): never => { throw new Error("Logowanie do Gmaila działa tylko w aplikacji (silnik w Rust)"); };
+const noGmail = (): never => { throw new Error(t("be.onlyAppGmail")); };
 export const gmail = {
   status: (): Promise<GmailStatus> => (isTauri() ? invoke("gmail_status") : Promise.resolve({ client_id: "", has_secret: false, email: "", connected: false })),
   saveSettings: (clientId: string, clientSecret: string, clearSecret: boolean): Promise<void> =>
@@ -73,4 +74,4 @@ export async function expandTemplate(template: string, context: MacroContext): P
   return expandTemplateLocal(template, context);
 }
 
-export const runtimeName = (): string => (isTauri() ? "Tauri (Rust)" : "przeglądarka (TS)");
+export const runtimeName = (): string => (isTauri() ? "Tauri (Rust)" : t("runtime.browser"));

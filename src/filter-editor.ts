@@ -1,27 +1,29 @@
 // Visual editor for Sorting Office filters. It edits `config.filters` in place and reports changes,
 // so the JSON view stays the single source of truth.
 import { html, SafeHtml } from "./lib/html";
+import { t, type Key } from "./i18n";
 import type { FilterAction, FilterCondition, FilterDef } from "./lib/types";
 
-const FIELDS: [string, string][] = [["from", "Od"], ["recipients", "Odbiorcy"], ["subject", "Temat"], ["body", "Treść"], ["has_attachment", "Załącznik"]];
-const OPS: [string, string][] = [["contains", "zawiera"], ["equals", "jest równe"], ["starts_with", "zaczyna się od"], ["ends_with", "kończy się na"]];
-const ACTIONS: [string, string][] = [["add_label", "Dodaj etykietę"], ["remove_label", "Zdejmij etykietę"], ["mark_read", "Oznacz jako przeczytane"], ["star", "Dodaj gwiazdkę"], ["set_color", "Grupa kolorów"]];
-export const COLORS: [string, string][] = [["green", "zielony"], ["blue", "niebieski"], ["red", "czerwony"], ["yellow", "żółty"], ["purple", "fioletowy"], ["gray", "szary"]];
+const FIELDS: [string, Key][] = [["from", "fe.from"], ["recipients", "fe.recipients"], ["subject", "fe.subject"], ["body", "fe.body"], ["has_attachment", "fe.attachment"]];
+const OPS: [string, Key][] = [["contains", "fe.contains"], ["equals", "fe.equals"], ["starts_with", "fe.startsWith"], ["ends_with", "fe.endsWith"]];
+const ACTIONS: [string, Key][] = [["add_label", "fe.addLabel"], ["remove_label", "fe.removeLabel"], ["mark_read", "fe.markRead"], ["star", "fe.star"], ["set_color", "fe.setColor"]];
+export const COLORS: [string, Key][] = [["green", "fe.c.green"], ["blue", "fe.c.blue"], ["red", "fe.c.red"], ["yellow", "fe.c.yellow"], ["purple", "fe.c.purple"], ["gray", "fe.c.gray"]];
 
-const select = (cls: string, opts: [string, string][], value: string, attrs: string): SafeHtml =>
-  html`<select class="${cls} bg-white border border-slate-300 rounded px-1.5 py-1" ${new SafeHtml(attrs)}>${opts.map(([v, l]) => html`<option value="${v}" ${v === value ? "selected" : ""}>${l}</option>`)}</select>`;
+/** Option labels are dictionary keys, shown in the current language. */
+const select = (cls: string, opts: [string, Key][], value: string, attrs: string): SafeHtml =>
+  html`<select class="${cls} bg-white border border-slate-300 rounded px-1.5 py-1" ${new SafeHtml(attrs)}>${opts.map(([v, l]) => html`<option value="${v}" ${v === value ? "selected" : ""}>${t(l)}</option>`)}</select>`;
 
 function conditionRow(c: FilterCondition, fi: number, ci: number): SafeHtml {
   const at = `data-f="${fi}" data-c="${ci}"`;
   const field = c.type === "has_attachment" ? "has_attachment" : c.field;
   const rest = c.type === "has_attachment"
-    ? select("", [["true", "z załącznikiem"], ["false", "bez załącznika"]], String(c.value !== false), `${at} data-k="attach"`)
+    ? select("", [["true", "fe.withAttachment"], ["false", "fe.withoutAttachment"]], String(c.value !== false), `${at} data-k="attach"`)
     : html`${select("", OPS, c.op, `${at} data-k="op"`)}
-        <input type="text" value="${c.value}" placeholder="wartość" aria-label="Wartość warunku" class="flex-1 min-w-0 bg-white border border-slate-300 rounded px-2 py-1" ${new SafeHtml(`${at} data-k="value"`)} />
-        <label class="flex items-center gap-1 text-slate-500"><input type="checkbox" ${c.negate ? "checked" : ""} ${new SafeHtml(`${at} data-k="negate"`)} /> NIE</label>`;
+        <input type="text" value="${c.value}" placeholder="${t("fe.value")}" aria-label="${t("fe.valueAria")}" class="flex-1 min-w-0 bg-white border border-slate-300 rounded px-2 py-1" ${new SafeHtml(`${at} data-k="value"`)} />
+        <label class="flex items-center gap-1 text-slate-500"><input type="checkbox" ${c.negate ? "checked" : ""} ${new SafeHtml(`${at} data-k="negate"`)} /> ${t("fe.not")}</label>`;
   return html`<div class="flex items-center gap-1.5">
     ${select("", FIELDS, field, `${at} data-k="field"`)}${rest}
-    <button type="button" class="px-1.5 text-slate-400 hover:text-red-600" aria-label="Usuń warunek" ${new SafeHtml(`data-del-cond data-f="${fi}" data-c="${ci}"`)}>✕</button>
+    <button type="button" class="px-1.5 text-slate-400 hover:text-red-600" aria-label="${t("fe.delCond")}" ${new SafeHtml(`data-del-cond data-f="${fi}" data-c="${ci}"`)}>✕</button>
   </div>`;
 }
 
@@ -29,33 +31,33 @@ function actionRow(a: FilterAction, fi: number, ai: number): SafeHtml {
   const at = `data-f="${fi}" data-a="${ai}"`;
   let param: SafeHtml = html``;
   if (a.type === "add_label" || a.type === "remove_label") {
-    param = html`<input type="text" value="${a.label}" placeholder="nazwa etykiety" aria-label="Etykieta" class="flex-1 min-w-0 bg-white border border-slate-300 rounded px-2 py-1" ${new SafeHtml(`${at} data-k="label"`)} />`;
+    param = html`<input type="text" value="${a.label}" placeholder="${t("fe.labelName")}" aria-label="${t("fe.labelAria")}" class="flex-1 min-w-0 bg-white border border-slate-300 rounded px-2 py-1" ${new SafeHtml(`${at} data-k="label"`)} />`;
   } else if (a.type === "set_color") {
     param = select("", COLORS, a.color, `${at} data-k="color"`);
   }
   return html`<div class="flex items-center gap-1.5">
     ${select("", ACTIONS, a.type, `${at} data-k="atype"`)}${param}
-    <button type="button" class="px-1.5 text-slate-400 hover:text-red-600" aria-label="Usuń akcję" ${new SafeHtml(`data-del-act data-f="${fi}" data-a="${ai}"`)}>✕</button>
+    <button type="button" class="px-1.5 text-slate-400 hover:text-red-600" aria-label="${t("fe.delAct")}" ${new SafeHtml(`data-del-act data-f="${fi}" data-a="${ai}"`)}>✕</button>
   </div>`;
 }
 
 function filterCard(f: FilterDef, fi: number, total: number): SafeHtml {
   return html`<li class="border border-slate-200 rounded-lg p-2.5 space-y-2 bg-white">
     <div class="flex items-center gap-2">
-      <input type="checkbox" ${f.enabled === false ? "" : "checked"} aria-label="Filtr włączony" ${new SafeHtml(`data-f="${fi}" data-k="enabled"`)} />
-      <input type="text" value="${f.name ?? ""}" placeholder="Nazwa filtru" aria-label="Nazwa filtru" class="flex-1 font-semibold bg-white border border-slate-300 rounded px-2 py-1" ${new SafeHtml(`data-f="${fi}" data-k="name"`)} />
-      <button type="button" class="px-1.5 text-slate-500 hover:text-slate-900 disabled:opacity-30" aria-label="W górę" ${fi === 0 ? "disabled" : ""} ${new SafeHtml(`data-move="-1" data-f="${fi}"`)}>↑</button>
-      <button type="button" class="px-1.5 text-slate-500 hover:text-slate-900 disabled:opacity-30" aria-label="W dół" ${fi === total - 1 ? "disabled" : ""} ${new SafeHtml(`data-move="1" data-f="${fi}"`)}>↓</button>
-      <button type="button" class="px-1.5 text-slate-400 hover:text-red-600" aria-label="Usuń filtr" ${new SafeHtml(`data-del-filter data-f="${fi}"`)}>🗑</button>
+      <input type="checkbox" ${f.enabled === false ? "" : "checked"} aria-label="${t("fe.enabled")}" ${new SafeHtml(`data-f="${fi}" data-k="enabled"`)} />
+      <input type="text" value="${f.name ?? ""}" placeholder="${t("fe.name")}" aria-label="${t("fe.name")}" class="flex-1 font-semibold bg-white border border-slate-300 rounded px-2 py-1" ${new SafeHtml(`data-f="${fi}" data-k="name"`)} />
+      <button type="button" class="px-1.5 text-slate-500 hover:text-slate-900 disabled:opacity-30" aria-label="${t("fe.up")}" ${fi === 0 ? "disabled" : ""} ${new SafeHtml(`data-move="-1" data-f="${fi}"`)}>↑</button>
+      <button type="button" class="px-1.5 text-slate-500 hover:text-slate-900 disabled:opacity-30" aria-label="${t("fe.down")}" ${fi === total - 1 ? "disabled" : ""} ${new SafeHtml(`data-move="1" data-f="${fi}"`)}>↓</button>
+      <button type="button" class="px-1.5 text-slate-400 hover:text-red-600" aria-label="${t("fe.delFilter")}" ${new SafeHtml(`data-del-filter data-f="${fi}"`)}>🗑</button>
     </div>
-    <div class="flex items-center gap-1.5 text-slate-600">Jeśli spełnione
-      ${select("", [["all", "wszystkie"], ["any", "dowolny"]], f.mode ?? "all", `data-f="${fi}" data-k="mode"`)} warunki:</div>
+    <div class="flex items-center gap-1.5 text-slate-600">${t("fe.if")}
+      ${select("", [["all", "fe.all"], ["any", "fe.any"]], f.mode ?? "all", `data-f="${fi}" data-k="mode"`)} ${t("fe.conditions")}</div>
     <div class="space-y-1.5 pl-3">${f.conditions.map((c, ci) => conditionRow(c, fi, ci))}
-      <button type="button" class="text-blue-700 hover:underline" ${new SafeHtml(`data-add-cond data-f="${fi}"`)}>＋ warunek</button></div>
-    <div class="text-slate-600">Wtedy:</div>
+      <button type="button" class="text-blue-700 hover:underline" ${new SafeHtml(`data-add-cond data-f="${fi}"`)}>${t("fe.addCond")}</button></div>
+    <div class="text-slate-600">${t("fe.then")}</div>
     <div class="space-y-1.5 pl-3">${f.actions.map((a, ai) => actionRow(a, fi, ai))}
-      <button type="button" class="text-blue-700 hover:underline" ${new SafeHtml(`data-add-act data-f="${fi}"`)}>＋ akcja</button></div>
-    <label class="flex items-center gap-1.5 text-slate-600"><input type="checkbox" ${f.stop ? "checked" : ""} ${new SafeHtml(`data-f="${fi}" data-k="stop"`)} /> Zatrzymaj, nie uruchamiaj dalszych filtrów dla tej wiadomości</label>
+      <button type="button" class="text-blue-700 hover:underline" ${new SafeHtml(`data-add-act data-f="${fi}"`)}>${t("fe.addAct")}</button></div>
+    <label class="flex items-center gap-1.5 text-slate-600"><input type="checkbox" ${f.stop ? "checked" : ""} ${new SafeHtml(`data-f="${fi}" data-k="stop"`)} /> ${t("fe.stop")}</label>
   </li>`;
 }
 
@@ -70,7 +72,7 @@ export function mountFilterEditor(root: HTMLElement, getFilters: () => FilterDef
   const render = () => {
     const filters = getFilters();
     root.innerHTML = filters.map((f, i) => filterCard(f, i, filters.length).value).join("") ||
-      `<li class="text-slate-400">Brak filtrów.</li>`;
+      `<li class="text-slate-400">${t("fe.none")}</li>`;
   };
   const edit = (fn: (filters: FilterDef[]) => void, rerender: boolean) => { fn(getFilters()); onChange(); if (rerender) render(); };
 
@@ -134,5 +136,5 @@ export function mountFilterEditor(root: HTMLElement, getFilters: () => FilterDef
 }
 
 export function newFilter(filters: FilterDef[]): FilterDef {
-  return { id: uniqueId(filters), name: "Nowy filtr", enabled: true, mode: "all", conditions: [{ type: "text", field: "subject", op: "contains", value: "" }], actions: [{ type: "add_label", label: "" }] };
+  return { id: uniqueId(filters), name: t("fe.newName"), enabled: true, mode: "all", conditions: [{ type: "text", field: "subject", op: "contains", value: "" }], actions: [{ type: "add_label", label: "" }] };
 }

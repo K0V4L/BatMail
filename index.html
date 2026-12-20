@@ -16,27 +16,27 @@
       <div id="menubar" class="h-8 px-3 flex items-center gap-2 text-xs text-slate-700">
         <img src="/logo.png" alt="BatMail" title="BatMail" class="w-5 h-5 shrink-0" draggable="false">
         <span class="text-slate-300">⋮</span>
-        <span class="menu-item" data-menu="message">Wiadomość</span><span class="menu-item" data-menu="specials">Specjalne</span><span class="menu-item" data-menu="folder">Folder</span><span class="menu-item" data-menu="account">Konto</span><span class="menu-item" data-menu="tools">Narzędzia</span><span class="menu-item" data-menu="view">Widok</span><span class="menu-item" data-menu="workspace">Obszar roboczy</span><span class="menu-item" data-menu="options">Opcje</span><span class="menu-item" data-menu="help">Pomoc</span>
+        <span class="menu-item" data-menu="message" data-i18n="menu.message">Wiadomość</span><span class="menu-item" data-menu="specials" data-i18n="menu.specials">Specjalne</span><span class="menu-item" data-menu="folder" data-i18n="menu.folder">Folder</span><span class="menu-item" data-menu="account" data-i18n="menu.account">Konto</span><span class="menu-item" data-menu="tools" data-i18n="menu.tools">Narzędzia</span><span class="menu-item" data-menu="view" data-i18n="menu.view">Widok</span><span class="menu-item" data-menu="workspace" data-i18n="menu.workspace">Obszar roboczy</span><span class="menu-item" data-menu="options" data-i18n="menu.options">Opcje</span><span class="menu-item" data-menu="help" data-i18n="menu.help">Pomoc</span>
         <nav class="ml-auto flex items-center gap-1 text-xs">
-          <button data-tab="mail" class="tab-btn px-3 py-1 rounded-md bg-slate-300 text-slate-900">Poczta</button>
-          <button data-tab="contacts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Książka adresowa</button>
-          <button data-tab="rules" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Stopki i reguły</button>
-          <button data-tab="mime" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Inspektor MIME</button>
-          <button data-tab="accounts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Konta</button>
-          <button data-tab="sqlite" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">SQLite</button>
+          <button data-tab="mail" data-i18n="tab.mail" class="tab-btn px-3 py-1 rounded-md bg-slate-300 text-slate-900">Poczta</button>
+          <button data-tab="contacts" data-i18n="tab.contacts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Książka adresowa</button>
+          <button data-tab="rules" data-i18n="tab.rules" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Stopki i reguły</button>
+          <button data-tab="mime" data-i18n="tab.mime" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Inspektor MIME</button>
+          <button data-tab="accounts" data-i18n="tab.accounts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Konta</button>
+          <button data-tab="sqlite" data-i18n="tab.sqlite" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">SQLite</button>
         </nav>
       </div>
       <div class="h-11 px-3 flex items-center gap-1.5 border-t border-slate-200/70">
-        <button id="btn-compose-new" class="tool-btn" title="Nowa wiadomość (⌘N)"><span class="text-lg leading-none">✎</span><span>Nowa</span></button>
+        <button id="btn-compose-new" class="tool-btn" data-i18n-title="tb.new.title" title="Nowa wiadomość (⌘N)"><span class="text-lg leading-none">✎</span><span data-i18n="tb.new">Nowa</span></button>
         <span class="w-px h-6 bg-slate-300 mx-1"></span>
-        <button id="btn-reply" class="tool-btn disabled:opacity-40" title="Odpowiedz (⌘R)"><span class="text-lg leading-none text-emerald-500">↩</span><span>Odpowiedz</span></button>
-        <button id="btn-reply-all" class="tool-btn disabled:opacity-40" title="Odpowiedz wszystkim (⇧⌘R)"><span class="text-lg leading-none text-emerald-500">⇇</span><span>Wszystkim</span></button>
-        <button id="btn-forward" class="tool-btn disabled:opacity-40" title="Przekaż (⌘J)"><span class="text-lg leading-none text-sky-400">➜</span><span>Przekaż</span></button>
+        <button id="btn-reply" class="tool-btn disabled:opacity-40" data-i18n-title="tb.reply.title" title="Odpowiedz (⌘R)"><span class="text-lg leading-none text-emerald-500">↩</span><span data-i18n="tb.reply">Odpowiedz</span></button>
+        <button id="btn-reply-all" class="tool-btn disabled:opacity-40" data-i18n-title="tb.replyAll.title" title="Odpowiedz wszystkim (⇧⌘R)"><span class="text-lg leading-none text-emerald-500">⇇</span><span data-i18n="tb.replyAll">Wszystkim</span></button>
+        <button id="btn-forward" class="tool-btn disabled:opacity-40" data-i18n-title="tb.forward.title" title="Przekaż (⌘J)"><span class="text-lg leading-none text-sky-400">➜</span><span data-i18n="tb.forward">Przekaż</span></button>
         <span class="w-px h-6 bg-slate-300 mx-1"></span>
-        <button id="btn-import" class="tool-btn" title="Importuj .eml lub .mbox"><span class="text-lg leading-none text-sky-400">⇩</span><span>Importuj</span></button>
+        <button id="btn-import" class="tool-btn" data-i18n-title="tb.import.title" title="Importuj .eml lub .mbox"><span class="text-lg leading-none text-sky-400">⇩</span><span data-i18n="tb.import">Importuj</span></button>
         <input id="import-file" type="file" accept=".eml,.mbox,.mbx,message/rfc822" multiple class="hidden" />
         <span id="import-status" class="text-[11px] text-slate-500 truncate ml-2" role="status"></span>
-        <div class="ml-auto flex items-center gap-2 text-[11px] text-slate-500"><span>Baza: <b class="text-emerald-500">SQLite WAL + FTS5</b></span><span>Dane: <b class="text-amber-500">demo</b></span></div>
+        <div class="ml-auto flex items-center gap-2 text-[11px] text-slate-500"><span><span data-i18n="tb.db">Baza:</span> <b class="text-emerald-500">SQLite WAL + FTS5</b></span><span><span data-i18n="tb.data">Dane:</span> <b class="text-amber-500" data-i18n="tb.demo">demo</b></span></div>
       </div>
     </header>
 
@@ -44,47 +44,47 @@
     <main id="view-mail" class="flex-1 flex min-h-0 relative">
       <aside class="w-72 bg-slate-50 border-r border-slate-200 flex flex-col shrink-0 min-h-0">
         <div class="flex text-[11px] text-slate-600 border-b border-slate-200 px-2 py-1.5 select-none">
-          <span class="flex-1">Nazwa</span><span class="w-14 text-right">Nieprzecz.</span><span class="w-14 text-right">Razem</span>
+          <span class="flex-1" data-i18n="tree.name">Nazwa</span><span class="w-14 text-right" data-i18n="tree.unread">Nieprzecz.</span><span class="w-14 text-right" data-i18n="tree.total">Razem</span>
         </div>
         <div class="px-2 py-1.5 border-b border-slate-200">
-          <select id="sidebar-alias" class="w-full text-xs bg-white border border-slate-300 rounded px-2 py-1 text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500" aria-label="Konto / alias">
+          <select id="sidebar-alias" class="w-full text-xs bg-white border border-slate-300 rounded px-2 py-1 text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500" data-i18n-aria="tree.alias" aria-label="Konto / alias">
             <option value="alias_main">jan.kowalski@firma.pl</option>
             <option value="alias_sales">oferta@firma.pl (Handlowy)</option>
             <option value="alias_support">pomoc@firma.pl (Support)</option>
           </select>
         </div>
-        <nav id="folder-tree" class="py-1 text-xs flex-1 overflow-y-auto" aria-label="Foldery"></nav>
+        <nav id="folder-tree" class="py-1 text-xs flex-1 overflow-y-auto" data-i18n-aria="tree.folders" aria-label="Foldery"></nav>
       </aside>
 
       <section class="w-[22rem] bg-white border-r border-slate-200 flex flex-col shrink-0 min-h-0">
         <div class="flex items-center gap-1 p-2 border-b border-slate-200 shrink-0">
           <span class="text-slate-400 px-1" aria-hidden="true">‹</span>
-          <input id="search-input" type="search" placeholder="Szybkie szukanie (⌘F)" aria-label="Szukaj"
+          <input id="search-input" type="search" data-i18n-placeholder="search.placeholder" placeholder="Szybkie szukanie (⌘F)" data-i18n-aria="search.aria" aria-label="Szukaj"
             class="flex-1 min-w-0 text-xs bg-white border border-slate-300 rounded px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500" />
           <span class="text-slate-400 px-1" aria-hidden="true">›</span>
         </div>
-        <div id="table-pane" class="flex-1 overflow-y-auto min-h-0" tabindex="0" aria-label="Lista wiadomości">
+        <div id="table-pane" class="flex-1 overflow-y-auto min-h-0" tabindex="0" data-i18n-aria="list.aria" aria-label="Lista wiadomości">
           <div id="msg-rows" class="divide-y divide-slate-200"></div>
         </div>
         <div id="filter-tabs" class="flex text-[11px] border-t border-slate-200 select-none shrink-0">
-          <button data-filter="all" class="ftab px-2 py-1 whitespace-nowrap">Wszystkie</button>
-          <button data-filter="unread" class="ftab px-2 py-1 whitespace-nowrap text-emerald-500">Nieprzecz.</button>
-          <button data-filter="flagged" class="ftab px-2 py-1 whitespace-nowrap text-red-400">Gwiazdka</button>
-          <button data-filter="parked" class="ftab px-2 py-1 whitespace-nowrap text-sky-400">Parked</button>
-          <select id="sort-select" class="ml-auto w-20 bg-transparent text-[11px] text-slate-500" aria-label="Sortowanie">
-            <option value="date:desc">Data ↓</option><option value="date:asc">Data ↑</option><option value="from:asc">Od A–Z</option><option value="subject:asc">Temat A–Z</option>
+          <button data-filter="all" class="ftab px-2 py-1 whitespace-nowrap" data-i18n="filter.all">Wszystkie</button>
+          <button data-filter="unread" class="ftab px-2 py-1 whitespace-nowrap text-emerald-500" data-i18n="filter.unread">Nieprzecz.</button>
+          <button data-filter="flagged" class="ftab px-2 py-1 whitespace-nowrap text-red-400" data-i18n="filter.flagged">Gwiazdka</button>
+          <button data-filter="parked" class="ftab px-2 py-1 whitespace-nowrap text-sky-400" data-i18n="filter.parked">Parked</button>
+          <select id="sort-select" class="ml-auto w-20 bg-transparent text-[11px] text-slate-500" data-i18n-aria="sort.aria" aria-label="Sortowanie">
+            <option value="date:desc" data-i18n="sort.dateDesc">Data ↓</option><option value="date:asc" data-i18n="sort.dateAsc">Data ↑</option><option value="from:asc" data-i18n="sort.from">Od A–Z</option><option value="subject:asc" data-i18n="sort.subject">Temat A–Z</option>
           </select>
         </div>
       </section>
 
       <section class="flex-1 flex flex-col min-w-0 bg-white">
         <div id="reader-pane" class="flex-1 overflow-y-auto p-5 min-h-0">
-          <div id="reader-empty" class="h-full flex items-center justify-center text-sm text-slate-400">
+          <div id="reader-empty" class="h-full flex items-center justify-center text-sm text-slate-400" data-i18n="reader.empty">
             Wybierz wiadomość z listy lub kliknij „+ Nowa wiadomość”.
           </div>
           <div id="reader-content" class="hidden max-w-3xl space-y-3">
             <h2 id="reader-subject" class="text-base font-semibold text-slate-900"></h2>
-            <div class="flex justify-end"><button id="btn-add-contact" class="text-[11px] text-sky-400 hover:underline" title="Dodaj nadawcę do książki adresowej">＋ Dodaj nadawcę do kontaktów</button></div>
+            <div class="flex justify-end"><button id="btn-add-contact" class="text-[11px] text-sky-400 hover:underline" data-i18n="reader.addContact" data-i18n-title="reader.addContact.title" title="Dodaj nadawcę do książki adresowej">＋ Dodaj nadawcę do kontaktów</button></div>
             <dl id="reader-headers" class="grid grid-cols-[4rem_1fr] gap-x-3 gap-y-0.5 text-xs border-b border-slate-100 pb-3"></dl>
             <div id="reader-body" class="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed"></div>
             <p id="reader-meta" class="mono text-[10px] text-slate-400"></p>
@@ -92,24 +92,24 @@
         </div>
 
         <!-- Kompozytor: w The Bat! osobne okno, tu panel nad podglądem -->
-        <div id="composer-pane" class="hidden absolute inset-x-6 bottom-4 top-20 z-10 bg-slate-50 p-4 border border-slate-300 rounded-lg mac-shadow overflow-y-auto" role="dialog" aria-label="Kompozytor">
+        <div id="composer-pane" class="hidden absolute inset-x-6 bottom-4 top-20 z-10 bg-slate-50 p-4 border border-slate-300 rounded-lg mac-shadow overflow-y-auto" role="dialog" data-i18n-aria="comp.title" aria-label="Kompozytor">
           <div class="flex items-center justify-between mb-2">
             <div class="flex items-center gap-2 text-xs">
-              <span class="font-semibold text-slate-700">Kompozytor</span>
-              <span id="matched-rule-badge" class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-medium text-[11px]">Reguła: brak</span>
+              <span class="font-semibold text-slate-700" data-i18n="comp.title">Kompozytor</span>
+              <span id="matched-rule-badge" class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-medium text-[11px]" data-i18n="comp.ruleNone">Reguła: brak</span>
             </div>
             <div class="flex items-center gap-1.5 text-[11px]">
-              <button data-action="compose" class="action-pill px-2 py-0.5 rounded bg-slate-800 text-white">Nowa</button>
+              <button data-action="compose" class="action-pill px-2 py-0.5 rounded bg-slate-800 text-white" data-i18n="comp.new">Nowa</button>
               <button data-action="reply" class="action-pill px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700">Re:</button>
               <button data-action="reply_all" class="action-pill px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700">Re: All</button>
               <button data-action="forward" class="action-pill px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700">Fwd:</button>
-              <button id="btn-close-composer" class="ml-2 px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100" aria-label="Zamknij kompozytor">✕</button>
+              <button id="btn-close-composer" class="ml-2 px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100" data-i18n-aria="comp.close" aria-label="Zamknij kompozytor">✕</button>
             </div>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-3 gap-2 mb-2 text-xs">
             <div>
-              <label for="comp-from" class="text-[10px] text-slate-500 font-medium">Od (Send As)</label>
+              <label for="comp-from" class="text-[10px] text-slate-500 font-medium" data-i18n="comp.from">Od (Send As)</label>
               <select id="comp-from" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1">
                 <option value="alias_main">Jan Kowalski &lt;jan.kowalski@firma.pl&gt;</option>
                 <option value="alias_sales">Jan Kowalski – Handlowy &lt;oferta@firma.pl&gt;</option>
@@ -117,32 +117,32 @@
               </select>
             </div>
             <div>
-              <label for="comp-to" class="text-[10px] text-slate-500 font-medium">Do</label>
+              <label for="comp-to" class="text-[10px] text-slate-500 font-medium" data-i18n="comp.to">Do</label>
               <div class="relative">
                 <input id="comp-to" type="text" autocomplete="off" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1" />
                 <div id="to-suggestions" class="hidden absolute left-0 right-0 top-full mt-0.5 z-20 bg-white border border-slate-300 rounded-md shadow-lg overflow-hidden" role="listbox"></div>
               </div>
             </div>
             <div>
-              <label for="comp-subject" class="text-[10px] text-slate-500 font-medium">Temat</label>
+              <label for="comp-subject" class="text-[10px] text-slate-500 font-medium" data-i18n="comp.subject">Temat</label>
               <input id="comp-subject" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1" />
             </div>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <textarea id="comp-body" rows="10" placeholder="Treść wiadomości..." aria-label="Treść"
+            <textarea id="comp-body" rows="10" data-i18n-placeholder="comp.body.placeholder" placeholder="Treść wiadomości..." data-i18n-aria="comp.body.aria" aria-label="Treść"
               class="w-full text-xs bg-white border border-slate-300 rounded-md p-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"></textarea>
             <div class="bg-white border border-slate-300 rounded-md p-2.5 text-xs overflow-y-auto max-h-60">
-              <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-1">Podgląd stopki (auto-dopasowanie)</div>
+              <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-1" data-i18n="comp.sigPreview">Podgląd stopki (auto-dopasowanie)</div>
               <div id="comp-sig-preview"></div>
             </div>
           </div>
 
           <div class="flex items-center justify-between mt-2.5">
-            <span id="comp-status" class="text-[11px] text-slate-500">Zmiana pola „Od”, „Do” lub akcji przelicza stopkę natychmiast.</span>
+            <span id="comp-status" class="text-[11px] text-slate-500" data-i18n="comp.hint">Zmiana pola „Od”, „Do” lub akcji przelicza stopkę natychmiast.</span>
             <div class="flex items-center gap-2">
-              <button id="btn-inspect-mime" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium">Podejrzyj MIME</button>
-              <button id="btn-send-msg" class="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium shadow-sm">Wyślij (symulacja)</button>
+              <button id="btn-inspect-mime" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium" data-i18n="comp.inspect">Podejrzyj MIME</button>
+              <button id="btn-send-msg" class="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium shadow-sm" data-i18n="comp.send">Wyślij (symulacja)</button>
             </div>
           </div>
         </div>
@@ -153,28 +153,28 @@
     <main id="view-contacts" class="hidden flex-1 flex min-h-0 bg-slate-50">
       <section class="w-96 border-r border-slate-200 bg-white flex flex-col shrink-0">
         <div class="p-2.5 border-b border-slate-200 flex gap-2">
-          <input id="contact-filter" type="search" placeholder="Szukaj kontaktu…" aria-label="Szukaj kontaktu"
+          <input id="contact-filter" type="search" data-i18n-placeholder="ct.search" placeholder="Szukaj kontaktu…" data-i18n-aria="ct.search" aria-label="Szukaj kontaktu"
             class="flex-1 text-xs bg-white border border-slate-300 rounded-md px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500" />
-          <button id="btn-contact-new" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100">Nowy</button>
+          <button id="btn-contact-new" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100" data-i18n="ct.new">Nowy</button>
         </div>
         <ul id="contact-list" class="flex-1 overflow-y-auto divide-y divide-slate-100 text-xs"></ul>
       </section>
       <section class="flex-1 p-5 max-w-xl">
-        <h2 id="contact-form-title" class="text-sm font-semibold text-slate-900 mb-3">Nowy kontakt</h2>
+        <h2 id="contact-form-title" class="text-sm font-semibold text-slate-900 mb-3" data-i18n="ct.formNew">Nowy kontakt</h2>
         <div class="space-y-2.5 text-xs">
-          <div><label for="contact-name" class="block text-[10px] text-slate-500 font-medium">Imię i nazwisko</label>
+          <div><label for="contact-name" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.name">Imię i nazwisko</label>
             <input id="contact-name" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
-          <div><label for="contact-email" class="block text-[10px] text-slate-500 font-medium">Adres e-mail</label>
+          <div><label for="contact-email" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.email">Adres e-mail</label>
             <input id="contact-email" type="email" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
-          <div><label for="contact-note" class="block text-[10px] text-slate-500 font-medium">Notatka</label>
+          <div><label for="contact-note" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.note">Notatka</label>
             <textarea id="contact-note" rows="3" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5"></textarea></div>
           <div class="flex items-center gap-2 pt-1">
-            <button id="btn-contact-save" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium">Zapisz</button>
-            <button id="btn-contact-delete" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-red-50 text-red-700 font-medium hidden">Usuń</button>
+            <button id="btn-contact-save" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" data-i18n="ct.save">Zapisz</button>
+            <button id="btn-contact-delete" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-red-50 text-red-700 font-medium hidden" data-i18n="ct.delete">Usuń</button>
             <span id="contact-status" class="text-[11px] text-slate-500" role="status"></span>
           </div>
         </div>
-        <p class="text-[11px] text-slate-400 mt-5">Podpowiedzi w polu „Do” łączą kontakty z tej księgi z adresami z poczty. Zapisane kontakty są pierwsze i ich nazwa ma pierwszeństwo.</p>
+        <p class="text-[11px] text-slate-400 mt-5" data-i18n="ct.help">Podpowiedzi w polu „Do” łączą kontakty z tej księgi z adresami z poczty. Zapisane kontakty są pierwsze i ich nazwa ma pierwszeństwo.</p>
       </section>
     </main>
 
@@ -182,24 +182,24 @@
     <main id="view-rules" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0">
       <div class="flex items-center justify-between mb-3">
         <div>
-          <h2 class="text-sm font-semibold text-slate-900">Stopki, szablony, reguły i Sorting Office (JSON)</h2>
-          <p class="text-xs text-slate-500">Edytuj reguły na żywo — wygrywa pierwsza pasująca reguła z najwyższym <code class="mono">priority</code>.</p>
+          <h2 class="text-sm font-semibold text-slate-900" data-i18n="rules.title">Stopki, szablony, reguły i Sorting Office (JSON)</h2>
+          <p class="text-xs text-slate-500" data-i18n-html="rules.desc">Edytuj reguły na żywo — wygrywa pierwsza pasująca reguła z najwyższym <code class="mono">priority</code>.</p>
         </div>
         <div class="flex items-center gap-2">
           <span id="rules-error" class="text-xs text-red-600 font-medium hidden"></span>
           <span id="filters-result" class="text-xs text-slate-600"></span>
-          <button id="btn-run-filters" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium">
+          <button id="btn-run-filters" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium" data-i18n="rules.run">
             Uruchom Sorting Office
           </button>
-          <button id="btn-apply-rules" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium">
+          <button id="btn-apply-rules" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium" data-i18n="rules.apply">
             Zastosuj reguły
           </button>
         </div>
       </div>
-      <section class="mb-3 bg-white border border-slate-200 rounded-lg p-3" aria-label="Filtry Sorting Office">
+      <section class="mb-3 bg-white border border-slate-200 rounded-lg p-3" data-i18n-aria="rules.filtersAria" aria-label="Filtry Sorting Office">
         <div class="flex items-center justify-between mb-2">
-          <h3 class="text-xs font-semibold text-slate-800">Filtry Sorting Office (wykonywane w tej kolejności)</h3>
-          <button id="btn-filter-new" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100">＋ Nowy filtr</button>
+          <h3 class="text-xs font-semibold text-slate-800" data-i18n="rules.filtersTitle">Filtry Sorting Office (wykonywane w tej kolejności)</h3>
+          <button id="btn-filter-new" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100" data-i18n="rules.newFilter">＋ Nowy filtr</button>
         </div>
         <ul id="filter-list" class="space-y-2 text-xs max-h-[45vh] overflow-y-auto"></ul>
       </section>
@@ -211,13 +211,13 @@
     <main id="view-mime" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0">
       <div class="flex items-center justify-between mb-3">
         <div>
-          <h2 class="text-sm font-semibold text-slate-900">Inspektor MIME (RFC 5322) &amp; Gmail API base64url</h2>
-          <p class="text-xs text-slate-500">Struktura <code class="mono">multipart/related → multipart/alternative</code> z nagłówkami wątkowania i częścią inline <code class="mono">cid:company_logo</code>.</p>
+          <h2 class="text-sm font-semibold text-slate-900" data-i18n-html="mime.title">Inspektor MIME (RFC 5322) &amp; Gmail API base64url</h2>
+          <p class="text-xs text-slate-500" data-i18n-html="mime.desc">Struktura <code class="mono">multipart/related → multipart/alternative</code> z nagłówkami wątkowania i częścią inline <code class="mono">cid:company_logo</code>.</p>
         </div>
         <div class="flex items-center gap-2">
-          <button id="btn-mime-raw" class="px-3 py-1 rounded bg-slate-800 text-white text-xs font-medium">Surowy MIME</button>
+          <button id="btn-mime-raw" class="px-3 py-1 rounded bg-slate-800 text-white text-xs font-medium" data-i18n="mime.raw">Surowy MIME</button>
           <button id="btn-mime-b64" class="px-3 py-1 rounded bg-white border border-slate-300 text-slate-700 text-xs font-medium">base64url</button>
-          <button id="btn-copy-mime" class="px-3 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium">Kopiuj</button>
+          <button id="btn-copy-mime" class="px-3 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium" data-i18n="mime.copy">Kopiuj</button>
         </div>
       </div>
       <pre id="mime-output" class="flex-1 overflow-auto mono text-xs bg-slate-900 text-slate-100 p-4 rounded-lg border border-slate-700 whitespace-pre-wrap break-all"></pre>
@@ -227,29 +227,29 @@
     <main id="view-accounts" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0 overflow-y-auto">
       <div class="max-w-2xl space-y-4 text-xs">
         <div>
-          <h2 class="text-sm font-semibold text-slate-900">Konto Gmail (IMAP + OAuth)</h2>
-          <p class="text-slate-500 mt-1">Logowanie odbywa się w przeglądarce, hasło nie trafia do BatMail. Token odświeżania jest w Pęku kluczy macOS. Działa tylko w aplikacji, nie w oknie przeglądarki.</p>
+          <h2 class="text-sm font-semibold text-slate-900" data-i18n="acc.title">Konto Gmail (IMAP + OAuth)</h2>
+          <p class="text-slate-500 mt-1" data-i18n="acc.desc">Logowanie odbywa się w przeglądarce, hasło nie trafia do BatMail. Token odświeżania jest w Pęku kluczy macOS. Działa tylko w aplikacji, nie w oknie przeglądarki.</p>
         </div>
         <details class="bg-white border border-slate-200 rounded-lg p-3">
-          <summary class="cursor-pointer font-medium text-slate-700">Jak uzyskać Client ID</summary>
+          <summary class="cursor-pointer font-medium text-slate-700" data-i18n="acc.howTo">Jak uzyskać Client ID</summary>
           <ol class="list-decimal ml-5 mt-2 space-y-1 text-slate-600">
-            <li>W Google Cloud Console utwórz projekt i włącz ekran zgody OAuth (typ „Zewnętrzny”, tryb testowy); dodaj siebie jako użytkownika testowego.</li>
-            <li>Dodaj zakres <code class="mono">https://mail.google.com/</code>.</li>
-            <li>W „Dane logowania” utwórz „Identyfikator klienta OAuth” typu <b>Aplikacja na komputer</b>.</li>
-            <li>Wklej poniżej Client ID (i Client secret, jeśli Google go pokazał).</li>
+            <li data-i18n="acc.step1">W Google Cloud Console utwórz projekt i włącz ekran zgody OAuth (typ „Zewnętrzny”, tryb testowy); dodaj siebie jako użytkownika testowego.</li>
+            <li data-i18n-html="acc.step2">Dodaj zakres <code class="mono">https://mail.google.com/</code>.</li>
+            <li data-i18n-html="acc.step3">W „Dane logowania” utwórz „Identyfikator klienta OAuth” typu <b>Aplikacja na komputer</b>.</li>
+            <li data-i18n="acc.step4">Wklej poniżej Client ID (i Client secret, jeśli Google go pokazał).</li>
           </ol>
         </details>
         <div class="grid grid-cols-[8rem_1fr] gap-2 items-center">
           <label for="gm-client-id" class="text-slate-600">Client ID</label>
           <input id="gm-client-id" type="text" autocomplete="off" spellcheck="false" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
           <label for="gm-client-secret" class="text-slate-600">Client secret</label>
-          <input id="gm-client-secret" type="password" autocomplete="off" placeholder="(bez zmian)" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+          <input id="gm-client-secret" type="password" autocomplete="off" data-i18n-placeholder="acc.secretUnchanged" placeholder="(bez zmian)" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
         </div>
         <div class="flex flex-wrap gap-2">
-          <button id="gm-save" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium">Zapisz ustawienia</button>
-          <button id="gm-connect" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium">Połącz z Gmailem</button>
-          <button id="gm-sync" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium">Synchronizuj</button>
-          <button id="gm-disconnect" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium">Odłącz</button>
+          <button id="gm-save" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="acc.save">Zapisz ustawienia</button>
+          <button id="gm-connect" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" data-i18n="acc.connect">Połącz z Gmailem</button>
+          <button id="gm-sync" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="acc.sync">Synchronizuj</button>
+          <button id="gm-disconnect" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="acc.disconnect">Odłącz</button>
         </div>
         <p id="gm-status" class="text-slate-500" role="status"></p>
       </div>
@@ -258,8 +258,8 @@
     <!-- TAB 4: SQLITE CACHE -->
     <main id="view-sqlite" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0 overflow-y-auto space-y-4">
       <div>
-        <h2 class="text-sm font-semibold text-slate-900">Lokalna baza i kolejka wysyłki</h2>
-        <p class="text-xs text-slate-500">Wiadomości czyta się z lokalnej bazy SQLite (dane demonstracyjne do czasu logowania do Gmaila). „Wyślij” zapisuje zmianę w <code class="mono">outbox_mutations</code>.</p>
+        <h2 class="text-sm font-semibold text-slate-900" data-i18n="sql.title">Lokalna baza i kolejka wysyłki</h2>
+        <p class="text-xs text-slate-500" data-i18n-html="sql.desc">Wiadomości czyta się z lokalnej bazy SQLite (dane demonstracyjne do czasu logowania do Gmaila). „Wyślij” zapisuje zmianę w <code class="mono">outbox_mutations</code>.</p>
       </div>
       <div id="sqlite-tables" class="space-y-4"></div>
     </main>
