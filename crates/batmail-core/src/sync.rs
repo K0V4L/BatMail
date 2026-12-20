@@ -30,6 +30,19 @@ pub trait MailServer {
     ) -> Result<Vec<FetchedMessage>>;
     /// Current flags and labels of messages with `uid <= up_to_uid` (to pick up read/starred/label changes).
     fn fetch_state(&mut self, folder: &str, up_to_uid: u32) -> Result<Vec<GmailMeta>>;
+    /// Adds `\Seen` to these messages on the server. Never deletes or moves anything.
+    fn mark_seen(&mut self, _folder: &str, _uids: &[u32]) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// What a sync may change on the server.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SyncOptions {
+    /// Mark newly downloaded unread messages as read on the server (like Gmail's POP option
+    /// "keep Gmail's copy and mark it as read"). Not applied to the first full download, so an
+    /// existing unread backlog is left as it is.
+    pub mark_seen_on_server: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -38,16 +51,29 @@ pub struct SyncReport {
     pub refreshed: u32,
     pub skipped_unparsable: u32,
     pub uidvalidity_reset: bool,
+    /// Messages marked read on the server by this sync.
+    pub marked_seen: u32,
 }
 
 pub const BATCH: u32 = 200;
 
 /// Incremental sync of one folder (Gmail: `[Gmail]/All Mail`, which holds every message once).
+/// Read-only on the server.
 pub fn sync_folder(
     store: &mut Store,
     server: &mut dyn MailServer,
     account_id: i64,
     folder: &str,
+) -> Result<SyncReport> {
+    sync_folder_with(store, server, account_id, folder, SyncOptions::default())
+}
+
+pub fn sync_folder_with(
+    store: &mut Store,
+    server: &mut dyn MailServer,
+    account_id: i64,
+    folder: &str,
+    opts: SyncOptions,
 ) -> Result<SyncReport> {
     let folder_id = store.ensure_folder(account_id, folder)?;
     let status = server.select(folder)?;
@@ -59,6 +85,10 @@ pub fn sync_folder(
         last_uid = 0;
         report.uidvalidity_reset = true;
     }
+
+    let first_download = last_uid == 0;
+    // (uid, X-GM-MSGID) of new unread messages to mark read on the server.
+    let mut to_mark: Vec<(u32, u64)> = Vec::new();
 
     // Refresh mutable state of what we already have before fetching new mail.
     if last_uid > 0 {
@@ -87,7 +117,12 @@ pub fn sync_folder(
             match parse_message(&f.raw) {
                 Ok(parsed) => {
                     match store.upsert_message(account_id, folder_id, &f.meta, &parsed)? {
-                        Upserted::Inserted(_) => report.added += 1,
+                        Upserted::Inserted(_) => {
+                            report.added += 1;
+                            if opts.mark_seen_on_server && !first_download && !f.meta.seen {
+                                to_mark.push((f.meta.uid, f.meta.gm_msgid));
+                            }
+                        }
                         Upserted::Updated(_) => report.refreshed += 1,
                     }
                 }
@@ -101,6 +136,13 @@ pub fn sync_folder(
         }
     }
     store.set_folder_state(folder_id, status.uidvalidity, last_uid)?;
+    for chunk in to_mark.chunks(BATCH as usize) {
+        let uids: Vec<u32> = chunk.iter().map(|(uid, _)| *uid).collect();
+        server.mark_seen(folder, &uids)?;
+        let ids: Vec<u64> = chunk.iter().map(|(_, id)| *id).collect();
+        store.set_remote_seen(account_id, &ids)?;
+        report.marked_seen += chunk.len() as u32;
+    }
     Ok(report)
 }
 
@@ -144,6 +186,16 @@ pub(crate) mod fake {
                 .filter(|m| m.meta.uid <= up_to_uid)
                 .map(|m| m.meta.clone())
                 .collect())
+        }
+        fn mark_seen(&mut self, _: &str, uids: &[u32]) -> Result<()> {
+            for m in self
+                .messages
+                .iter_mut()
+                .filter(|m| uids.contains(&m.meta.uid))
+            {
+                m.meta.seen = true;
+            }
+            Ok(())
         }
     }
 
@@ -343,5 +395,75 @@ mod tests {
         let msgs = store.thread_messages(acc, 10).unwrap();
         assert_eq!(msgs[0].to, vec!["jan@firma.pl"]);
         assert_eq!(msgs[0].rfc_message_id, "<m1@klient.pl>");
+    }
+
+    #[test]
+    fn new_mail_is_marked_read_on_server_but_stays_unread_here() {
+        let (mut store, acc) = setup();
+        let opts = SyncOptions {
+            mark_seen_on_server: true,
+        };
+        let mut srv = FakeServer {
+            validity: 1,
+            messages: vec![msg(1, 10, "Stara", "treść", &["INBOX"], false)],
+        };
+        // First full download: the existing unread backlog is left alone on the server.
+        let r = sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, opts).unwrap();
+        assert_eq!((r.added, r.marked_seen), (1, 0));
+        assert!(!srv.messages[0].meta.seen);
+
+        srv.messages
+            .push(msg(2, 20, "Nowa", "treść", &["INBOX"], false));
+        srv.messages
+            .push(msg(3, 30, "Już przeczytana", "treść", &["INBOX"], true));
+        let r = sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, opts).unwrap();
+        assert_eq!((r.added, r.marked_seen), (2, 1));
+        assert!(srv.messages[1].meta.seen, "new mail marked read on Gmail");
+        assert_eq!(srv.messages.len(), 3, "nothing removed from the server");
+        // Locally both unread messages are still unread, also after the next refresh.
+        let r = sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, opts).unwrap();
+        assert_eq!(r.marked_seen, 0);
+        assert_eq!(
+            store.unread_counts(acc).unwrap(),
+            vec![("INBOX".to_string(), 2)]
+        );
+
+        // A change made on Gmail later is still copied here.
+        srv.messages[1].meta.seen = false;
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        srv.messages[1].meta.seen = true;
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        assert_eq!(
+            store.unread_counts(acc).unwrap(),
+            vec![("INBOX".to_string(), 1)]
+        );
+    }
+
+    #[test]
+    fn local_read_state_survives_a_sync_without_server_changes() {
+        let (mut store, acc) = setup();
+        let mut srv = FakeServer {
+            validity: 1,
+            messages: vec![msg(1, 10, "Temat", "treść", &["INBOX"], false)],
+        };
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        let id = store.list_messages(acc, "INBOX", None, 10).unwrap()[0].id;
+        store.set_seen(id, true).unwrap();
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        assert!(store.unread_counts(acc).unwrap().is_empty());
+    }
+
+    #[test]
+    fn default_sync_never_changes_the_server() {
+        let (mut store, acc) = setup();
+        let mut srv = FakeServer {
+            validity: 1,
+            messages: vec![msg(1, 10, "A", "a", &["INBOX"], false)],
+        };
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        srv.messages.push(msg(2, 20, "B", "b", &["INBOX"], false));
+        let r = sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        assert_eq!(r.marked_seen, 0);
+        assert!(srv.messages.iter().all(|m| !m.meta.seen));
     }
 }

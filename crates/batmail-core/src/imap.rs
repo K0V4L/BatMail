@@ -538,6 +538,22 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
         Ok(Vec::new())
     }
 
+    /// `UID STORE +FLAGS.SILENT (\Seen)`: only adds the read flag; BatMail never sends
+    /// EXPUNGE, MOVE or a `\Deleted` flag, so mail always stays on Gmail.
+    fn mark_seen(&mut self, folder: &str, uids: &[u32]) -> Result<()> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        self.ensure_selected(folder)?;
+        let set = uids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        self.command(&format!("UID STORE {set} +FLAGS.SILENT (\\Seen)"))
+            .map(|_| ())
+    }
+
     fn fetch_state(&mut self, folder: &str, up_to_uid: u32) -> Result<Vec<GmailMeta>> {
         if up_to_uid == 0 {
             return Ok(Vec::new());
@@ -658,6 +674,22 @@ mod tests {
             s,
             "dXNlcj1zb21ldXNlckBleGFtcGxlLmNvbQFhdXRoPUJlYXJlciB5YTI5LnZGOWRmdDRxbVRjMk52YjNSbGNrQmhkSFJoZG1semRHRXVZMjl0Q2cBAQ=="
         );
+    }
+
+    #[test]
+    fn mark_seen_only_adds_the_flag() {
+        let mut c = ImapClient::new(scripted(
+            "* OK ready\r\n* OK [UIDVALIDITY 5] v\r\n* OK [UIDNEXT 9] n\r\nA1 OK selected\r\nA2 OK stored\r\n",
+        ))
+        .unwrap();
+        c.mark_seen("[Gmail]/All Mail", &[3, 7]).unwrap();
+        c.mark_seen("[Gmail]/All Mail", &[]).unwrap();
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        assert_eq!(
+            out,
+            "A1 SELECT \"[Gmail]/All Mail\"\r\nA2 UID STORE 3,7 +FLAGS.SILENT (\\Seen)\r\n"
+        );
+        assert!(!out.contains("EXPUNGE") && !out.contains("Deleted"));
     }
 
     #[test]

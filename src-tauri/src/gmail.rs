@@ -9,13 +9,13 @@ use batmail_core::{
     oauth::{self, ClientConfig, UreqHttp},
     smtp::{self, Draft, SendFailure},
     store::Store,
-    sync::{sync_folder, MailServer},
+    sync::{sync_folder_with, MailServer, SyncOptions},
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[derive(Serialize, Deserialize, Default, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 struct Settings {
     #[serde(default)]
     client_id: String,
@@ -23,6 +23,24 @@ struct Settings {
     client_secret: String,
     #[serde(default)]
     email: String,
+    /// Mark newly downloaded mail as read on Gmail (on unless the user turns it off).
+    #[serde(default = "yes")]
+    mark_seen_on_server: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            client_id: String::new(),
+            client_secret: String::new(),
+            email: String::new(),
+            mark_seen_on_server: true,
+        }
+    }
 }
 
 fn settings_path(dir: &Path) -> PathBuf {
@@ -109,6 +127,7 @@ pub struct GmailStatus {
     has_secret: bool,
     email: String,
     connected: bool,
+    mark_seen_on_server: bool,
 }
 
 pub fn status(dir: &Path) -> GmailStatus {
@@ -119,7 +138,14 @@ pub fn status(dir: &Path) -> GmailStatus {
         has_secret: !s.client_secret.is_empty(),
         email: s.email,
         connected,
+        mark_seen_on_server: s.mark_seen_on_server,
     }
+}
+
+pub fn set_mark_seen_on_server(dir: &Path, on: bool) -> Result<(), String> {
+    let mut s = load(dir);
+    s.mark_seen_on_server = on;
+    save(dir, &s)
 }
 
 /// An empty secret keeps the stored one; `clear_secret` removes it.
@@ -167,6 +193,7 @@ pub fn restore_settings(dir: &Path, json: &str) -> Result<(), String> {
             client_id: backup.client_id,
             client_secret,
             email: backup.email,
+            mark_seen_on_server: current.mark_seen_on_server,
         },
     )
 }
@@ -248,6 +275,7 @@ pub struct SyncSummary {
     added: u32,
     refreshed: u32,
     skipped: u32,
+    marked_seen: u32,
 }
 
 #[derive(Serialize)]
@@ -439,14 +467,23 @@ pub fn sync(dir: &Path) -> Result<SyncSummary, String> {
     let account = store
         .ensure_account(&s.email, "")
         .map_err(|e| e.to_string())?;
-    let report =
-        sync_folder(&mut store, &mut client, account, &folder).map_err(|e| e.to_string())?;
+    let report = sync_folder_with(
+        &mut store,
+        &mut client,
+        account,
+        &folder,
+        SyncOptions {
+            mark_seen_on_server: s.mark_seen_on_server,
+        },
+    )
+    .map_err(|e| e.to_string())?;
     let _ = client.logout();
     Ok(SyncSummary {
         folder,
         added: report.added,
         refreshed: report.refreshed,
         skipped: report.skipped_unparsable,
+        marked_seen: report.marked_seen,
     })
 }
 
@@ -540,10 +577,29 @@ mod tests {
     }
 
     #[test]
+    fn marking_read_on_gmail_is_on_by_default_and_can_be_turned_off() {
+        let d = tmp().join("mark-seen");
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(status(&d).mark_seen_on_server);
+        // Settings saved before the option existed keep it on.
+        std::fs::write(settings_path(&d), r#"{"client_id":"x","email":""}"#).unwrap();
+        assert!(status(&d).mark_seen_on_server);
+        set_mark_seen_on_server(&d, false).unwrap();
+        assert!(!status(&d).mark_seen_on_server);
+        save_settings(&d, "y", "", false).unwrap();
+        assert!(
+            !status(&d).mark_seen_on_server,
+            "kept when other settings change"
+        );
+    }
+
+    #[test]
     fn sending_requires_the_connected_account_and_sender() {
         let d = tmp();
-        let mut settings = Settings::default();
-        settings.email = "owner@example.org".into();
+        let settings = Settings {
+            email: "owner@example.org".into(),
+            ..Settings::default()
+        };
         save(&d, &settings).unwrap();
         let store = Store::open(d.join("batmail.sqlite")).unwrap();
         let owner = store.ensure_account("owner@example.org", "").unwrap();

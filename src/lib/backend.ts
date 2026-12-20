@@ -73,9 +73,10 @@ const tauriBackend: Backend = {
 /** Gmail login and sync exist only in the app (Rust core); a browser has nothing to connect to. */
 const noGmail = (): never => { throw new Error(t("be.onlyAppGmail")); };
 export const gmail = {
-  status: (): Promise<GmailStatus> => (isTauri() ? invoke("gmail_status") : Promise.resolve({ client_id: "", has_secret: false, email: "", connected: false })),
+  status: (): Promise<GmailStatus> => (isTauri() ? invoke("gmail_status") : Promise.resolve({ client_id: "", has_secret: false, email: "", connected: false, mark_seen_on_server: true })),
   saveSettings: (clientId: string, clientSecret: string, clearSecret: boolean): Promise<void> =>
     isTauri() ? invoke("gmail_save_settings", { clientId, clientSecret, clearSecret }) : noGmail(),
+  setMarkSeen: (on: boolean): Promise<void> => (isTauri() ? invoke("gmail_set_mark_seen", { on }) : noGmail()),
   connect: (): Promise<string> => (isTauri() ? invoke("gmail_connect") : noGmail()),
   disconnect: (): Promise<void> => (isTauri() ? invoke("gmail_disconnect") : noGmail()),
   sync: (): Promise<SyncSummary> => (isTauri() ? invoke("gmail_sync") : noGmail()),
