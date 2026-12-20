@@ -139,6 +139,38 @@ pub fn save_settings(
     save(dir, &s)
 }
 
+/// Account settings for a backup: the client id and address, never the secret or the token.
+pub fn backup_settings(dir: &Path) -> String {
+    let s = load(dir);
+    serde_json::json!({ "client_id": s.client_id, "email": s.email }).to_string()
+}
+
+/// Puts back the settings of a backup. The client secret is kept only for the same client id;
+/// the refresh token stays wherever it is (the Keychain), so on the same Mac the account
+/// stays connected, elsewhere it needs signing in again.
+pub fn restore_settings(dir: &Path, json: &str) -> Result<(), String> {
+    let Ok(backup) = serde_json::from_str::<Settings>(json) else {
+        return Ok(());
+    };
+    if backup.client_id.trim().is_empty() {
+        return Ok(());
+    }
+    let current = load(dir);
+    let client_secret = if current.client_id == backup.client_id {
+        current.client_secret
+    } else {
+        String::new()
+    };
+    save(
+        dir,
+        &Settings {
+            client_id: backup.client_id,
+            client_secret,
+            email: backup.email,
+        },
+    )
+}
+
 fn client_config(s: &Settings) -> ClientConfig {
     ClientConfig {
         client_id: s.client_id.clone(),
@@ -431,6 +463,36 @@ mod tests {
         save_settings(&d, "abc.apps.googleusercontent.com", "", true).unwrap();
         assert!(!status(&d).has_secret);
         std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn backup_settings_leave_the_secret_out() {
+        let dir = tmp();
+        save_settings(&dir, "id-1", "s3cret", false).unwrap();
+        let json = backup_settings(&dir);
+        assert!(!json.contains("s3cret"));
+        restore_settings(&dir, &json).unwrap();
+        assert_eq!(
+            load(&dir).client_secret,
+            "s3cret",
+            "same client keeps its secret"
+        );
+        restore_settings(&dir, r#"{"client_id":"id-2","email":"a@b.c"}"#).unwrap();
+        let s = load(&dir);
+        assert_eq!(
+            (
+                s.client_id.as_str(),
+                s.email.as_str(),
+                s.client_secret.as_str()
+            ),
+            ("id-2", "a@b.c", "")
+        );
+        restore_settings(&dir, "{}").unwrap();
+        assert_eq!(
+            load(&dir).client_id,
+            "id-2",
+            "an empty backup keeps the current settings"
+        );
     }
 
     #[test]

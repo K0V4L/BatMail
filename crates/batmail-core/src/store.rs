@@ -94,10 +94,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-const SCHEMA_VERSION: i64 = 6;
+pub(crate) const SCHEMA_VERSION: i64 = 6;
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -873,7 +873,9 @@ impl Store {
              WHERE a.message_id = ?1 AND m.account_id = ?2 AND a.content IS NOT NULL ORDER BY a.id",
         )?;
         let rows = stmt
-            .query_map(params![message_id, account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map(params![message_id, account_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }

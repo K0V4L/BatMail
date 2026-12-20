@@ -41,11 +41,17 @@ fn raw(
 fn with_attachments(plain: Vec<u8>, files: &[(&str, &str, &[u8])]) -> Vec<u8> {
     use base64::Engine;
     let text = String::from_utf8(plain).expect("demo data is UTF-8");
-    let (headers, body) = text.split_once("Content-Type: text/plain; charset=UTF-8\r\n\r\n").expect("raw() layout");
+    let (headers, body) = text
+        .split_once("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
+        .expect("raw() layout");
     let mut s = format!("{headers}MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"demo-boundary\"\r\n\r\n--demo-boundary\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{body}");
     for (name, ct, data) in files {
         let b64 = base64::engine::general_purpose::STANDARD.encode(data);
-        let wrapped: Vec<&str> = b64.as_bytes().chunks(76).map(|c| std::str::from_utf8(c).unwrap()).collect();
+        let wrapped: Vec<&str> = b64
+            .as_bytes()
+            .chunks(76)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
         s.push_str(&format!("--demo-boundary\r\nContent-Type: {ct}; name=\"{name}\"\r\nContent-Disposition: attachment; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n", wrapped.join("\r\n")));
     }
     s.push_str("--demo-boundary--\r\n");
@@ -66,7 +72,8 @@ th{background:#eef3f8}.sum{font-weight:bold;text-align:right}</style></head>
 <script>document.body.append("Ten skrypt nie powinien się wykonać w podglądzie.")</script>
 </body></html>"#;
 
-const DEMO_NOTE_TXT: &str = "Uwagi do faktury 12/2026\n\n- płatność przelewem\n- w tytule podaj numer faktury\n";
+const DEMO_NOTE_TXT: &str =
+    "Uwagi do faktury 12/2026\n\n- płatność przelewem\n- w tytule podaj numer faktury\n";
 
 /// 16×16 PNG (blue square), the smallest picture that shows image preview works.
 const DEMO_PNG: &[u8] = &[
@@ -176,21 +183,53 @@ mod tests {
         let names: Vec<_> = list.items.iter().map(|a| a.filename.as_str()).collect();
         assert_eq!(names, ["Faktura_12_2026.html", "uwagi.txt", "logo.png"]);
         assert!(list.items.iter().all(|a| a.available && !a.risky));
-        let (name, ct, bytes) = store.attachment_file(acc, list.items[0].id).unwrap().unwrap();
+        let (name, ct, bytes) = store
+            .attachment_file(acc, list.items[0].id)
+            .unwrap()
+            .unwrap();
         assert_eq!(name, "Faktura_12_2026.html");
         assert!(ct.starts_with("text/html"));
         assert_eq!(bytes, DEMO_INVOICE_HTML.as_bytes());
-        assert_eq!(store.attachment_file(acc, list.items[2].id).unwrap().unwrap().2, DEMO_PNG);
-        assert!(store.attachment_file(other, list.items[0].id).unwrap().is_none());
-        assert_eq!(store.message_attachment_files(acc, invoice.id).unwrap().len(), 3);
-        assert!(store.message_attachment_files(other, invoice.id).unwrap().is_empty());
+        assert_eq!(
+            store
+                .attachment_file(acc, list.items[2].id)
+                .unwrap()
+                .unwrap()
+                .2,
+            DEMO_PNG
+        );
+        assert!(store
+            .attachment_file(other, list.items[0].id)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store
+                .message_attachment_files(acc, invoice.id)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(store
+            .message_attachment_files(other, invoice.id)
+            .unwrap()
+            .is_empty());
 
-        assert!(!store.delete_attachment_content(other, list.items[1].id).unwrap());
-        assert!(store.delete_attachment_content(acc, list.items[1].id).unwrap());
+        assert!(!store
+            .delete_attachment_content(other, list.items[1].id)
+            .unwrap());
+        assert!(store
+            .delete_attachment_content(acc, list.items[1].id)
+            .unwrap());
         let after = store.attachments(acc, invoice.id).unwrap().unwrap();
         assert!(!after.items[1].available);
         assert!(after.items[0].available);
-        assert_eq!(store.message_attachment_files(acc, invoice.id).unwrap().len(), 2);
+        assert_eq!(
+            store
+                .message_attachment_files(acc, invoice.id)
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]

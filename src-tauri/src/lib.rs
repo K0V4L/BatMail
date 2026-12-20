@@ -1,4 +1,5 @@
 use batmail_core::{
+    backup::{self, BackupInfo, Extras},
     demo::{DemoServer, ALL_MAIL, DEMO_ACCOUNT},
     filters::Filter,
     import::{import_into, ImportReport},
@@ -297,10 +298,16 @@ async fn open_attachment(app: tauri::AppHandle, id: i64, confirmed: bool) -> Cmd
         #[cfg(target_os = "macos")]
         {
             quarantine(&path);
-            std::process::Command::new("/usr/bin/open").arg(&path).status().map_err(err)?;
+            std::process::Command::new("/usr/bin/open")
+                .arg(&path)
+                .status()
+                .map_err(err)?;
         }
         #[cfg(not(target_os = "macos"))]
-        std::process::Command::new("xdg-open").arg(&path).spawn().map_err(err)?;
+        std::process::Command::new("xdg-open")
+            .arg(&path)
+            .spawn()
+            .map_err(err)?;
         Ok(())
     })
     .await
@@ -514,7 +521,7 @@ fn gmail_save_settings(
 async fn gmail_connect(app: tauri::AppHandle) -> CmdResult<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let mut own = Store::open(state.data_dir.join("batmail.sqlite")).map_err(err)?;
+        let mut own = Store::open(db_path(&state.data_dir)).map_err(err)?;
         gmail::connect(&state.data_dir, &mut own)
     })
     .await
@@ -536,6 +543,120 @@ async fn gmail_sync(app: tauri::AppHandle) -> CmdResult<gmail::SyncSummary> {
     .map_err(err)?
 }
 
+// ---------- backup (Tools > Backup / Restore in The Bat!) ----------
+
+fn db_path(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("batmail.sqlite")
+}
+
+/// Asks where to save and writes the backup. `None` when the user cancels.
+#[tauri::command]
+async fn create_backup(
+    app: tauri::AppHandle,
+    file_name: String,
+    ui_settings: String,
+) -> CmdResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = app
+            .dialog()
+            .file()
+            .add_filter("BatMail", &[backup::EXTENSION])
+            .set_file_name(batmail_core::attachments::safe_filename(&file_name))
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let mut path = path.into_path().map_err(err)?;
+        if path.extension().and_then(|e| e.to_str()) != Some(backup::EXTENSION) {
+            path.set_extension(backup::EXTENSION);
+        }
+        let state = app.state::<AppState>();
+        let extras = Extras {
+            ui_settings,
+            account_settings: gmail::backup_settings(&state.data_dir),
+        };
+        let version = app.package_info().version.to_string();
+        let store = state.store.lock().map_err(err)?;
+        backup::create(&store, &path, &extras, &version).map_err(err)?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[derive(Serialize)]
+struct PickedBackup {
+    path: String,
+    info: BackupInfo,
+}
+
+/// Lets the user choose a backup and checks it; nothing is restored yet.
+#[tauri::command]
+async fn pick_backup(app: tauri::AppHandle) -> CmdResult<Option<PickedBackup>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = app
+            .dialog()
+            .file()
+            .add_filter("BatMail", &[backup::EXTENSION])
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let path = path.into_path().map_err(err)?;
+        let info = backup::inspect(&path).map_err(err)?;
+        Ok(Some(PickedBackup {
+            path: path.display().to_string(),
+            info,
+        }))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[derive(Serialize)]
+struct Restored {
+    ui_settings: String,
+    previous: Option<String>,
+}
+
+/// Replaces the mailbox with the backup; the old database is kept as `.before-restore`.
+#[tauri::command]
+async fn restore_backup(app: tauri::AppHandle, path: String) -> CmdResult<Restored> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let live = db_path(&state.data_dir);
+        let staging = state.data_dir.join("batmail.restore.sqlite");
+        let (_, extras) =
+            backup::prepare_restore(std::path::Path::new(&path), &staging).map_err(err)?;
+        let mut store = state.store.lock().map_err(err)?;
+        // Close the live database so its WAL is folded back in before the file is moved.
+        drop(std::mem::replace(
+            &mut *store,
+            Store::open_in_memory().map_err(err)?,
+        ));
+        let swapped = backup::swap_in(&staging, &live);
+        *store = Store::open(&live).map_err(err)?;
+        let previous = swapped.map_err(err)?;
+        let accounts = store.list_accounts().map_err(err)?;
+        let mut active = state.account_id.lock().map_err(err)?;
+        if !accounts.iter().any(|a| a.id == *active) {
+            *active = match accounts.first() {
+                Some(a) => a.id,
+                None => store
+                    .ensure_account(DEMO_ACCOUNT, "Jan Kowalski")
+                    .map_err(err)?,
+            };
+        }
+        gmail::restore_settings(&state.data_dir, &extras.account_settings)?;
+        Ok(Restored {
+            ui_settings: extras.ui_settings,
+            previous: previous.map(|p| p.display().to_string()),
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -547,7 +668,7 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             // Copies of attachments opened in other apps are only needed while they are open.
             let _ = std::fs::remove_dir_all(opened_dir(&dir));
-            let mut store = Store::open(dir.join("batmail.sqlite"))?;
+            let mut store = Store::open(db_path(&dir))?;
             let account_id = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski")?;
             if store.message_count()? == 0 {
                 // First run: fill the cache with the demo mailbox through the regular sync path.
@@ -593,7 +714,10 @@ pub fn run() {
             gmail_save_settings,
             gmail_connect,
             gmail_disconnect,
-            gmail_sync
+            gmail_sync,
+            create_backup,
+            pick_backup,
+            restore_backup
         ])
         .run(tauri::generate_context!())
         .expect("error while running BatMail");

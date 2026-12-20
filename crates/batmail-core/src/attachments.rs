@@ -28,16 +28,67 @@ pub fn safe_filename(name: &str) -> String {
 /// Extensions that run code when opened (macOS first, plus common cross-platform ones). Opening
 /// such a file from mail needs an explicit confirmation, like The Bat!'s warning.
 const RISKY_EXTENSIONS: &[&str] = &[
-    "app", "command", "tool", "sh", "bash", "zsh", "csh", "ksh", "pkg", "mpkg", "dmg", "scpt",
-    "scptd", "applescript", "workflow", "action", "terminal", "jar", "py", "pl", "rb", "php",
-    "js", "jse", "vbs", "vbe", "wsf", "ps1", "bat", "cmd", "com", "exe", "msi", "scr", "pif",
-    "cpl", "hta", "lnk", "reg", "inf", "url", "webloc", "fileloc", "inetloc", "dylib", "kext",
-    "prefpane", "saver", "plugin", "iso", "img", "docm", "xlsm", "pptm",
+    "app",
+    "command",
+    "tool",
+    "sh",
+    "bash",
+    "zsh",
+    "csh",
+    "ksh",
+    "pkg",
+    "mpkg",
+    "dmg",
+    "scpt",
+    "scptd",
+    "applescript",
+    "workflow",
+    "action",
+    "terminal",
+    "jar",
+    "py",
+    "pl",
+    "rb",
+    "php",
+    "js",
+    "jse",
+    "vbs",
+    "vbe",
+    "wsf",
+    "ps1",
+    "bat",
+    "cmd",
+    "com",
+    "exe",
+    "msi",
+    "scr",
+    "pif",
+    "cpl",
+    "hta",
+    "lnk",
+    "reg",
+    "inf",
+    "url",
+    "webloc",
+    "fileloc",
+    "inetloc",
+    "dylib",
+    "kext",
+    "prefpane",
+    "saver",
+    "plugin",
+    "iso",
+    "img",
+    "docm",
+    "xlsm",
+    "pptm",
 ];
 
 /// True when opening the attachment could run code (by extension, or by an executable MIME type).
 pub fn is_risky(filename: &str, content_type: &str) -> bool {
-    let ext = filename.rsplit_once('.').map(|(_, e)| e.trim().to_ascii_lowercase());
+    let ext = filename
+        .rsplit_once('.')
+        .map(|(_, e)| e.trim().to_ascii_lowercase());
     let ct = content_type.to_ascii_lowercase();
     ext.is_some_and(|e| RISKY_EXTENSIONS.contains(&e.as_str()))
         || ct.contains("executable")
