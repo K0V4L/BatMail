@@ -68,6 +68,19 @@ export const gmail = {
   retry: (id: number): Promise<DeliveryResult> => isTauri() ? invoke("retry_gmail", { id }) : noGmail(),
 };
 
+export interface BackupInfo { created_at: number; app_version: string; accounts: number; messages: number; contacts: number }
+export interface PickedBackup { path: string; info: BackupInfo }
+export interface RestoredBackup { ui_settings: string; previous: string | null }
+
+/** Backup and restore copy the app's database file, so they exist only in the app. */
+const noBackup = (): never => { throw new Error(t("be.onlyAppBackup")); };
+export const backups = {
+  create: (fileName: string, uiSettings: string): Promise<string | null> =>
+    isTauri() ? invoke("create_backup", { fileName, uiSettings }) : noBackup(),
+  pick: (): Promise<PickedBackup | null> => (isTauri() ? invoke("pick_backup") : noBackup()),
+  restore: (path: string): Promise<RestoredBackup> => (isTauri() ? invoke("restore_backup", { path }) : noBackup()),
+};
+
 export const backend: Backend = isTauri() ? tauriBackend : mockBackend;
 
 /** Rust engine inside the app; TypeScript fallback in a plain browser. */
