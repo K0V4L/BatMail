@@ -14,6 +14,14 @@ export interface Backend {
   listAttachments(id: number): Promise<AttachmentList | null>;
   saveAttachment(id: number): Promise<boolean>;
   recoverAttachments(id: number): Promise<void>;
+  /** Bytes of one attachment, for the preview. */
+  attachmentBytes(id: number): Promise<Uint8Array>;
+  /** Opens the attachment in the default app; `confirmed` after the warning for risky files. */
+  openAttachment(id: number, confirmed: boolean): Promise<void>;
+  /** Asks for a folder and saves all attachments of the message there; 0 when cancelled. */
+  saveAllAttachments(messageId: number): Promise<number>;
+  /** Removes the local copy of an attachment (the message on the server is not changed). */
+  deleteAttachment(id: number): Promise<void>;
   setMessageSeen(id: number, seen: boolean): Promise<void>;
   setMessageStarred(id: number, starred: boolean): Promise<void>;
   setMessageParked(id: number, parked: boolean): Promise<void>;
@@ -38,6 +46,10 @@ const tauriBackend: Backend = {
   listAttachments: (messageId) => invoke("list_attachments", { messageId }),
   saveAttachment: (id) => invoke("save_attachment", { id }),
   recoverAttachments: (messageId) => invoke("recover_attachments", { messageId }),
+  attachmentBytes: async (id) => new Uint8Array(await invoke<ArrayBuffer>("attachment_bytes", { id })),
+  openAttachment: (id, confirmed) => invoke("open_attachment", { id, confirmed }),
+  saveAllAttachments: (messageId) => invoke("save_all_attachments", { messageId }),
+  deleteAttachment: (id) => invoke("delete_attachment", { id }),
   setMessageSeen: (id, seen) => invoke("set_message_seen", { id, seen }),
   setMessageStarred: (id, starred) => invoke("set_message_starred", { id, starred }),
   setMessageParked: (id, parked) => invoke("set_message_parked", { id, parked }),

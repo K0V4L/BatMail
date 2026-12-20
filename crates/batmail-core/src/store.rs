@@ -169,6 +169,8 @@ pub struct AttachmentInfo {
     pub content_type: String,
     pub size: i64,
     pub available: bool,
+    /// Opening it could run code; the UI asks before opening.
+    pub risky: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -822,9 +824,16 @@ impl Store {
                     content_type: r.get(2)?,
                     size: r.get(3)?,
                     available: r.get(4)?,
+                    risky: false,
                 })
             })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|mut a| {
+                a.risky = crate::attachments::is_risky(&a.filename, &a.content_type);
+                a
+            })
+            .collect();
         Ok(Some(AttachmentList { state, items }))
     }
 
@@ -838,6 +847,49 @@ impl Store {
              WHERE a.id = ?1 AND m.account_id = ?2 AND a.content IS NOT NULL",
             params![attachment_id, account_id], |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?)
+    }
+
+    /// Filename, MIME type and bytes of one attachment, for preview and opening.
+    pub fn attachment_file(
+        &self,
+        account_id: i64,
+        attachment_id: i64,
+    ) -> Result<Option<(String, String, Vec<u8>)>> {
+        Ok(self.conn.query_row(
+            "SELECT a.filename, a.content_type, a.content FROM message_attachments a JOIN messages m ON m.id = a.message_id
+             WHERE a.id = ?1 AND m.account_id = ?2 AND a.content IS NOT NULL",
+            params![attachment_id, account_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?)
+    }
+
+    /// All stored attachments of one message (filename, bytes), for "Save all".
+    pub fn message_attachment_files(
+        &self,
+        account_id: i64,
+        message_id: i64,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.filename, a.content FROM message_attachments a JOIN messages m ON m.id = a.message_id
+             WHERE a.message_id = ?1 AND m.account_id = ?2 AND a.content IS NOT NULL ORDER BY a.id",
+        )?;
+        let rows = stmt
+            .query_map(params![message_id, account_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Drops the local copy of an attachment (The Bat!'s "Delete attachment"). The entry stays in
+    /// the list as unavailable; the message on the server is not changed. Returns false when the
+    /// attachment does not belong to the account.
+    pub fn delete_attachment_content(&self, account_id: i64, attachment_id: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE message_attachments SET content = NULL
+             WHERE id = ?1 AND message_id IN (SELECT id FROM messages WHERE account_id = ?2)",
+            params![attachment_id, account_id],
+        )?;
+        Ok(n > 0)
     }
 
     pub fn attachment_source(

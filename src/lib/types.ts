@@ -87,7 +87,7 @@ export interface SendDraft {
   attachments: { filename: string; content_type: string; content_base64: string }[];
 }
 export interface DeliveryResult { id: number; status: string; error: string }
-export interface AttachmentInfo { id: number; filename: string; content_type: string; size: number; available: boolean }
+export interface AttachmentInfo { id: number; filename: string; content_type: string; size: number; available: boolean; risky: boolean }
 export interface AttachmentList { state: string; items: AttachmentInfo[] }
 export interface ImportReport { found: number; added: number; duplicates: number; skipped: number }
 export interface Contact { name: string; email: string; count: number; saved: boolean }

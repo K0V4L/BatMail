@@ -55,3 +55,18 @@ body {
   color: var(--color-slate-800);
 }
 .update-dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+
+/* Pasek załączników (The Bat!: ikony plików pod nagłówkiem wiadomości) */
+.att-bar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 4px 0 6px; border-bottom: 1px solid var(--color-slate-100); }
+.att-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 18rem; padding: 2px 8px; border: 1px solid var(--color-slate-200); border-radius: 4px; background: var(--color-slate-50); color: var(--color-slate-800); cursor: default; user-select: none; }
+.att-chip:hover { border-color: var(--color-slate-300); }
+.att-chip.selected { border-color: #3d7bd9; background: #264f78; color: #fff; }
+.att-chip.selected .att-size { color: #cfe0f5; }
+.att-chip.unavailable { opacity: .55; }
+.att-chip .att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-size { color: var(--color-slate-500); white-space: nowrap; }
+.att-tool { padding: 1px 8px; border: 1px solid var(--color-slate-200); border-radius: 3px; color: var(--color-slate-700); }
+.att-tool:hover { background: var(--color-slate-100); }
+.att-frame { width: 100%; height: 60vh; border: 0; background: #fff; }
+.att-image { max-width: 100%; max-height: 60vh; margin: 8px auto; display: block; image-rendering: auto; }
+.att-text { white-space: pre-wrap; font-family: ui-monospace, Menlo, monospace; font-size: 11px; padding: 8px; max-height: 60vh; color: var(--color-slate-800); }

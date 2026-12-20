@@ -36,6 +36,54 @@ fn raw(
     s.into_bytes()
 }
 
+/// Same as [`raw`] with the body in a multipart/mixed message and the given attachments
+/// (filename, MIME type, bytes), base64 encoded.
+fn with_attachments(plain: Vec<u8>, files: &[(&str, &str, &[u8])]) -> Vec<u8> {
+    use base64::Engine;
+    let text = String::from_utf8(plain).expect("demo data is UTF-8");
+    let (headers, body) = text
+        .split_once("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
+        .expect("raw() layout");
+    let mut s = format!("{headers}MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"demo-boundary\"\r\n\r\n--demo-boundary\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{body}");
+    for (name, ct, data) in files {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(data);
+        let wrapped: Vec<&str> = b64
+            .as_bytes()
+            .chunks(76)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
+        s.push_str(&format!("--demo-boundary\r\nContent-Type: {ct}; name=\"{name}\"\r\nContent-Disposition: attachment; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n", wrapped.join("\r\n")));
+    }
+    s.push_str("--demo-boundary--\r\n");
+    s.into_bytes()
+}
+
+const DEMO_INVOICE_HTML: &str = r#"<!DOCTYPE html>
+<html lang="pl"><head><meta charset="utf-8"><title>Faktura VAT 12/2026</title>
+<style>body{font-family:-apple-system,Helvetica,sans-serif;color:#222;margin:24px}h1{font-size:20px}
+table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:6px 8px;text-align:left}
+th{background:#eef3f8}.sum{font-weight:bold;text-align:right}</style></head>
+<body><h1>Faktura VAT nr 12/2026</h1>
+<p>Sprzedawca: Biuro Rachunkowe, ul. Przykładowa 1, 00-001 Warszawa<br>Nabywca: Jan Kowalski, Firma</p>
+<table><tr><th>Usługa</th><th>Ilość</th><th>Netto</th><th>VAT</th><th>Brutto</th></tr>
+<tr><td>Obsługa księgowa — grudzień 2026</td><td>1</td><td>800,00 zł</td><td>23%</td><td>984,00 zł</td></tr>
+<tr><td colspan="4" class="sum">Razem do zapłaty</td><td class="sum">984,00 zł</td></tr></table>
+<p>Termin płatności: 14 dni. <img src="https://example.invalid/tracker.png" alt="(zdalny obrazek zablokowany)"></p>
+<script>document.body.append("Ten skrypt nie powinien się wykonać w podglądzie.")</script>
+</body></html>"#;
+
+const DEMO_NOTE_TXT: &str =
+    "Uwagi do faktury 12/2026\n\n- płatność przelewem\n- w tytule podaj numer faktury\n";
+
+/// 16×16 PNG (blue square), the smallest picture that shows image preview works.
+const DEMO_PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x10, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x91, 0x68,
+    0x36, 0x00, 0x00, 0x00, 0x16, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xb0, 0x6e, 0xfa, 0x46,
+    0x12, 0x62, 0x18, 0xd5, 0x30, 0xaa, 0x61, 0xf8, 0x6a, 0x00, 0x00, 0x87, 0x07, 0xb3, 0x10, 0xb6,
+    0x9f, 0xfd, 0x97, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
 fn meta(uid: u32, thrid: u64, labels: &[&str], seen: bool, starred: bool) -> GmailMeta {
     GmailMeta {
         uid,
@@ -64,8 +112,11 @@ impl MailServer for DemoServer {
             },
             FetchedMessage {
                 meta: meta(2, 102, &["INBOX", "Faktury"], true, false),
-                raw: raw("inv102@ksiegowosc.pl", "Sat, 19 Dec 2026 11:05:00 +0100", "Biuro Rachunkowe <faktury@ksiegowosc.pl>", DEMO_ACCOUNT, None, "Faktura VAT 12/2026", None,
+                raw: with_attachments(raw("inv102@ksiegowosc.pl", "Sat, 19 Dec 2026 11:05:00 +0100", "Biuro Rachunkowe <faktury@ksiegowosc.pl>", DEMO_ACCOUNT, None, "Faktura VAT 12/2026", None,
                     "W załączeniu przesyłamy fakturę za grudzień. Termin płatności: 14 dni."),
+                    &[("Faktura_12_2026.html", "text/html; charset=UTF-8", DEMO_INVOICE_HTML.as_bytes()),
+                      ("uwagi.txt", "text/plain; charset=UTF-8", DEMO_NOTE_TXT.as_bytes()),
+                      ("logo.png", "image/png", DEMO_PNG)]),
             },
             FetchedMessage {
                 meta: meta(3, 103, &["INBOX"], true, false),
@@ -116,6 +167,69 @@ mod tests {
         let msgs = store.thread_messages(acc, 103).unwrap();
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[1].references, vec!["<int103@firma.pl>"]);
+    }
+
+    #[test]
+    fn demo_invoice_has_attachments_that_can_be_read_and_deleted() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
+        sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+        let other = store.ensure_account("other@example.org", "").unwrap();
+        let invoice = store.thread_messages(acc, 102).unwrap().remove(0);
+        assert!(invoice.has_attachments);
+        assert!(invoice.body_text.contains("fakturę za grudzień"));
+        let list = store.attachments(acc, invoice.id).unwrap().unwrap();
+        assert_eq!(list.state, "ready");
+        let names: Vec<_> = list.items.iter().map(|a| a.filename.as_str()).collect();
+        assert_eq!(names, ["Faktura_12_2026.html", "uwagi.txt", "logo.png"]);
+        assert!(list.items.iter().all(|a| a.available && !a.risky));
+        let (name, ct, bytes) = store
+            .attachment_file(acc, list.items[0].id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(name, "Faktura_12_2026.html");
+        assert!(ct.starts_with("text/html"));
+        assert_eq!(bytes, DEMO_INVOICE_HTML.as_bytes());
+        assert_eq!(
+            store
+                .attachment_file(acc, list.items[2].id)
+                .unwrap()
+                .unwrap()
+                .2,
+            DEMO_PNG
+        );
+        assert!(store
+            .attachment_file(other, list.items[0].id)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store
+                .message_attachment_files(acc, invoice.id)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(store
+            .message_attachment_files(other, invoice.id)
+            .unwrap()
+            .is_empty());
+
+        assert!(!store
+            .delete_attachment_content(other, list.items[1].id)
+            .unwrap());
+        assert!(store
+            .delete_attachment_content(acc, list.items[1].id)
+            .unwrap());
+        let after = store.attachments(acc, invoice.id).unwrap().unwrap();
+        assert!(!after.items[1].available);
+        assert!(after.items[0].available);
+        assert_eq!(
+            store
+                .message_attachment_files(acc, invoice.id)
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]
