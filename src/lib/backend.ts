@@ -36,6 +36,8 @@ export interface Backend {
   listAccounts(): Promise<AccountInfo[]>;
   activeAccount(): Promise<number>;
   setActiveAccount(id: number): Promise<void>;
+  /** Removes the account and its local data; resolves to the account shown afterwards (0: none). */
+  deleteAccount(id: number): Promise<number>;
 }
 
 /** Rust store inside the app; in-memory TypeScript stand-in in a plain browser. */
@@ -65,6 +67,7 @@ const tauriBackend: Backend = {
   listAccounts: () => invoke("list_accounts"),
   activeAccount: () => invoke("active_account"),
   setActiveAccount: (id) => invoke("set_active_account", { id }),
+  deleteAccount: (id) => invoke("delete_account", { id }),
 };
 
 /** Gmail login and sync exist only in the app (Rust core); a browser has nothing to connect to. */

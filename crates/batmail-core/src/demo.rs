@@ -2,13 +2,35 @@
 //! usable (and the sync path exercised) before Gmail login exists.
 
 use crate::{
-    store::GmailMeta,
-    sync::{FetchedMessage, FolderStatus, MailServer},
+    store::{GmailMeta, Store},
+    sync::{sync_folder, FetchedMessage, FolderStatus, MailServer},
     Result,
 };
 
 pub const ALL_MAIL: &str = "[Gmail]/All Mail";
 pub const DEMO_ACCOUNT: &str = "jan.kowalski@firma.pl";
+const DEMO_REMOVED: &str = "demo_removed";
+
+/// Picks the account shown at start. A fresh database gets the demo mailbox (filled through the
+/// regular sync path); once the user deleted the demo account it never comes back. Returns 0
+/// when there is no account at all.
+pub fn startup_account(store: &mut Store) -> Result<i64> {
+    let accounts = store.list_accounts()?;
+    let has_demo = accounts.iter().any(|a| a.email == DEMO_ACCOUNT);
+    if store.flag(DEMO_REMOVED)?.is_none() && (accounts.is_empty() || has_demo) {
+        let id = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski")?;
+        if store.message_count()? == 0 {
+            sync_folder(store, &mut DemoServer, id, ALL_MAIL)?;
+        }
+        return Ok(id);
+    }
+    Ok(accounts.first().map_or(0, |a| a.id))
+}
+
+/// Remembers that the demo was deleted on purpose, so the next start does not bring it back.
+pub fn mark_demo_removed(store: &Store) -> Result<()> {
+    store.set_flag(DEMO_REMOVED, "1")
+}
 
 pub struct DemoServer;
 
@@ -149,7 +171,36 @@ impl MailServer for DemoServer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{store::Store, sync::sync_folder};
+
+    #[test]
+    fn deleted_demo_does_not_come_back() {
+        let mut store = Store::open_in_memory().unwrap();
+        let demo = startup_account(&mut store).unwrap();
+        assert_eq!(store.message_count().unwrap(), 5);
+        let gmail = store.ensure_account("me@gmail.com", "").unwrap();
+        store.save_contact(demo, None, "", "x@y.pl", "").unwrap();
+        store.queue_outbox(demo, "send_message", "{}").unwrap();
+        // A restart with both accounts keeps showing the demo first.
+        assert_eq!(startup_account(&mut store).unwrap(), demo);
+
+        mark_demo_removed(&store).unwrap();
+        assert!(store.delete_account(demo).unwrap());
+        assert!(!store.delete_account(demo).unwrap());
+        assert_eq!(store.message_count().unwrap(), 0);
+        let fts: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM messages_fts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fts, 0);
+        assert!(store.list_contacts(demo).unwrap().is_empty());
+        assert_eq!(startup_account(&mut store).unwrap(), gmail);
+        assert_eq!(store.list_accounts().unwrap().len(), 1);
+
+        // Even with no account left, the demo is not recreated.
+        assert!(store.delete_account(gmail).unwrap());
+        assert_eq!(startup_account(&mut store).unwrap(), 0);
+        assert!(store.list_accounts().unwrap().is_empty());
+    }
 
     #[test]
     fn demo_mailbox_syncs() {

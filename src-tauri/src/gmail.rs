@@ -227,6 +227,21 @@ pub fn disconnect(dir: &Path) -> Result<(), String> {
     save(dir, &s)
 }
 
+/// Removes the stored login of an account being deleted: its token from the Keychain and, when it
+/// is the connected Gmail account, the address in the settings (the Client ID stays).
+/// Returns true when that was the connected account.
+pub fn forget(dir: &Path, email: &str) -> Result<bool, String> {
+    secret::delete(dir, email);
+    let mut s = load(dir);
+    if s.email.is_empty() || !s.email.eq_ignore_ascii_case(email) {
+        return Ok(false);
+    }
+    secret::delete(dir, &s.email);
+    s.email.clear();
+    save(dir, &s)?;
+    Ok(true)
+}
+
 #[derive(Serialize, Debug)]
 pub struct SyncSummary {
     folder: String,

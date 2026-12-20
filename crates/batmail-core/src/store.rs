@@ -87,6 +87,11 @@ CREATE TABLE IF NOT EXISTS outbox_mutations (
     payload_json TEXT NOT NULL,
     created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
+-- Small app flags kept with the mail (so a backup carries them), e.g. that the demo was removed.
+CREATE TABLE IF NOT EXISTS app_flags (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 -- Text is folded in Rust (`fold`) before insert: unicode61 strips accents but does not map ł to l.
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     subject, sender, body,
@@ -1081,6 +1086,37 @@ impl Store {
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// Deletes an account with everything kept for it locally: folders, messages (and their
+    /// search index), attachments, contacts and the outbox. Returns false for an unknown id.
+    pub fn delete_account(&mut self, account_id: i64) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?1)",
+            [account_id],
+        )?;
+        let deleted = tx.execute("DELETE FROM accounts WHERE id = ?1", [account_id])? > 0;
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    pub fn flag(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM app_flags WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_flag(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO app_flags(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 
     pub fn message_count(&self) -> Result<i64> {
