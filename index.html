@@ -27,6 +27,8 @@
         </nav>
       </div>
       <div class="h-11 px-3 flex items-center gap-1.5 border-t border-slate-200/70">
+        <button id="btn-get-mail" class="tool-btn disabled:opacity-40" data-i18n-title="tb.getMail.title" title="Pobierz nową pocztę z Gmaila (F2, ⇧⌘N)"><span class="text-lg leading-none text-amber-400">⟳</span><span data-i18n="tb.getMail">Pobierz</span></button>
+        <span class="w-px h-6 bg-slate-300 mx-1"></span>
         <button id="btn-compose-new" class="tool-btn" data-i18n-title="tb.new.title" title="Nowa wiadomość (⌘N)"><span class="text-lg leading-none">✎</span><span data-i18n="tb.new">Nowa</span></button>
         <span class="w-px h-6 bg-slate-300 mx-1"></span>
         <button id="btn-reply" class="tool-btn disabled:opacity-40" data-i18n-title="tb.reply.title" title="Odpowiedz (⌘R)"><span class="text-lg leading-none text-emerald-500">↩</span><span data-i18n="tb.reply">Odpowiedz</span></button>
@@ -35,6 +37,7 @@
         <span class="w-px h-6 bg-slate-300 mx-1"></span>
         <button id="btn-import" class="tool-btn" data-i18n-title="tb.import.title" title="Importuj .eml lub .mbox"><span class="text-lg leading-none text-sky-400">⇩</span><span data-i18n="tb.import">Importuj</span></button>
         <input id="import-file" type="file" accept=".eml,.mbox,.mbx,message/rfc822" multiple class="hidden" />
+        <span id="mailcheck-status" class="text-[11px] text-slate-500 truncate ml-2" role="status"></span>
         <span id="import-status" class="text-[11px] text-slate-500 truncate ml-2" role="status"></span>
         <div class="ml-auto flex items-center gap-2 text-[11px] text-slate-500"><span><span data-i18n="tb.db">Baza:</span> <b class="text-emerald-500">SQLite WAL + FTS5</b></span><span><span data-i18n="tb.data">Dane:</span> <b class="text-amber-500" data-i18n="tb.demo">demo</b></span></div>
       </div>
@@ -250,6 +253,8 @@
           <input id="gm-client-id" type="text" autocomplete="off" spellcheck="false" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
           <label for="gm-client-secret" class="text-slate-600">Client secret</label>
           <input id="gm-client-secret" type="password" autocomplete="off" data-i18n-placeholder="acc.secretUnchanged" placeholder="(bez zmian)" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+          <label for="gm-interval" class="text-slate-600" data-i18n="acc.interval">Sprawdzaj pocztę</label>
+          <select id="gm-interval" class="justify-self-start bg-white border border-slate-300 rounded px-2 py-1"></select>
         </div>
         <div class="flex flex-wrap gap-2">
           <button id="gm-save" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="acc.save">Zapisz ustawienia</button>
