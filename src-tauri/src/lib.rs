@@ -3,17 +3,28 @@ use batmail_core::{
     filters::Filter,
     import::{import_into, ImportReport},
     signatures::{self, ComposeContext, ResolvedSignature, SignatureConfig},
-    store::{Contact, FilterReport, LabelInfo, MessageRow, SavedContact, Store, StoredMessage},
+    store::{
+        AccountInfo, Contact, FilterReport, LabelInfo, MessageRow, SavedContact, Store,
+        StoredMessage,
+    },
     sync::sync_folder,
     templates::{self, Expanded, MacroContext},
 };
+mod gmail;
+
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{Manager, State};
 
 struct AppState {
     store: Mutex<Store>,
-    account_id: i64,
+    /// Account whose mail is shown; switched from the folder tree.
+    account_id: Mutex<i64>,
+    data_dir: std::path::PathBuf,
+}
+
+fn acc(state: &State<AppState>) -> CmdResult<i64> {
+    state.account_id.lock().map(|g| *g).map_err(err)
 }
 
 /// Header values must be ASCII, so the frontend sends the label percent-encoded.
@@ -64,7 +75,7 @@ fn run_filters(state: State<AppState>, filters: Vec<Filter>) -> CmdResult<Filter
         .store
         .lock()
         .map_err(err)?
-        .run_filters(state.account_id, &filters)
+        .run_filters(acc(&state)?, &filters)
         .map_err(err)
 }
 
@@ -85,7 +96,7 @@ fn import_mail(
         .filter(|l| !l.trim().is_empty())
         .unwrap_or_else(|| "Import".to_string());
     let mut store = state.store.lock().map_err(err)?;
-    import_into(&mut store, state.account_id, data, &label).map_err(err)
+    import_into(&mut store, acc(&state)?, data, &label).map_err(err)
 }
 
 /// Address-book suggestions for the recipient fields.
@@ -97,7 +108,7 @@ fn suggest_contacts(
 ) -> CmdResult<Vec<Contact>> {
     let store = state.store.lock().map_err(err)?;
     store
-        .suggest_contacts(state.account_id, &prefix, &exclude, 6)
+        .suggest_contacts(acc(&state)?, &prefix, &exclude, 6)
         .map_err(err)
 }
 
@@ -107,7 +118,7 @@ fn list_contacts(state: State<AppState>) -> CmdResult<Vec<SavedContact>> {
         .store
         .lock()
         .map_err(err)?
-        .list_contacts(state.account_id)
+        .list_contacts(acc(&state)?)
         .map_err(err)
 }
 
@@ -123,7 +134,7 @@ fn save_contact(
         .store
         .lock()
         .map_err(err)?
-        .save_contact(state.account_id, id, &name, &email, &note)
+        .save_contact(acc(&state)?, id, &name, &email, &note)
         .map_err(err)
 }
 
@@ -133,7 +144,7 @@ fn delete_contact(state: State<AppState>, id: i64) -> CmdResult<()> {
         .store
         .lock()
         .map_err(err)?
-        .delete_contact(state.account_id, id)
+        .delete_contact(acc(&state)?, id)
         .map_err(err)
 }
 
@@ -151,7 +162,7 @@ fn list_messages(
 ) -> CmdResult<Vec<MessageRow>> {
     let store = state.store.lock().map_err(err)?;
     store
-        .list_messages(state.account_id, &label, query.as_deref(), 1000)
+        .list_messages(acc(&state)?, &label, query.as_deref(), 1000)
         .map_err(err)
 }
 
@@ -161,7 +172,7 @@ fn list_labels(state: State<AppState>) -> CmdResult<Vec<LabelInfo>> {
         .store
         .lock()
         .map_err(err)?
-        .list_labels(state.account_id)
+        .list_labels(acc(&state)?)
         .map_err(err)
 }
 
@@ -171,7 +182,7 @@ fn get_message(state: State<AppState>, id: i64) -> CmdResult<Option<StoredMessag
         .store
         .lock()
         .map_err(err)?
-        .get_message(state.account_id, id)
+        .get_message(acc(&state)?, id)
         .map_err(err)
 }
 
@@ -212,7 +223,7 @@ fn queue_send(state: State<AppState>, payload_json: String) -> CmdResult<i64> {
         .store
         .lock()
         .map_err(err)?
-        .queue_outbox(state.account_id, "send_message", &payload_json)
+        .queue_outbox(acc(&state)?, "send_message", &payload_json)
         .map_err(err)
 }
 
@@ -237,6 +248,80 @@ fn outbox(state: State<AppState>) -> CmdResult<Vec<OutboxEntry>> {
         .collect())
 }
 
+#[tauri::command]
+fn list_accounts(state: State<AppState>) -> CmdResult<Vec<AccountInfo>> {
+    state
+        .store
+        .lock()
+        .map_err(err)?
+        .list_accounts()
+        .map_err(err)
+}
+
+#[tauri::command]
+fn active_account(state: State<AppState>) -> CmdResult<i64> {
+    acc(&state)
+}
+
+#[tauri::command]
+fn set_active_account(state: State<AppState>, id: i64) -> CmdResult<()> {
+    let known = state
+        .store
+        .lock()
+        .map_err(err)?
+        .list_accounts()
+        .map_err(err)?
+        .iter()
+        .any(|a| a.id == id);
+    if !known {
+        return Err("nie ma takiego konta".into());
+    }
+    *state.account_id.lock().map_err(err)? = id;
+    Ok(())
+}
+
+#[tauri::command]
+fn gmail_status(state: State<AppState>) -> gmail::GmailStatus {
+    gmail::status(&state.data_dir)
+}
+
+#[tauri::command]
+fn gmail_save_settings(
+    state: State<AppState>,
+    client_id: String,
+    client_secret: String,
+    clear_secret: bool,
+) -> CmdResult<()> {
+    gmail::save_settings(&state.data_dir, &client_id, &client_secret, clear_secret)
+}
+
+/// Opens the browser login and waits for it, off the UI thread.
+#[tauri::command]
+async fn gmail_connect(app: tauri::AppHandle) -> CmdResult<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut own = Store::open(state.data_dir.join("batmail.sqlite")).map_err(err)?;
+        gmail::connect(&state.data_dir, &mut own)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn gmail_disconnect(state: State<AppState>) -> CmdResult<()> {
+    gmail::disconnect(&state.data_dir)
+}
+
+#[tauri::command]
+async fn gmail_sync(app: tauri::AppHandle) -> CmdResult<gmail::SyncSummary> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        gmail::sync(&state.data_dir)
+    })
+    .await
+    .map_err(err)?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -251,7 +336,8 @@ pub fn run() {
             }
             app.manage(AppState {
                 store: Mutex::new(store),
-                account_id,
+                account_id: Mutex::new(account_id),
+                data_dir: dir,
             });
             Ok(())
         })
@@ -271,7 +357,15 @@ pub fn run() {
             set_message_starred,
             set_message_parked,
             queue_send,
-            outbox
+            outbox,
+            list_accounts,
+            active_account,
+            set_active_account,
+            gmail_status,
+            gmail_save_settings,
+            gmail_connect,
+            gmail_disconnect,
+            gmail_sync
         ])
         .run(tauri::generate_context!())
         .expect("error while running BatMail");

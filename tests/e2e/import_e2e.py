@@ -49,6 +49,17 @@ try:
     time.sleep(2)
     print("rows in Import after 2nd import:", count("#msg-rows [data-id]"))
     assert count("#msg-rows [data-id]") == 2, "importing the same mbox again must not add messages"
+    # Gmail tab: not connected on a fresh profile; connecting without a client id is refused by the core.
+    tab=list(find('[data-tab=accounts]').values())[0]
+    req("POST",S+f"/element/{tab}/click",{})
+    time.sleep(1)
+    print("gmail status:", text("#gm-status"))
+    assert "Nie połączono" in text("#gm-status")
+    btn=list(find("#gm-connect").values())[0]
+    req("POST",S+f"/element/{btn}/click",{})
+    time.sleep(2)
+    print("connect without client id:", text("#gm-status"))
+    assert "identyfikatora klienta" in text("#gm-status")
 finally:
     if sid:
         try: req("DELETE",S)

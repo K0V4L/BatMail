@@ -122,6 +122,13 @@ pub struct MessageRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccountInfo {
+    pub id: i64,
+    pub email: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LabelInfo {
     pub label: String,
     pub total: i64,
@@ -168,6 +175,8 @@ impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        // A second connection (background sync) may hold the write lock briefly.
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
         Self::init(conn)
     }
 
@@ -196,6 +205,22 @@ impl Store {
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn })
+    }
+
+    pub fn list_accounts(&self) -> Result<Vec<AccountInfo>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, email, display_name FROM accounts ORDER BY id")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AccountInfo {
+                    id: r.get(0)?,
+                    email: r.get(1)?,
+                    display_name: r.get(2)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     pub fn ensure_account(&self, email: &str, display_name: &str) -> Result<i64> {

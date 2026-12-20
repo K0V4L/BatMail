@@ -60,6 +60,9 @@ export interface MessageRow {
   /** Approximate size in bytes. */
   size: number;
 }
+export interface AccountInfo { id: number; email: string; display_name: string }
+export interface GmailStatus { client_id: string; has_secret: boolean; email: string; connected: boolean }
+export interface SyncSummary { folder: string; added: number; refreshed: number; skipped: number }
 export interface LabelInfo { label: string; total: number; unread: number }
 export interface StoredMessage {
   id: number;

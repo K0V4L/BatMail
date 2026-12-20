@@ -1,7 +1,7 @@
 import "./styles.css";
 import defaultConfig from "./lib/default-config.json";
 import { withSignature } from "./lib/compose";
-import { backend, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
+import { backend, gmail, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
 import { mountFilterEditor, newFilter } from "./filter-editor";
 import { html } from "./lib/html";
 import { mountMenus, type MenuItem } from "./menus";
@@ -9,10 +9,11 @@ import { buildMime, toBase64Url } from "./lib/mime";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
+  AccountInfo,
   ComposeAction, Contact, FilterDef, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage,
 } from "./lib/types";
 
-type Tab = "mail" | "contacts" | "rules" | "mime" | "sqlite";
+type Tab = "mail" | "contacts" | "rules" | "mime" | "sqlite" | "accounts";
 type SortKey = "from" | "subject" | "date";
 
 let config: SignatureConfig = structuredClone(defaultConfig) as SignatureConfig;
@@ -244,15 +245,18 @@ async function renderFolders(): Promise<void> {
   const all: LabelInfo[] = LABEL_ORDER.filter((l) => !known.has(l)).map((label) => ({ label, total: 0, unread: 0 })).concat(sorted)
     .sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, "pl"));
   const sum = all.reduce((t, l) => ({ unread: t.unread + (l.label === "INBOX" ? l.unread : 0), total: t.total + (l.label === "INBOX" ? l.total : 0) }), { unread: 0, total: 0 });
-  const acct = $<HTMLSelectElement>("sidebar-alias").selectedOptions[0]?.textContent ?? "";
+  const accounts = await backend.listAccounts();
+  const activeId = await backend.activeAccount();
   const icon = (l: string) => (l === "INBOX" ? "📥" : l === "SENT" ? "📤" : l === "STARRED" ? "⭐" : l === "UNREAD" ? "✉️" : l === "PARKED" ? "🅿️" : l === "ATTACHMENTS" ? "📎" : "📁");
-  $("folder-tree").innerHTML = html`
-    <div class="flex items-center px-2 py-1 font-semibold text-slate-900"><span class="flex-1 truncate">▾ ${acct}</span><span class="w-14 text-right">${sum.unread}</span><span class="w-14 text-right">${sum.total}</span></div>`.value
-    + all.map((l) => html`
+  const accountRow = (a: AccountInfo) => a.id === activeId
+    ? html`<button data-account="${a.id}" class="w-full flex items-center px-2 py-1 font-semibold text-slate-900"><span class="flex-1 truncate text-left">▾ ${a.email}</span><span class="w-14 text-right">${sum.unread}</span><span class="w-14 text-right">${sum.total}</span></button>`.value
+    : html`<button data-account="${a.id}" class="w-full flex items-center px-2 py-1 text-slate-500 hover:bg-slate-200/60"><span class="flex-1 truncate text-left">▸ ${a.email}</span></button>`.value;
+  const folderRows = all.map((l) => html`
     <button data-label="${l.label}" style="${l.label !== state.activeLabel && folderColors[l.label] && FOLDER_COLORS[folderColors[l.label]] ? `background:${FOLDER_COLORS[folderColors[l.label]][1]};color:#1b1b1b` : ""}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l.label === state.activeLabel ? "bg-sky-400/80 text-slate-900" : "text-slate-700 hover:bg-slate-200/60"} ${l.unread ? "font-semibold" : ""} ${VIRTUAL.has(l.label) ? "italic" : ""}">
       <span class="flex-1 truncate text-left">${icon(l.label)} ${labelName(l.label)}</span>
       <span class="w-14 text-right">${l.unread || ""}</span><span class="w-14 text-right opacity-70">${l.total}</span>
     </button>`.value).join("");
+  $("folder-tree").innerHTML = accounts.map((a) => accountRow(a) + (a.id === activeId ? folderRows : "")).join("");
 }
 
 function sortedRows(): MessageRow[] {
@@ -361,7 +365,7 @@ async function selectLabel(label: string): Promise<void> {
 
 function switchTab(tab: Tab): void {
   state.activeTab = tab;
-  (["mail", "contacts", "rules", "mime", "sqlite"] as Tab[]).forEach((id) => $(`view-${id}`).classList.toggle("hidden", id !== tab));
+  (["mail", "contacts", "rules", "mime", "sqlite", "accounts"] as Tab[]).forEach((id) => $(`view-${id}`).classList.toggle("hidden", id !== tab));
   document.querySelectorAll<HTMLElement>(".tab-btn").forEach((btn) => {
     btn.className = btn.dataset.tab === tab
       ? "tab-btn px-3 py-1 rounded-md bg-slate-300 text-slate-900"
@@ -370,6 +374,7 @@ function switchTab(tab: Tab): void {
   if (tab === "mime") renderMimeInspector();
   if (tab === "contacts") void renderContacts();
   if (tab === "sqlite") void renderSqlite();
+  if (tab === "accounts") void renderAccounts();
   if (tab === "rules") {
     $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
     renderFilterList();
@@ -393,6 +398,14 @@ async function renderSqlite(): Promise<void> {
 document.querySelectorAll<HTMLElement>(".tab-btn").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab as Tab)));
 
 $("folder-tree").addEventListener("click", (e) => {
+  const account = (e.target as HTMLElement).closest<HTMLElement>("[data-account]")?.dataset.account;
+  if (account) {
+    void (async () => {
+      await backend.setActiveAccount(Number(account));
+      await selectLabel("INBOX");
+    })();
+    return;
+  }
   const label = (e.target as HTMLElement).closest<HTMLElement>("[data-label]")?.dataset.label;
   if (label) void selectLabel(label);
 });
@@ -679,3 +692,57 @@ mountMenus($("menubar"), {
   options: () => [{ label: "Edytor konfiguracji (JSON)", run: () => switchTab("rules") }],
   help: () => [{ label: `BatMail — prototyp (${runtimeName()})`, disabled: true }],
 });
+
+// ---------- Gmail account tab ----------
+
+function gmStatus(text: string, bad = false): void {
+  const el = $("gm-status");
+  el.textContent = text;
+  el.className = bad ? "text-red-400" : "text-slate-500";
+}
+
+async function renderAccounts(): Promise<void> {
+  const st = await gmail.status();
+  input("gm-client-id").value = st.client_id;
+  input("gm-client-secret").value = "";
+  input("gm-client-secret").placeholder = st.has_secret ? "(zapisany, bez zmian)" : "(opcjonalny)";
+  gmStatus(st.connected ? `Połączono jako ${st.email}.` : "Nie połączono.");
+}
+
+/** Runs a slow Gmail action with the buttons disabled and any error shown in the status line. */
+async function gmailAction(busy: string, run: () => Promise<string>): Promise<void> {
+  const buttons = ["gm-save", "gm-connect", "gm-sync", "gm-disconnect"].map((id) => $<HTMLButtonElement>(id));
+  buttons.forEach((b) => (b.disabled = true));
+  gmStatus(busy);
+  try {
+    gmStatus(await run());
+  } catch (e) {
+    gmStatus(String(e instanceof Error ? e.message : e), true);
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+  }
+}
+
+const saveGmailSettings = () => gmail.saveSettings(input("gm-client-id").value, input("gm-client-secret").value, false);
+
+$("gm-save").addEventListener("click", () => void gmailAction("Zapisuję…", async () => {
+  await saveGmailSettings();
+  await renderAccounts();
+  return "Zapisano.";
+}));
+$("gm-connect").addEventListener("click", () => void gmailAction("Czekam na logowanie w przeglądarce (do 5 minut)…", async () => {
+  await saveGmailSettings();
+  const email = await gmail.connect();
+  await renderFolders();
+  return `Połączono jako ${email}. Kliknij „Synchronizuj”, aby pobrać pocztę.`;
+}));
+$("gm-sync").addEventListener("click", () => void gmailAction("Synchronizuję z Gmailem (pierwszy raz może to potrwać)…", async () => {
+  const r = await gmail.sync();
+  await renderFolders();
+  await refreshList();
+  return `Gotowe (${r.folder}): ${r.added} nowych, ${r.refreshed} odświeżonych${r.skipped ? `, ${r.skipped} pominiętych` : ""}.`;
+}));
+$("gm-disconnect").addEventListener("click", () => void gmailAction("Odłączam…", async () => {
+  await gmail.disconnect();
+  return "Odłączono. Pobrana poczta zostaje w lokalnej bazie.";
+}));
