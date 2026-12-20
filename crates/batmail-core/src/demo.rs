@@ -221,6 +221,80 @@ mod tests {
     }
 
     #[test]
+    fn local_deletion_removes_inbox_and_sent_without_refetching_on_incremental_sync() {
+        let mut store = Store::open_in_memory().unwrap();
+        let account = store.ensure_account(DEMO_ACCOUNT, "Jan").unwrap();
+        let other = store.ensure_account("other@example.org", "").unwrap();
+        sync_folder(&mut store, &mut DemoServer, account, ALL_MAIL).unwrap();
+        let inbox = store
+            .list_messages(account, "INBOX", Some("Faktura"), 50)
+            .unwrap()[0]
+            .id;
+        let sent = store.list_messages(account, "SENT", None, 50).unwrap()[0].id;
+
+        assert!(store.delete_local_message(other, inbox).is_err());
+        assert!(store.get_message(account, inbox).unwrap().is_some());
+        store.delete_local_message(account, inbox).unwrap();
+        store.delete_local_message(account, sent).unwrap();
+        assert!(store.get_message(account, inbox).unwrap().is_none());
+        assert!(store
+            .list_messages(account, "INBOX", Some("Faktura"), 50)
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .list_messages(account, "SENT", None, 50)
+            .unwrap()
+            .is_empty());
+        assert!(store.attachments(account, inbox).unwrap().is_none());
+
+        sync_folder(&mut store, &mut DemoServer, account, ALL_MAIL).unwrap();
+        assert!(store.get_message(account, inbox).unwrap().is_none());
+        assert!(store
+            .list_messages(account, "SENT", None, 50)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn local_deletion_failure_keeps_message_and_search_index_for_retry() {
+        let mut store = Store::open_in_memory().unwrap();
+        let account = store.ensure_account(DEMO_ACCOUNT, "Jan").unwrap();
+        sync_folder(&mut store, &mut DemoServer, account, ALL_MAIL).unwrap();
+        let message = store
+            .list_messages(account, "INBOX", Some("Faktura"), 50)
+            .unwrap()[0]
+            .id;
+        store
+            .conn
+            .execute_batch("ALTER TABLE messages_fts RENAME TO hidden_messages_fts")
+            .unwrap();
+        assert!(store.delete_local_message(account, message).is_err());
+        assert!(store.get_message(account, message).unwrap().is_some());
+        store
+            .conn
+            .execute_batch("ALTER TABLE hidden_messages_fts RENAME TO messages_fts")
+            .unwrap();
+        assert_eq!(
+            store
+                .list_messages(account, "INBOX", Some("Faktura"), 50)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .attachments(account, message)
+                .unwrap()
+                .unwrap()
+                .items
+                .len(),
+            3
+        );
+        store.delete_local_message(account, message).unwrap();
+        assert!(store.get_message(account, message).unwrap().is_none());
+    }
+
+    #[test]
     fn demo_invoice_has_attachments_that_can_be_read_and_deleted() {
         let mut store = Store::open_in_memory().unwrap();
         let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
