@@ -25,7 +25,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg"],
+    "targets": [
+      "app",
+      "dmg"
+    ],
     "category": "public.app-category.productivity",
     "icon": [
       "icons/32x32.png",
@@ -36,6 +39,14 @@
     ],
     "macOS": {
       "minimumSystemVersion": "12.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIwMjIyMUZEMTg3MUE4RjIKUldUeXFIRVkvU0VpSUE5NjZkTVZDQ0w5WU5xN0p2TWhEMHkzK3BjV2tBbitydGhGRVlSeUdna1kK",
+      "endpoints": [
+        "https://github.com/K0V4L/BatMail/releases/latest/download/latest.json"
+      ]
     }
   }
 }
