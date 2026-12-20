@@ -6,6 +6,7 @@ Plan i porównanie z The Bat!: [BatMail: przegląd repo i plan klienta macOS](ht
 
 ## Co już działa (prototyp na danych demonstracyjnych)
 
+- Etap Gmail (w toku): klient IMAP z rozszerzeniami Gmaila (`crates/batmail-core/src/imap.rs`, XOAUTH2, X-GM-*, TLS), testowany na skryptowym serwerze; jeszcze nie podłączony do UI (brak OAuth).
 - Układ jak w The Bat!: drzewo folderów (etykiety Gmaila), tabela wiadomości z sortowaniem po kolumnach, panel podglądu; strzałki, ⌘N, ⌘R, ⇧⌘R, ⌘J, ⌘F.
 - Wyszukiwanie pełnotekstowe (FTS5) bez względu na polskie znaki.
 - Stopki wybierane regułami (alias, akcja, domeny odbiorców) i wstawiane w `%Signature` albo przed/za cytatem.
@@ -13,6 +14,7 @@ Plan i porównanie z The Bat!: [BatMail: przegląd repo i plan klienta macOS](ht
 - Sorting Office: filtry (warunki Od/Odbiorcy/Temat/Treść/załącznik, tryb wszystkie/dowolny, negacja, `stop`) z akcjami: dodaj/usuń etykietę, przeczytane, gwiazdka, grupa kolorów. Przycisk „Uruchom Sorting Office” w zakładce JSON (tylko w aplikacji; silnik jest w Rust).
 - Import `.eml` i `.mbox` (przycisk „Importuj…”): wątki z `References`, bez duplikatów przy ponownym imporcie, od razu przepuszczane przez Sorting Office.
 - Książka adresowa zbierana z poczty (nadawcy i odbiorcy), podpowiedzi w polu „Do” po imieniu, adresie lub domenie, bez względu na polskie znaki.
+- Etap Gmail (w toku): klient IMAP z rozszerzeniami Gmaila (`crates/batmail-core/src/imap.rs`, XOAUTH2, X-GM-*, TLS), testowany na skryptowym serwerze; jeszcze nie podłączony do UI (brak OAuth).
 - Układ jak w The Bat!: ciemny motyw, pasek menu i ikon, drzewo kont/folderów z kolumnami Nieprzeczytane/Razem, lista wiadomości jako karty (awatar, nadawca, data, temat, podgląd) z szybkim szukaniem i zakładkami Wszystkie/Nieprzeczytane/Z gwiazdką, podgląd po prawej. Menu u góry działa (wiadomość, Sorting Office, import, kolory folderów, konta, widok); kolory folderów zapisują się w localStorage.
 - Foldery wirtualne w drzewie: Nieprzeczytane, Zaparkowane, Z załącznikami (obok Oznaczone gwiazdką).
 - Parked (przycisk P na karcie, zakładka Parked, menu Wiadomość) i rozmiar wiadomości na karcie (schemat bazy v4).
