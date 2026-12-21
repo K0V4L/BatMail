@@ -673,6 +673,7 @@ mod tests {
             references: Vec::new(),
             attachments: Vec::new(),
             security: None,
+            ..Default::default()
         };
         assert!(send(&d, other, draft(), &Default::default())
             .err()

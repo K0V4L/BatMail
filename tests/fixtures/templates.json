@@ -2,28 +2,57 @@
   {
     "name": "reply with quotes, cursor and signature",
     "template": "Witaj %OFromName,\n\n%Cursor\n\n%Signature\n\n%Quotes",
-    "context": { "original": { "from_name": "Anna Nowak", "from_addr": "anna@klient.pl", "body": "Dzień dobry,\n\nprosimy o wycenę." } },
+    "context": {
+      "original": {
+        "from_name": "Anna Nowak",
+        "from_addr": "anna@klient.pl",
+        "body": "Dzień dobry,\n\nprosimy o wycenę."
+      }
+    },
     "expected_text": "Witaj Anna Nowak,\n\n\n\n[[STOPKA]]\n\n> Dzień dobry,\n>\n> prosimy o wycenę.",
     "expected_cursor": 19
   },
   {
     "name": "macros are case-insensitive and may touch punctuation",
     "template": "%ofromname, %OSUBJ. Data: %ODate %OTime (%omsgid)",
-    "context": { "original": { "from_name": "Anna", "subject": "Wycena", "date": "19.12.2026", "time": "14:20", "message_id": "<a@b>" } },
+    "context": {
+      "original": {
+        "from_name": "Anna",
+        "subject": "Wycena",
+        "date": "19.12.2026",
+        "time": "14:20",
+        "message_id": "<a@b>"
+      }
+    },
     "expected_text": "Anna, Wycena. Data: 19.12.2026 14:20 (<a@b>)",
     "expected_cursor": null
   },
   {
     "name": "forward template",
     "template": "Przekazuję.\n\n-----\nOd: %OFromName <%OFromAddr>\nTemat: %OSubj\n\n%Text",
-    "context": { "original": { "from_name": "Piotr", "from_addr": "piotr@firma.pl", "subject": "Status", "body": "Hej, poprawki w repo." } },
+    "context": {
+      "original": {
+        "from_name": "Piotr",
+        "from_addr": "piotr@firma.pl",
+        "subject": "Status",
+        "body": "Hej, poprawki w repo."
+      }
+    },
     "expected_text": "Przekazuję.\n\n-----\nOd: Piotr <piotr@firma.pl>\nTemat: Status\n\nHej, poprawki w repo.",
     "expected_cursor": null
   },
   {
     "name": "compose macros",
     "template": "Do: %ToName (%ToAddr)\nOd: %FromName <%FromAddr>\n%Subject, %Date %Time",
-    "context": { "from_name": "Jan Kowalski", "from_addr": "jan@firma.pl", "to_name": "Anna", "to_addr": "anna@klient.pl", "subject": "Oferta", "date": "19.12.2026", "time": "23:00" },
+    "context": {
+      "from_name": "Jan Kowalski",
+      "from_addr": "jan@firma.pl",
+      "to_name": "Anna",
+      "to_addr": "anna@klient.pl",
+      "subject": "Oferta",
+      "date": "19.12.2026",
+      "time": "23:00"
+    },
     "expected_text": "Do: Anna (anna@klient.pl)\nOd: Jan Kowalski <jan@firma.pl>\nOferta, 19.12.2026 23:00",
     "expected_cursor": null
   },
@@ -40,5 +69,44 @@
     "context": {},
     "expected_text": "a b",
     "expected_cursor": 1
+  },
+  {
+    "name": "first and last names, original recipients",
+    "template": "Cześć %OFromFName (%OFromLName), do: %OTo; dw: %OCC. %ToFName/%ToLName",
+    "context": {
+      "original": {
+        "from_name": "Anna Maria Nowak",
+        "to": "jan@firma.pl",
+        "cc": "ola@firma.pl"
+      },
+      "to_name": "Piotr Zieliński"
+    },
+    "expected_text": "Cześć Anna (Maria Nowak), do: jan@firma.pl; dw: ola@firma.pl. Piotr/Zieliński",
+    "expected_cursor": null
+  },
+  {
+    "name": "quick templates are included with both syntaxes, case-insensitive, nested",
+    "template": "A %QInclude=\"Podpis\" B %QINCLUDE(\"adres\") C",
+    "context": {
+      "from_name": "Jan",
+      "quick_templates": {
+        "podpis": "-- %FromName",
+        "Adres": "ul. Długa 1 %QInclude=\"podpis\""
+      }
+    },
+    "expected_text": "A -- Jan B ul. Długa 1 -- Jan C",
+    "expected_cursor": null
+  },
+  {
+    "name": "cursor inside a quick template, unknown or self-including templates",
+    "template": "x%QInclude=\"k\"|%QInclude=\"brak\"|%QInclude=\"pętla\"",
+    "context": {
+      "quick_templates": {
+        "k": "ab%Cursor-c",
+        "pętla": "o%QInclude=\"pętla\""
+      }
+    },
+    "expected_text": "xab-c||ooooo",
+    "expected_cursor": 3
   }
 ]

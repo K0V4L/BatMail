@@ -1,7 +1,11 @@
 //! Sorting Office: rules that label, flag and colour messages, modelled on The Bat!'s filters.
 //!
 //! A filter fires when all (or any) of its conditions hold. Filters run in order; a matching filter
-//! with `stop` ends processing for that message. Running filters is idempotent.
+//! with `stop` ends processing for that message. Like The Bat!, every filter belongs to one
+//! category: incoming, outgoing, read or replied mail (see `Category`). Local actions (labels,
+//! flags, colour) are idempotent. Actions with effects outside the message (forward, redirect,
+//! auto-reply, export, saving attachments, an external program) are returned as `effects`; the
+//! caller runs them at most once per message and event (see `crate::sorting`).
 
 use crate::store::fold;
 use serde::{Deserialize, Serialize};
@@ -47,6 +51,32 @@ fn yes() -> bool {
     true
 }
 
+/// When a filter runs, like the filter groups of The Bat!'s Sorting Office.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    /// New mail from someone else (after "Get new mail" or an import).
+    #[default]
+    Incoming,
+    /// Mail sent from one of the user's own addresses.
+    Outgoing,
+    /// A message the user opened (it became read).
+    Read,
+    /// A message the user answered.
+    Replied,
+}
+
+impl Category {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Category::Incoming => "incoming",
+            Category::Outgoing => "outgoing",
+            Category::Read => "read",
+            Category::Replied => "replied",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
@@ -62,6 +92,68 @@ pub enum Action {
     SetColor {
         color: String,
     },
+    MarkUnread,
+    /// "Park" the message (P in The Bat!).
+    Park,
+    /// Forwards the message (with its attachments) to `to`; `note` is a template with %Macros
+    /// placed above the forwarded text.
+    Forward {
+        to: String,
+        #[serde(default)]
+        note: String,
+    },
+    /// Sends the message unchanged to `to`, with the original sender in Reply-To.
+    Redirect {
+        to: String,
+    },
+    /// Answers the sender with a template (%Macros); at most once per sender every few days and
+    /// never to automated mail.
+    AutoReply {
+        #[serde(default)]
+        subject: String,
+        text: String,
+    },
+    /// Adds the sender (incoming) or the recipients (outgoing) to the address book.
+    CaptureAddress,
+    /// Writes the message as an .eml file into a folder the user approved.
+    Export {
+        folder: String,
+    },
+    /// Saves the attachments into a folder the user approved.
+    SaveAttachments {
+        folder: String,
+    },
+    /// Runs a program the user approved, with the path of the message as an .eml file.
+    RunProgram {
+        path: String,
+    },
+}
+
+impl Action {
+    /// Actions that reach outside the local mailbox and must run at most once.
+    pub fn is_effect(&self) -> bool {
+        matches!(
+            self,
+            Action::Forward { .. }
+                | Action::Redirect { .. }
+                | Action::AutoReply { .. }
+                | Action::CaptureAddress
+                | Action::Export { .. }
+                | Action::SaveAttachments { .. }
+                | Action::RunProgram { .. }
+        )
+    }
+
+    /// Effects that send mail or start a program: never run on old or imported mail.
+    pub fn is_outbound(&self) -> bool {
+        matches!(
+            self,
+            Action::Forward { .. }
+                | Action::Redirect { .. }
+                | Action::AutoReply { .. }
+                | Action::RunProgram { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -81,6 +173,8 @@ pub struct Filter {
     pub enabled: bool,
     #[serde(default)]
     pub mode: MatchMode,
+    #[serde(default)]
+    pub category: Category,
     pub conditions: Vec<Condition>,
     pub actions: Vec<Action>,
     /// Do not run later filters on a message this one matched.
@@ -104,10 +198,14 @@ pub struct Outcome {
     pub add_labels: Vec<String>,
     pub remove_labels: Vec<String>,
     pub mark_read: bool,
+    pub mark_unread: bool,
     pub star: bool,
+    pub park: bool,
     pub color: Option<String>,
     /// Ids of the filters that matched, in order.
     pub matched: Vec<String>,
+    /// Effects to run, in order, with the id of the filter that asked for each.
+    pub effects: Vec<(String, Action)>,
 }
 
 /// Lower-case, accent-free text, so "Wycenę" matches "wycene".
@@ -148,12 +246,20 @@ fn condition_holds(c: &Condition, m: &MessageFacts) -> bool {
     }
 }
 
+/// Runs every enabled filter, whatever its category (the categories are chosen by the caller,
+/// see `evaluate_for`).
 pub fn evaluate(filters: &[Filter], m: &MessageFacts) -> Outcome {
+    run(filters.iter(), m)
+}
+
+/// Runs only the filters of one category.
+pub fn evaluate_for(filters: &[Filter], category: Category, m: &MessageFacts) -> Outcome {
+    run(filters.iter().filter(|f| f.category == category), m)
+}
+
+fn run<'a>(filters: impl Iterator<Item = &'a Filter>, m: &MessageFacts) -> Outcome {
     let mut out = Outcome::default();
-    for f in filters
-        .iter()
-        .filter(|f| f.enabled && !f.conditions.is_empty())
-    {
+    for f in filters.filter(|f| f.enabled && !f.conditions.is_empty()) {
         let holds = match f.mode {
             MatchMode::All => f.conditions.iter().all(|c| condition_holds(c, m)),
             MatchMode::Any => f.conditions.iter().any(|c| condition_holds(c, m)),
@@ -176,9 +282,12 @@ pub fn evaluate(filters: &[Filter], m: &MessageFacts) -> Outcome {
                         out.remove_labels.push(label.clone());
                     }
                 }
-                Action::MarkRead => out.mark_read = true,
+                Action::MarkRead => (out.mark_read, out.mark_unread) = (true, false),
+                Action::MarkUnread => (out.mark_read, out.mark_unread) = (false, true),
                 Action::Star => out.star = true,
+                Action::Park => out.park = true,
                 Action::SetColor { color } => out.color = Some(color.clone()),
+                effect => out.effects.push((f.id.clone(), effect.clone())),
             }
         }
         if f.stop {
@@ -221,6 +330,7 @@ mod tests {
             conditions,
             actions,
             stop: false,
+            category: Category::Incoming,
         }
     }
 
@@ -322,6 +432,39 @@ mod tests {
     }
 
     #[test]
+    fn categories_select_filters_and_effects_are_collected() {
+        let mut out_f = filter(
+            "out",
+            vec![text(Field::Subject, Op::Contains, "ofert")],
+            vec![Action::CaptureAddress],
+        );
+        out_f.category = Category::Outgoing;
+        let inc = filter(
+            "in",
+            vec![text(Field::Subject, Op::Contains, "ofert")],
+            vec![
+                Action::Forward {
+                    to: "szef@firma.pl".into(),
+                    note: String::new(),
+                },
+                Action::MarkRead,
+                Action::MarkUnread,
+            ],
+        );
+        let filters = [out_f, inc];
+        let o = evaluate_for(&filters, Category::Incoming, &facts());
+        assert_eq!(o.matched, vec!["in"]);
+        assert!(o.mark_unread && !o.mark_read, "the later action wins");
+        assert_eq!(o.effects.len(), 1);
+        assert_eq!(o.effects[0].0, "in");
+        let o = evaluate_for(&filters, Category::Outgoing, &facts());
+        assert_eq!(o.effects, vec![("out".to_string(), Action::CaptureAddress)]);
+        assert!(evaluate_for(&filters, Category::Read, &facts())
+            .matched
+            .is_empty());
+    }
+
+    #[test]
     fn filters_deserialize_from_the_json_the_ui_edits() {
         let f: Vec<Filter> = serde_json::from_str(
             r#"[{"id":"f1","conditions":[{"type":"text","field":"subject","op":"contains","value":"faktura"},{"type":"has_attachment"}],
@@ -329,6 +472,11 @@ mod tests {
         )
         .unwrap();
         assert!(f[0].enabled && f[0].mode == MatchMode::All);
+        assert_eq!(
+            f[0].category,
+            Category::Incoming,
+            "older filters are incoming filters"
+        );
         assert_eq!(f[0].conditions[1], Condition::HasAttachment { value: true });
     }
 }
