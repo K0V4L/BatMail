@@ -22,15 +22,31 @@ body {
 .dark .bg-white { background-color: #1f1f1f; }
 .dark input, .dark textarea, .dark select { color: #e8e8e8; }
 .dark ::-webkit-scrollbar-thumb { background: #4a4a4a; }
+
+/*
+ * Motywy (Opcje → Motyw; src/theme.ts ustawia data-theme na <html>). Tło jest wspólne, motyw zmienia:
+ *   --icon    ikony działań na pasku i ikony folderów w lewym panelu
+ *   --accent  pasek nad aktywną zakładką i ramka zaznaczonego załącznika
+ *   --sel     zaznaczenie na liście, w menu i wśród załączników
+ *   --folder  aktywny folder
+ */
+:root { --icon: #10b981; --accent: #3b82f6; --sel: #264f78; --folder: #327ca6; }
+:root[data-theme="orange"] { --icon: #f98b2b; --accent: #f98b2b; --sel: #6e3d12; --folder: #a9540f; }
+:root[data-theme="blue"] { --icon: #4da3ff; --accent: #4da3ff; --sel: #1f4f8f; --folder: #2a69bd; }
+.act-icon, .folder-icon { color: var(--icon); }
+.folder-icon { display: inline-block; vertical-align: -2px; margin-right: 3px; }
+.folder-active { background: var(--folder); color: #fff; }
+/* Na kolorowym tle ikona ma kolor tekstu, żeby była widoczna. */
+.folder-active .folder-icon, .folder-colored .folder-icon { color: inherit; }
 .menu-item { cursor: default; }
 .menu-item:hover { color: #fff; }
 .tool-btn { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 2px 8px; font-size: 10px; color: #c4c4c4; border-radius: 4px; }
 .tool-btn:hover:not(:disabled) { background: #3a3a3a; }
-.ftab[aria-pressed="true"] { background: #1f1f1f; color: #fff; box-shadow: inset 0 2px 0 #3b82f6; }
-.mail-card.selected { background: #264f78; }
+.ftab[aria-pressed="true"] { background: #1f1f1f; color: #fff; box-shadow: inset 0 2px 0 var(--accent); }
+.mail-card.selected { background: var(--sel); }
 .dark .mail-card { background: #242424; }
 .dark .mail-card:hover { background: #2c2c2c; }
-.dark .mail-card.selected { background: #264f78; }
+.dark .mail-card.selected { background: var(--sel); }
 .dark .bg-slate-900 { background-color: #111; --color-slate-100: #f1f5f9; --color-slate-700: #334155; }
 .dark .bg-slate-800 { background-color: #4a4a4a; }
 .dark .bg-slate-900.border, .dark textarea.bg-slate-900 { border-color: #3a3a3a; }
@@ -39,7 +55,7 @@ body {
 .menu-item { padding: 2px 6px; border-radius: 3px; }
 .menu-pop { position: fixed; z-index: 50; min-width: 15rem; background: #2d2d2d; border: 1px solid #4a4a4a; border-radius: 4px; padding: 3px 0; box-shadow: 0 8px 24px rgba(0,0,0,.5); font-size: 12px; }
 .menu-entry { display: flex; justify-content: space-between; gap: 2rem; width: 100%; text-align: left; padding: 4px 14px; color: #e8e8e8; }
-.menu-entry:hover:not(:disabled) { background: #264f78; }
+.menu-entry:hover:not(:disabled) { background: var(--sel); }
 .menu-entry:disabled { color: #777; }
 .menu-icon { display: inline-flex; vertical-align: -2px; }
 .menu-entry:disabled .menu-icon { opacity: 0.5; }
@@ -64,8 +80,8 @@ body {
 .att-bar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 4px 0 6px; border-bottom: 1px solid var(--color-slate-100); }
 .att-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 18rem; padding: 2px 8px; border: 1px solid var(--color-slate-200); border-radius: 4px; background: var(--color-slate-50); color: var(--color-slate-800); cursor: default; user-select: none; }
 .att-chip:hover { border-color: var(--color-slate-300); }
-.att-chip.selected { border-color: #3d7bd9; background: #264f78; color: #fff; }
-.att-chip.selected .att-size { color: #cfe0f5; }
+.att-chip.selected { border-color: var(--accent); background: var(--sel); color: #fff; }
+.att-chip.selected .att-size { color: rgb(255 255 255 / 0.8); }
 .att-chip.unavailable { opacity: .55; }
 .att-chip .att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .att-size { color: var(--color-slate-500); white-space: nowrap; }
@@ -87,3 +103,5 @@ body {
 /* Per-row "delete locally" trash in the message list: neutral, orange on hover. */
 .row-trash { color: inherit; }
 .row-trash:hover { color: #f97316; }
+/* These rules are outside Tailwind's layers and would otherwise override its .hidden. */
+.img-bar.hidden, .reader-format.hidden { display: none; }

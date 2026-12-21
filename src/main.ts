@@ -17,6 +17,8 @@ import { SafeHtml, html } from "./lib/html";
 const TRASH_SVG = new SafeHtml('<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>');
 import { mountMenus, type MenuItem } from "./menus";
 import { ZOOM_LEVELS, currentZoom, initZoom, setZoom, stepZoom } from "./zoom";
+import { THEMES, currentTheme, initTheme, setTheme } from "./theme";
+import { folderIcon } from "./folder-icons";
 import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t, type Key } from "./i18n";
 import { INTERVALS, Scheduler, checkInterval, setCheckInterval, singleFlight } from "./mailcheck";
 import { showAbout } from "./about";
@@ -36,6 +38,8 @@ import type {
 
 type Tab = "mail" | "contacts" | "keys" | "rules" | "mime" | "sqlite" | "accounts";
 type SortKey = "from" | "subject" | "date";
+
+initTheme();
 
 const CONFIG_KEY = "batmail.config";
 /** Signatures, templates and filters; kept across launches and carried by backups. */
@@ -420,13 +424,12 @@ async function renderFolders(): Promise<void> {
     addIdentity("__gmail_account", gmailStatus.email, config.aliases["__gmail_account"]?.name ?? "");
   }
   for (const a of await mailAccounts.list().catch((): MailAccountView[] => [])) addIdentity(aliasId(a.email), a.email, a.name);
-  const icon = (l: string) => (l === "INBOX" ? "📥" : l === "SENT" ? "📤" : l === "STARRED" ? "⭐" : l === "UNREAD" ? "✉️" : l === "PARKED" ? "🅿️" : l === "ATTACHMENTS" ? "📎" : l === "DRAFT" ? "📝" : l === "SPAM" ? "🚫" : l === "TRASH" ? "🗑️" : "📁");
   const accountRow = (a: AccountInfo) => a.id === activeId
     ? html`<button data-account="${a.id}" class="w-full flex items-center px-2 py-1 font-semibold text-slate-900"><span class="flex-1 truncate text-left">▾ ${a.email}</span><span class="w-14 text-right">${sum.unread}</span><span class="w-14 text-right">${sum.total}</span></button>`.value
     : html`<button data-account="${a.id}" class="w-full flex items-center px-2 py-1 text-slate-500 hover:bg-slate-200/60"><span class="flex-1 truncate text-left">▸ ${a.email}</span></button>`.value;
   const folderRows = all.map((l) => html`
-    <button data-label="${l.label}" style="${l.label !== state.activeLabel && folderColors[l.label] && FOLDER_COLORS[folderColors[l.label]] ? `background:${FOLDER_COLORS[folderColors[l.label]][1]};color:#1b1b1b` : ""}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l.label === state.activeLabel ? "bg-sky-400/80 text-slate-900" : "text-slate-700 hover:bg-slate-200/60"} ${l.unread ? "font-semibold" : ""} ${VIRTUAL.has(l.label) ? "italic" : ""}">
-      <span class="flex-1 truncate text-left">${icon(l.label)} ${labelName(l.label)}</span>
+    <button data-label="${l.label}" style="${l.label !== state.activeLabel && folderColors[l.label] && FOLDER_COLORS[folderColors[l.label]] ? `background:${FOLDER_COLORS[folderColors[l.label]][1]};color:#1b1b1b` : ""}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l.label === state.activeLabel ? "folder-active" : "text-slate-700 hover:bg-slate-200/60"} ${l.unread ? "font-semibold" : ""} ${VIRTUAL.has(l.label) ? "italic" : ""} ${FOLDER_COLORS[folderColors[l.label]] ? "folder-colored" : ""}">
+      <span class="flex-1 truncate text-left">${folderIcon(l.label)} ${labelName(l.label)}</span>
       <span class="w-14 text-right">${l.unread || ""}</span><span class="w-14 text-right opacity-70">${l.total}</span>
     </button>`.value).join("");
   $("folder-tree").innerHTML = accounts.map((a) => accountRow(a) + (a.id === activeId ? folderRows : "")).join("");
@@ -2003,6 +2006,8 @@ mountMenus($("menubar"), {
   ],
   options: () => [
     { label: t("m.configEditor"), run: () => switchTab("rules") },
+    { sep: true, label: "" },
+    ...THEMES.map((id): MenuItem => ({ label: t("m.theme", { name: t(`theme.${id}`) }), hint: currentTheme() === id ? "✓" : "", run: () => setTheme(id) })),
     { sep: true, label: "" },
     ...LANGS.map((l): MenuItem => ({ label: t("m.language", { name: LANG_NAMES[l] }), hint: lang() === l ? "✓" : "", run: () => setLang(l) })),
   ],

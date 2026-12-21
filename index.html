@@ -28,16 +28,16 @@
         </nav>
       </div>
       <div class="h-11 px-3 flex items-center gap-1.5 border-t border-slate-200/70">
-        <button id="btn-get-mail" class="tool-btn disabled:opacity-40" data-i18n-title="tb.getMail.title" title="Pobierz nową pocztę ze wszystkich kont (F2, ⇧⌘N)"><span class="text-lg leading-none text-emerald-500">⟳</span><span data-i18n="tb.getMail">Pobierz</span></button>
+        <button id="btn-get-mail" class="tool-btn disabled:opacity-40" data-i18n-title="tb.getMail.title" title="Pobierz nową pocztę ze wszystkich kont (F2, ⇧⌘N)"><span class="act-icon text-lg leading-none">⟳</span><span data-i18n="tb.getMail">Pobierz</span></button>
         <span class="w-px h-6 bg-slate-300 mx-1"></span>
-        <button id="btn-compose-new" class="tool-btn" data-i18n-title="tb.new.title" title="Nowa wiadomość (⌘N)"><span class="text-lg leading-none text-emerald-500">✎</span><span data-i18n="tb.new">Nowa</span></button>
+        <button id="btn-compose-new" class="tool-btn" data-i18n-title="tb.new.title" title="Nowa wiadomość (⌘N)"><span class="act-icon text-lg leading-none">✎</span><span data-i18n="tb.new">Nowa</span></button>
         <span class="w-px h-6 bg-slate-300 mx-1"></span>
-        <button id="btn-reply" class="tool-btn disabled:opacity-40" data-i18n-title="tb.reply.title" title="Odpowiedz (⌘R)"><span class="text-lg leading-none text-emerald-500">↩</span><span data-i18n="tb.reply">Odpowiedz</span></button>
-        <button id="btn-reply-all" class="tool-btn disabled:opacity-40" data-i18n-title="tb.replyAll.title" title="Odpowiedz wszystkim (⇧⌘R)"><span class="text-lg leading-none text-emerald-500">⇇</span><span data-i18n="tb.replyAll">Wszystkim</span></button>
-        <button id="btn-forward" class="tool-btn disabled:opacity-40" data-i18n-title="tb.forward.title" title="Przekaż (⌘J)"><span class="text-lg leading-none text-emerald-500">↪</span><span data-i18n="tb.forward">Przekaż</span></button>
+        <button id="btn-reply" class="tool-btn disabled:opacity-40" data-i18n-title="tb.reply.title" title="Odpowiedz (⌘R)"><span class="act-icon text-lg leading-none">↩</span><span data-i18n="tb.reply">Odpowiedz</span></button>
+        <button id="btn-reply-all" class="tool-btn disabled:opacity-40" data-i18n-title="tb.replyAll.title" title="Odpowiedz wszystkim (⇧⌘R)"><span class="act-icon text-lg leading-none">⇇</span><span data-i18n="tb.replyAll">Wszystkim</span></button>
+        <button id="btn-forward" class="tool-btn disabled:opacity-40" data-i18n-title="tb.forward.title" title="Przekaż (⌘J)"><span class="act-icon text-lg leading-none">↪</span><span data-i18n="tb.forward">Przekaż</span></button>
         <button id="btn-delete-server" class="tool-btn disabled:opacity-40" data-i18n-title="msg.deleteServerTitle" title="Przenieś wiadomość do Kosza na serwerze i usuń ją tutaj"><span aria-hidden="true" class="trash-icon leading-none"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></span><span data-i18n="msg.deleteServer">Usuń z serwera</span></button>
         <span class="w-px h-6 bg-slate-300 mx-1"></span>
-        <button id="btn-import" class="tool-btn" data-i18n-title="tb.import.title" title="Importuj .eml lub .mbox"><span class="text-lg leading-none text-sky-400">⇩</span><span data-i18n="tb.import">Importuj</span></button>
+        <button id="btn-import" class="tool-btn" data-i18n-title="tb.import.title" title="Importuj .eml lub .mbox"><span class="act-icon text-lg leading-none">⇩</span><span data-i18n="tb.import">Importuj</span></button>
         <input id="import-file" type="file" accept=".eml,.mbox,.mbx,message/rfc822" multiple class="hidden" />
         <span id="mailcheck-status" class="text-[11px] text-slate-500 truncate ml-2" role="status"></span>
         <span id="import-status" class="text-[11px] text-slate-500 truncate ml-2" role="status"></span>
