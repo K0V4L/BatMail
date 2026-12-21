@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/batmail-core", "src-tauri"]
 
 [workspace.package]
-version = "0.50.0"
+version = "0.51.0"
 edition = "2021"
 license = "UNLICENSED"
 authors = ["Storm32@Robert Magdziarz"]
