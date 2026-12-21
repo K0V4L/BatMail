@@ -17,6 +17,7 @@ import { SafeHtml, html } from "./lib/html";
 const TRASH_SVG = new SafeHtml('<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>');
 import { mountMenus, type MenuItem } from "./menus";
 import { ZOOM_LEVELS, currentZoom, initZoom, setZoom, stepZoom } from "./zoom";
+import { TRANSPARENCY_LEVELS, currentTransparency, initTransparency, previewTransparency, setTransparency } from "./highlight";
 import { THEMES, currentTheme, initTheme, previewTheme, setTheme } from "./theme";
 import { folderIcon } from "./folder-icons";
 import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t, type Key } from "./i18n";
@@ -40,6 +41,7 @@ type Tab = "mail" | "contacts" | "keys" | "rules" | "mime" | "sqlite" | "account
 type SortKey = "from" | "subject" | "date";
 
 initTheme();
+initTransparency();
 
 const CONFIG_KEY = "batmail.config";
 /** Signatures, templates and filters; kept across launches and carried by backups. */
@@ -1996,6 +1998,10 @@ mountMenus($("menubar"), {
     { label: t("m.themes"), items: () => THEMES.map((id): MenuItem => ({
       label: t(`theme.${id}`), hint: currentTheme() === id ? "✓" : "", run: () => setTheme(id),
       preview: () => previewTheme(id), endPreview: () => previewTheme(null),
+    })) },
+    { label: t("m.transparency"), items: () => TRANSPARENCY_LEVELS.map((n): MenuItem => ({
+      label: `${n}%`, hint: currentTransparency() === n ? "✓" : "", run: () => setTransparency(n),
+      preview: () => previewTransparency(n), endPreview: () => previewTransparency(null),
     })) },
     { sep: true, label: "" },
     ...ZOOM_LEVELS.map((z): MenuItem => ({

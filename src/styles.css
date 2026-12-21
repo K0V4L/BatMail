@@ -26,17 +26,40 @@ body {
 /*
  * Motywy (Widok → Motywy; src/theme.ts ustawia data-theme na <html>). Tło jest wspólne, motyw zmienia:
  *   --icon    ikony działań na pasku i ikony folderów w lewym panelu
- *   --accent  pasek nad aktywną zakładką, ramka zaznaczonego załącznika oraz (w 20%) zaznaczenie folderu i wiadomości
- *   --sel     zaznaczenie w menu i wśród załączników
+ *   --accent  pasek nad aktywną zakładką, ramka zaznaczonego załącznika oraz zaznaczenie folderu i wiadomości
+ *   --sel     zaznaczenie w menu i wśród załączników, pełne tło pasków zaznaczenia
  */
-:root { --icon: #10b981; --accent: #3b82f6; --sel: #264f78; }
+:root { --icon: #10b981; --accent: #10b981; --sel: #14573f; }
 :root[data-theme="orange"] { --icon: #f98b2b; --accent: #f98b2b; --sel: #6e3d12; }
 :root[data-theme="blue"] { --icon: #4da3ff; --accent: #4da3ff; --sel: #1f4f8f; }
 .act-icon, .folder-icon { color: var(--icon); }
 .folder-icon { display: inline-block; vertical-align: -2px; margin-right: 3px; }
-/* Paski zaznaczenia w obu panelach: 80% przezroczystości. */
-.dark { --row-sel: color-mix(in srgb, var(--accent) 20%, transparent); }
-.folder-active { background: var(--row-sel); color: #fff; }
+/*
+ * Paski zaznaczenia w obu panelach: szkło w kolorze motywu. --row-opacity (0–1) ustawia
+ * src/highlight.ts według Widok → Przezroczystość. Im pełniejsze krycie, tym bliżej ciemnego
+ * --sel, żeby jasny tekst był czytelny; przy zerowym zostaje sama obwódka.
+ */
+:root { --row-opacity: 0.25; }
+.dark .folder-active, .dark .mail-card.selected {
+  --fill: color-mix(in srgb, var(--sel) calc(var(--row-opacity) * 100%), var(--accent));
+  --rest: calc(1 - var(--row-opacity));
+  --gloss: min(1, var(--row-opacity) * 5);
+  background:
+    linear-gradient(rgb(255 255 255 / calc(var(--gloss) * 0.13)), rgb(255 255 255 / calc(var(--gloss) * 0.03)) 50%, transparent 50%) border-box,
+    linear-gradient(
+      color-mix(in srgb, var(--fill) calc(var(--row-opacity) * (100% + 20% * var(--rest))), transparent),
+      color-mix(in srgb, var(--fill) calc(var(--row-opacity) * (100% - 30% * var(--rest))), transparent) 55%,
+      color-mix(in srgb, var(--fill) calc(var(--row-opacity) * (100% + 30% * var(--rest))), transparent)) border-box;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / calc(var(--gloss) * 0.28)),
+    0 2px 6px rgb(0 0 0 / calc(var(--gloss) * 0.3));
+  outline: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  outline-offset: -1px;
+  border-radius: 7px;
+}
+.dark .mail-card.selected { --color-slate-400: #c0c0c0; --color-slate-500: #d0d0d0; }
+.dark .folder-active:focus-visible { outline: 2px solid var(--accent); }
+.folder-active { color: #fff; }
 /* Na kolorowym tle ikona ma kolor tekstu, żeby była widoczna. */
 .folder-colored:not(.folder-active) .folder-icon { color: inherit; }
 .menu-item { cursor: default; }
@@ -44,9 +67,8 @@ body {
 .tool-btn { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 2px 8px; font-size: 10px; color: #c4c4c4; border-radius: 4px; }
 .tool-btn:hover:not(:disabled) { background: #3a3a3a; }
 .ftab[aria-pressed="true"] { background: #1f1f1f; color: #fff; box-shadow: inset 0 2px 0 var(--accent); }
-.dark .mail-card { background: #242424; }
-.dark .mail-card:hover { background: #2c2c2c; }
-.dark .mail-card.selected { background: var(--row-sel); }
+.dark .mail-card:not(.selected) { background: #242424; }
+.dark .mail-card:not(.selected):hover { background: #2c2c2c; }
 .dark .bg-slate-900 { background-color: #111; --color-slate-100: #f1f5f9; --color-slate-700: #334155; }
 .dark .bg-slate-800 { background-color: #4a4a4a; }
 .dark .bg-slate-900.border, .dark textarea.bg-slate-900 { border-color: #3a3a3a; }
@@ -115,10 +137,9 @@ body {
   --color-slate-50: #2a2a2a; --color-slate-100: #303030; --color-slate-200: #3c3c3c; --color-slate-300: #4e4e4e;
   --color-slate-400: #9a9a9a; --color-slate-500: #ababab;
 }
-[data-theme="thebat"] .dark .bg-white, [data-theme="thebat"] .dark .mail-card { background-color: #2a2a2a; }
+[data-theme="thebat"] .dark .bg-white, [data-theme="thebat"] .dark .mail-card:not(.selected) { background-color: #2a2a2a; }
 [data-theme="thebat"] .dark :is(input, select, textarea).bg-white { background-color: #363636; }
-[data-theme="thebat"] .dark .mail-card:hover { background-color: #333333; }
-[data-theme="thebat"] .dark .mail-card.selected { background-color: var(--row-sel); }
+[data-theme="thebat"] .dark .mail-card:not(.selected):hover { background-color: #333333; }
 [data-theme="thebat"] header { background-color: #181818; }
 [data-theme="thebat"] #folder-tree [data-account] { border-bottom: 1px solid #2f4a70; }
 [data-theme="thebat"] .folder-icon { fill: rgb(47 127 230 / 0.6); }
