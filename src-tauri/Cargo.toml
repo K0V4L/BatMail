@@ -17,6 +17,7 @@ batmail-core = { path = "../crates/batmail-core" }
 tauri = { version = "2.13", features = [] }
 serde.workspace = true
 serde_json.workspace = true
+base64 = "0.22"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-dialog = "2"

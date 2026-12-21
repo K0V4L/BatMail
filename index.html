@@ -20,6 +20,7 @@
         <nav class="ml-auto flex items-center gap-1 text-xs">
           <button data-tab="mail" data-i18n="tab.mail" class="tab-btn px-3 py-1 rounded-md bg-slate-300 text-slate-900">Poczta</button>
           <button data-tab="contacts" data-i18n="tab.contacts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Książka adresowa</button>
+          <button data-tab="keys" data-i18n="tab.keys" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Klucze</button>
           <button data-tab="rules" data-i18n="tab.rules" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Stopki i reguły</button>
           <button data-tab="mime" data-i18n="tab.mime" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Inspektor MIME</button>
           <button data-tab="accounts" data-i18n="tab.accounts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Konta</button>
@@ -35,6 +36,7 @@
         <button id="btn-reply-all" class="tool-btn disabled:opacity-40" data-i18n-title="tb.replyAll.title" title="Odpowiedz wszystkim (⇧⌘R)"><span class="text-lg leading-none text-emerald-500">⇇</span><span data-i18n="tb.replyAll">Wszystkim</span></button>
         <button id="btn-forward" class="tool-btn disabled:opacity-40" data-i18n-title="tb.forward.title" title="Przekaż (⌘J)"><span class="text-lg leading-none text-sky-400">➜</span><span data-i18n="tb.forward">Przekaż</span></button>
         <button id="btn-delete-message" class="tool-btn disabled:opacity-40" data-i18n-title="msg.deleteTitle" title="Usuń lokalną kopię wiadomości"><span aria-hidden="true">✕</span><span data-i18n="msg.delete">Usuń lokalnie</span></button>
+        <button id="btn-delete-server" class="tool-btn disabled:opacity-40" data-i18n-title="msg.deleteServerTitle" title="Przenieś wiadomość do Kosza na serwerze i usuń ją tutaj"><span aria-hidden="true" class="text-red-500">🗑</span><span data-i18n="msg.deleteServer">Usuń z serwera</span></button>
         <span class="w-px h-6 bg-slate-300 mx-1"></span>
         <button id="btn-import" class="tool-btn" data-i18n-title="tb.import.title" title="Importuj .eml lub .mbox"><span class="text-lg leading-none text-sky-400">⇩</span><span data-i18n="tb.import">Importuj</span></button>
         <input id="import-file" type="file" accept=".eml,.mbox,.mbx,message/rfc822" multiple class="hidden" />
@@ -91,6 +93,8 @@
             <h2 id="reader-subject" class="text-base font-semibold text-slate-900"></h2>
             <div class="flex justify-end"><button id="btn-add-contact" class="text-[11px] text-sky-400 hover:underline" data-i18n="reader.addContact" data-i18n-title="reader.addContact.title" title="Dodaj nadawcę do książki adresowej">＋ Dodaj nadawcę do kontaktów</button></div>
             <dl id="reader-headers" class="grid grid-cols-[4rem_1fr] gap-x-3 gap-y-0.5 text-xs border-b border-slate-100 pb-3"></dl>
+            <!-- OpenPGP / S/MIME: podpis i szyfrowanie (wypełnia src/security.ts) -->
+            <div id="reader-security" class="hidden space-y-1 text-xs" role="status"></div>
             <!-- Pasek załączników jak w The Bat!: pod nagłówkami, nad treścią -->
             <div id="reader-attachments" class="text-xs text-slate-700"></div>
             <div id="attachment-viewer" class="hidden border border-slate-200 rounded">
@@ -173,6 +177,16 @@
           <div class="flex items-center justify-between mt-2.5">
             <span id="comp-status" class="text-[11px] text-slate-500" data-i18n="comp.hint">Zmiana pola „Od”, „Do” lub akcji przelicza stopkę natychmiast.</span>
             <div class="flex items-center gap-2">
+              <div id="comp-sec-box" class="flex items-center gap-2 text-[11px] text-slate-700 border border-slate-300 rounded px-2 py-1 bg-white" data-i18n-title="sec.compTitle" title="Podpis i szyfrowanie (jak menu Prywatność w The Bat!)">
+                <span aria-hidden="true">🔐</span>
+                <select id="comp-sec-scheme" class="bg-transparent text-[11px]" data-i18n-aria="sec.compScheme" aria-label="Zabezpieczenie wiadomości">
+                  <option value="" data-i18n="sec.compNone">Bez zabezpieczeń</option>
+                  <option value="pgp">OpenPGP</option>
+                  <option value="smime">S/MIME</option>
+                </select>
+                <label class="flex items-center gap-1"><input id="comp-sec-sign" type="checkbox" /><span data-i18n="sec.compSign">Podpisz</span></label>
+                <label class="flex items-center gap-1"><input id="comp-sec-encrypt" type="checkbox" /><span data-i18n="sec.compEncrypt">Szyfruj</span></label>
+              </div>
               <button id="btn-inspect-mime" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium" data-i18n="comp.inspect">Podejrzyj MIME</button>
               <button id="btn-send-msg" class="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium shadow-sm" data-i18n="comp.send">Wyślij</button>
             </div>
@@ -293,6 +307,24 @@
       </section>
     </main>
 
+    <!-- TAB: KEYS (OpenPGP keys and S/MIME certificates) -->
+    <main id="view-keys" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0 overflow-y-auto">
+      <div class="max-w-5xl space-y-3 text-xs">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-900" data-i18n="sec.keysTitle">Klucze OpenPGP i certyfikaty S/MIME</h2>
+          <p class="text-slate-500 mt-1" data-i18n="sec.keysDesc">Klucze prywatne są zapisane tylko w postaci chronionej hasłem (OpenPGP) lub jako plik PKCS#12 z hasłem (S/MIME). BatMail pyta o hasło przy podpisywaniu i odszyfrowywaniu i może je pamiętać do zamknięcia aplikacji.</p>
+        </div>
+        <div class="flex flex-wrap gap-2 items-center">
+          <button id="btn-key-generate" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" data-i18n="sec.genButton">Nowy klucz OpenPGP…</button>
+          <button id="btn-key-import" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="sec.importButton">Importuj klucz lub certyfikat…</button>
+          <button id="btn-key-forget" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="sec.forget">Zapomnij zapamiętane hasła</button>
+          <span id="keys-status" class="text-slate-600 break-words" role="status"></span>
+        </div>
+        <div id="keys-list" class="bg-white border border-slate-200 rounded-lg p-3 overflow-x-auto"></div>
+        <p class="text-slate-400" data-i18n="sec.keysHelp">Importuj klucze publiczne korespondentów (.asc) i ich certyfikaty (.pem, .crt, .cer), a własny certyfikat S/MIME z kluczem prywatnym jako plik .p12/.pfx. Certyfikaty z poprawnie podpisanych wiadomości S/MIME są dodawane same, ale nie są przez to uznawane za zaufane.</p>
+      </div>
+    </main>
+
     <!-- TAB 2: RULES JSON EDITOR -->
     <main id="view-rules" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0">
       <div class="flex items-center justify-between mb-3">
@@ -411,7 +443,14 @@
       </div>
       <p id="ma-note" class="text-slate-500 min-h-[1rem]"></p>
       <fieldset class="border border-slate-200 rounded p-2">
-        <legend class="px-1 font-medium text-slate-700" data-i18n="ma.incoming">Poczta przychodząca (IMAP)</legend>
+        <legend class="px-1 font-medium text-slate-700" data-i18n="ma.incoming">Poczta przychodząca</legend>
+        <div class="flex items-center gap-2 mb-2">
+          <label for="ma-incoming" class="text-slate-600" data-i18n="ma.protocol">Protokół</label>
+          <select id="ma-incoming" class="bg-white border border-slate-300 rounded px-1 py-1">
+            <option value="imap">IMAP</option><option value="pop3">POP3</option>
+          </select>
+          <span id="ma-pop3-note" class="hidden text-slate-500" data-i18n="ma.pop3Note">Poczta zostaje na serwerze; pobierane są tylko nowe wiadomości.</span>
+        </div>
         <div class="grid grid-cols-[1fr_5rem_7rem] gap-2">
           <input id="ma-imap-host" type="text" spellcheck="false" data-i18n-aria="ma.server" aria-label="Serwer" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
           <input id="ma-imap-port" type="text" inputmode="numeric" data-i18n-aria="ma.port" aria-label="Port" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />

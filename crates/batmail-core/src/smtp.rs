@@ -35,6 +35,9 @@ pub struct Draft {
     pub references: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<OutgoingAttachment>,
+    /// Sign and/or encrypt with OpenPGP or S/MIME.
+    #[serde(default)]
+    pub security: Option<crate::crypto::SecurityRequest>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -62,6 +65,15 @@ fn header_safe(s: &str) -> bool {
 }
 
 pub fn prepare(draft: Draft) -> Result<Delivery> {
+    prepare_with(draft, None)
+}
+
+/// Builds the message; when the draft asks for signing or encryption, `keys` provides the
+/// key store and the passphrases entered for this send.
+pub fn prepare_with(
+    draft: Draft,
+    keys: Option<(&crate::crypto::Keyring, &crate::crypto::Passphrases)>,
+) -> Result<Delivery> {
     if ![&draft.from_name, &draft.from_email, &draft.subject]
         .iter()
         .all(|v| header_safe(v))
@@ -85,6 +97,14 @@ pub fn prepare(draft: Draft) -> Result<Delivery> {
         .from(sender.clone())
         .subject(&draft.subject)
         .message_id(None);
+    // Encryption must cover everyone who gets the message: To, Cc and Bcc.
+    let everyone: Vec<String> = draft
+        .to
+        .iter()
+        .chain(&draft.cc)
+        .chain(&draft.bcc)
+        .cloned()
+        .collect();
     // Envelope recipients: everyone, each address once.
     let mut to: Vec<String> = Vec::new();
     let mut add = |mailbox: &Mailbox| {
@@ -123,8 +143,9 @@ pub fn prepare(draft: Draft) -> Result<Delivery> {
     let alternative = MultiPart::alternative()
         .singlepart(SinglePart::plain(draft.body_text))
         .singlepart(SinglePart::html(draft.body_html));
-    let message = if draft.attachments.is_empty() {
-        builder.multipart(alternative)
+    let security = draft.security.filter(|s| s.active());
+    let body = if draft.attachments.is_empty() {
+        alternative
     } else {
         let mut mixed = MultiPart::mixed().multipart(alternative);
         let mut total = 0usize;
@@ -146,14 +167,34 @@ pub fn prepare(draft: Draft) -> Result<Delivery> {
                 Attachment::new(safe_filename(&attachment.filename)).body(bytes, content_type),
             );
         }
-        builder.multipart(mixed)
-    }
-    .map_err(invalid)?;
+        mixed
+    };
+    let formatted = match security {
+        None => builder.multipart(body).map_err(invalid)?.formatted(),
+        Some(request) => {
+            let (keyring, passphrases) =
+                keys.ok_or_else(|| invalid("szyfrowanie nie jest dostępne w tym trybie"))?;
+            let entity = crate::crypto::protect(
+                &body.formatted(),
+                &request,
+                from.as_ref(),
+                &everyone,
+                keyring,
+                passphrases,
+            )?;
+            let headers = builder
+                .header(ContentType::TEXT_PLAIN)
+                .body(String::new())
+                .map_err(invalid)?
+                .formatted();
+            crate::crypto::mime::wrap_message(&headers, &entity)
+        }
+    };
     Ok(Delivery {
         from: from.to_string(),
         to,
         subject: draft.subject,
-        mime_base64: STANDARD.encode(message.formatted()),
+        mime_base64: STANDARD.encode(formatted),
     })
 }
 
@@ -276,6 +317,7 @@ mod tests {
             in_reply_to: Some("<parent@example.org>".into()),
             references: vec!["<old@example.org>".into(), "<parent@example.org>".into()],
             attachments: vec![],
+            security: None,
             ..Default::default()
         }
     }

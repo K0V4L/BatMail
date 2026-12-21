@@ -1,17 +1,29 @@
 //! Mail accounts other than Gmail (Account > New… in The Bat!): any IMAP/SMTP server with a
 //! login and password. Server settings live in `accounts.json`; the password is kept in the
 //! macOS Keychain (elsewhere, during development, in a file readable only by the user).
-//! Mail is only read from the server and never deleted there.
+//! Incoming mail comes over IMAP or POP3. Downloading never deletes anything on the server;
+//! changes made here (read, star, deleting) are sent only when the user makes them.
 
 use crate::gmail::{self, write_private, DeliveryResult};
 use batmail_core::{
     imap::{self, Security},
+    pop3,
     smtp::{self, Draft},
     store::Store,
-    sync::sync_folder,
+    sync::{push_folder, sync_folder},
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+/// Protocol of the incoming server (`imap_host`/`imap_port` hold its address either way).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Incoming {
+    #[default]
+    Imap,
+    /// Mail is left on the server; only new messages are downloaded.
+    Pop3,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MailAccount {
@@ -26,6 +38,8 @@ pub struct MailAccount {
     pub smtp_security: Security,
     /// Login for both servers; usually the address itself.
     pub username: String,
+    #[serde(default)]
+    pub incoming: Incoming,
 }
 
 #[derive(Serialize)]
@@ -150,7 +164,11 @@ fn normalized(mut a: MailAccount) -> Result<MailAccount, String> {
         return Err("Podaj poprawny adres e-mail".into());
     }
     if !valid_host(&a.imap_host) {
-        return Err("Podaj serwer IMAP".into());
+        return Err(match a.incoming {
+            Incoming::Imap => "Podaj serwer IMAP",
+            Incoming::Pop3 => "Podaj serwer POP3",
+        }
+        .into());
     }
     if !valid_host(&a.smtp_host) {
         return Err("Podaj serwer SMTP".into());
@@ -219,12 +237,26 @@ pub struct TestResult {
 pub fn test(dir: &Path, account: MailAccount, password: &str) -> Result<TestResult, String> {
     let a = normalized(account)?;
     let pw = password_for(dir, &a.email, password)?;
-    let imap = imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)
-        .and_then(|mut c| {
-            let folders = c.list_folders()?;
-            let _ = c.logout();
-            Ok(folders.len())
-        });
+    let imap = match a.incoming {
+        Incoming::Imap => {
+            imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)
+                .and_then(|mut c| {
+                    let folders = c.list_folders()?;
+                    let _ = c.logout();
+                    Ok(folders.len())
+                })
+        }
+        // POP3 has one mailbox: report how many messages it holds. Nothing is changed.
+        Incoming::Pop3 => {
+            pop3::connect(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw).and_then(
+                |mut c| {
+                    let n = c.uidl()?.len();
+                    let _ = c.quit();
+                    Ok(n)
+                },
+            )
+        }
+    };
     let smtp = smtp::password_transport(
         &a.smtp_host,
         a.smtp_port,
@@ -265,13 +297,18 @@ pub struct AccountSync {
     pub refreshed: u32,
     pub skipped: u32,
     pub folders: u32,
+    /// Changes made here (read, star, deleting) that reached the server.
+    pub pushed: u32,
+    /// Local copies removed because the message was deleted on the server.
+    pub removed: u32,
     /// Empty when everything went well; otherwise the first problem (other folders still synced).
     pub error: String,
 }
 
+static SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Pulls new mail from every folder of the account. Messages stay on the server.
 pub fn sync(dir: &Path, a: &MailAccount) -> AccountSync {
-    static SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = SYNC.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = AccountSync {
         email: a.email.clone(),
@@ -283,9 +320,32 @@ pub fn sync(dir: &Path, a: &MailAccount) -> AccountSync {
     out
 }
 
+fn password(dir: &Path, a: &MailAccount) -> Result<String, String> {
+    secret::load(dir, &a.email)
+        .ok_or_else(|| "Brak hasła w Pęku kluczy; wpisz je w ustawieniach konta".to_string())
+}
+
+fn sync_pop3_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<(), String> {
+    let pw = password(dir, a)?;
+    let mut client = pop3::connect(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)
+        .map_err(|e| e.to_string())?;
+    let mut store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
+    let account = store
+        .ensure_account(&a.email, &a.name)
+        .map_err(|e| e.to_string())?;
+    let r = pop3::sync_pop3(&mut store, &mut client, account).map_err(|e| e.to_string())?;
+    out.folders = 1;
+    out.added += r.added;
+    out.skipped += r.skipped_unparsable;
+    out.pushed += r.deleted;
+    Ok(())
+}
+
 fn sync_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<(), String> {
-    let pw = secret::load(dir, &a.email)
-        .ok_or("Brak hasła w Pęku kluczy; wpisz je w ustawieniach konta")?;
+    if a.incoming == Incoming::Pop3 {
+        return sync_pop3_into(dir, a, out);
+    }
+    let pw = password(dir, a)?;
     let mut client =
         imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)
             .map_err(|e| e.to_string())?;
@@ -301,6 +361,13 @@ fn sync_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<(), S
                 out.added += r.added;
                 out.refreshed += r.refreshed;
                 out.skipped += r.skipped_unparsable;
+                out.pushed += r.pushed;
+                out.removed += r.removed;
+                if let Some(e) = r.push_error {
+                    if out.error.is_empty() {
+                        out.error = format!("{}: {e}", f.name);
+                    }
+                }
             }
             Err(e) if out.error.is_empty() => out.error = format!("{}: {e}", f.name),
             Err(_) => {}
@@ -308,6 +375,54 @@ fn sync_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<(), S
     }
     let _ = client.logout();
     Ok(())
+}
+
+/// Sends the changes made here right away, without downloading (POP3: one short session, which
+/// also fetches new mail). Returns how many reached the server; queued ones wait for the next
+/// mail check when the server cannot be reached.
+pub fn push(dir: &Path, a: &MailAccount) -> Result<u32, String> {
+    if a.incoming == Incoming::Pop3 {
+        let mut out = AccountSync::default();
+        let _guard = SYNC.lock().unwrap_or_else(|e| e.into_inner());
+        sync_pop3_into(dir, a, &mut out)?;
+        return Ok(out.pushed);
+    }
+    let _guard = SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    let mut store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
+    let account = store
+        .ensure_account(&a.email, &a.name)
+        .map_err(|e| e.to_string())?;
+    let folders = store
+        .folders_with_changes(account)
+        .map_err(|e| e.to_string())?;
+    if folders.is_empty() {
+        return Ok(0);
+    }
+    let pw = password(dir, a)?;
+    let mut client =
+        imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)
+            .map_err(|e| e.to_string())?;
+    client.list_folders().map_err(|e| e.to_string())?;
+    let mut pushed = 0;
+    let mut first_error = None;
+    for f in folders {
+        match push_folder(&mut store, &mut client, account, &f) {
+            Ok((n, e)) => {
+                pushed += n;
+                if let Some(e) = e {
+                    first_error.get_or_insert(format!("{f}: {e}"));
+                }
+            }
+            Err(e) => {
+                first_error.get_or_insert(format!("{f}: {e}"));
+            }
+        }
+    }
+    let _ = client.logout();
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(pushed),
+    }
 }
 
 // ---------- sending ----------
@@ -330,12 +445,22 @@ pub fn owns(dir: &Path, account_id: i64) -> bool {
     matches!(delivery_context(dir, account_id), Ok(Some(_)))
 }
 
-pub fn send(dir: &Path, account_id: i64, draft: Draft) -> Result<DeliveryResult, String> {
+pub fn send(
+    dir: &Path,
+    account_id: i64,
+    draft: Draft,
+    passphrases: &batmail_core::crypto::Passphrases,
+) -> Result<DeliveryResult, String> {
     let (a, store) = delivery_context(dir, account_id)?.ok_or("Nie znaleziono konta")?;
     if !draft.from_email.eq_ignore_ascii_case(&a.email) {
         return Err("Adres nadawcy musi być adresem wybranego konta".into());
     }
-    let delivery = smtp::prepare(draft).map_err(|e| e.to_string())?;
+    let keyring = match draft.security.is_some_and(|s| s.active()) {
+        true => Some(batmail_core::crypto::Keyring::load(&store).map_err(|e| e.to_string())?),
+        false => None,
+    };
+    let delivery = smtp::prepare_with(draft, keyring.as_ref().map(|k| (k, passphrases)))
+        .map_err(|e| e.to_string())?;
     let json = serde_json::to_string(&delivery).map_err(|e| e.to_string())?;
     let id = store
         .queue_delivery(account_id, &json)
@@ -450,6 +575,7 @@ mod tests {
             smtp_port: 465,
             smtp_security: Security::Tls,
             username: "".into(),
+            incoming: Incoming::Imap,
         }
     }
 
@@ -517,9 +643,13 @@ mod tests {
             in_reply_to: None,
             references: Vec::new(),
             attachments: Vec::new(),
+            security: None,
             ..Default::default()
         };
-        assert!(send(&d, id, draft).err().unwrap().contains("nadawcy"));
+        assert!(send(&d, id, draft, &Default::default())
+            .err()
+            .unwrap()
+            .contains("nadawcy"));
         assert!(store.delivery_states(id).unwrap().is_empty());
         std::fs::remove_dir_all(d).ok();
     }

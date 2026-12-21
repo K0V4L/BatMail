@@ -4,7 +4,7 @@ import defaultConfig from "./lib/default-config.json";
 import { withSignature } from "./lib/compose";
 import { backend, backups, exchange, gmail, mailAccounts, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
 import { applyGroup, contactLabel, emptyDetails, groupAddresses, initials as contactInitials, matchingGroups, parseExtraEmails } from "./lib/contacts";
-import { aliasId, domainOf, parsePort, portForSecurity, summarize, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
+import { aliasId, domainOf, parsePort, hostForProtocol, portForSecurity, summarize, type Incoming, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
 import { applySettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountFilterEditor, newFilter } from "./filter-editor";
 import { html } from "./lib/html";
@@ -18,6 +18,7 @@ import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files"
 import { MAX_TEXT_PREVIEW_BYTES, attachmentIcon, blobType, blockedRemoteCount, decodeText, htmlPreviewDocument, previewKind } from "./lib/attachment-preview";
 import { beginForward, canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "./lib/send-composition";
 import { deleteLocalMessage } from "./lib/delete-message";
+import { composerSecurity, decryptedBody, ensureSendReady, importKeyFromAttachment, initSecurity, prefillForReply, renderKeys, setComposerSecurity, showMessageSecurity } from "./security";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
@@ -25,7 +26,7 @@ import type {
   ComposeAction, Contact, ContactDetails, ContactFormat, ContactGroup, ContactInput, ExportScope, FilterDef, MessageFormat, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage,
 } from "./lib/types";
 
-type Tab = "mail" | "contacts" | "rules" | "mime" | "sqlite" | "accounts";
+type Tab = "mail" | "contacts" | "keys" | "rules" | "mime" | "sqlite" | "accounts";
 type SortKey = "from" | "subject" | "date";
 
 const CONFIG_KEY = "batmail.config";
@@ -167,7 +168,7 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
       date: new Date(parent.date_ts * 1000).toLocaleDateString(locale()),
       time: new Date(parent.date_ts * 1000).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }),
       message_id: parent.rfc_message_id,
-      body: parent.body_text,
+      body: decryptedBody(parent.id) ?? parent.body_text,
     },
     from_name: alias?.name ?? "",
     from_addr: alias?.email ?? "",
@@ -191,6 +192,7 @@ function startNew(): void {
   state.composeAttachments = [];
   renderComposeAttachments();
   state.parent = null;
+  setComposerSecurity(null);
   input("comp-to").value = "";
   input("comp-cc").value = "";
   input("comp-bcc").value = "";
@@ -205,6 +207,7 @@ function startReply(all: boolean): void {
   state.composeAttachments = [];
   renderComposeAttachments();
   state.parent = parent;
+  prefillForReply(parent.id);
   const own = ownEmails();
   const recipients = [parent.from_email];
   if (all) {
@@ -228,6 +231,7 @@ function startForward(): void {
     state.composeAttachments = [];
     renderComposeAttachments();
     state.parent = parent;
+    prefillForReply(parent.id);
     input("comp-to").value = "";
     input("comp-cc").value = "";
     input("comp-bcc").value = "";
@@ -292,13 +296,20 @@ async function sendMessage(): Promise<void> {
     const aliasId = input("comp-from").value;
     if (!config.aliases[aliasId]) throw new Error(t("comp.signatureError"));
     const parent = state.action === "reply" || state.action === "reply_all" ? state.parent : null;
+    const recipients = splitRecipients(input("comp-to").value);
+    const cc = splitRecipients(input("comp-cc").value);
+    const bcc = splitRecipients(input("comp-bcc").value);
+    const security = composerSecurity();
+    if (security) {
+      $("comp-status").textContent = t("comp.checkingKeys");
+      // Encrypting needs a key for everyone who gets the message, Cc and Bcc included.
+      await ensureSendReady(security, config.aliases[aliasId].email, [...recipients, ...cc, ...bcc]);
+    }
     const snapshot = captureSendSnapshot({
       config, aliasId, action: state.action,
-      recipients: splitRecipients(input("comp-to").value),
-      cc: splitRecipients(input("comp-cc").value),
-      bcc: splitRecipients(input("comp-bcc").value),
+      recipients, cc, bcc,
       subject: input("comp-subject").value.trim() || t("comp.noSubject"),
-      body: input("comp-body").value, parent, files: state.composeAttachments,
+      body: input("comp-body").value, parent, files: state.composeAttachments, security,
     });
     const result = await composeSender.send(snapshot);
     $("comp-status").textContent = deliveryStatus(result);
@@ -417,6 +428,7 @@ function renderTable(): void {
     : `<div class="p-6 text-center text-slate-400 text-xs">${t("list.empty")}</div>`;
   for (const id of ["btn-reply", "btn-reply-all", "btn-forward"]) $<HTMLButtonElement>(id).disabled = !state.current;
   $<HTMLButtonElement>("btn-delete-message").disabled = !state.current || state.current.id !== state.selectedId || deletingMessage;
+  $<HTMLButtonElement>("btn-delete-server").disabled = !state.current || state.current.id !== state.selectedId || deletingMessage;
 }
 
 async function refreshList(): Promise<void> {
@@ -442,7 +454,7 @@ function renderReader(): void {
     [t("hdr.date"), new Date(m.date_ts * 1000).toLocaleString(locale())],
   ];
   $("reader-headers").innerHTML = fields.map(([k, v]) => html`<dt class="text-slate-400">${k}:</dt><dd class="text-slate-800 break-words">${v}</dd>`.value).join("");
-  $("reader-body").textContent = m.body_text;
+  $("reader-body").textContent = decryptedBody(m.id) ?? m.body_text;
   const list = state.readerAttachments;
   const error = state.readerAttachmentError;
   const items = list?.items ?? [];
@@ -465,6 +477,10 @@ function renderReader(): void {
   `.value;
   $("reader-meta").textContent = `${m.rfc_message_id} • ${t("reader.thread")} ${m.gm_thrid}`;
 }
+
+/** Keys and certificates that can go straight into the Keys tab. */
+const isKeyAttachment = (a: AttachmentInfo) =>
+  a.content_type === "application/pgp-keys" || a.content_type === "application/pkix-cert" || /\.(asc|pem|crt|cer|p12|pfx)$/i.test(a.filename);
 
 function findAttachment(id: number): AttachmentInfo | undefined {
   return state.readerAttachments?.items.find((a) => a.id === id);
@@ -652,6 +668,7 @@ async function selectMessage(id: number): Promise<void> {
   }
   renderTable();
   renderReader();
+  if (state.current) void showMessageSecurity(id);
   if (state.current?.has_attachments) {
     try {
       const list = await backend.listAttachments(id);
@@ -669,18 +686,26 @@ async function selectMessage(id: number): Promise<void> {
 }
 
 let deletingMessage = false;
-async function removeCurrentMessage(): Promise<void> {
+/**
+ * Deletes the selected message after confirmation: only the local copy, or (`onServer`, an
+ * explicit choice) also on the server, where it goes to Trash.
+ */
+async function removeCurrentMessage(onServer = false): Promise<void> {
   const message = state.current;
   if (!message || message.id !== state.selectedId || deletingMessage) return;
   deletingMessage = true;
   renderTable();
+  const subject = message.subject || t("comp.noSubject");
+  let done = t("msg.deleted");
   try {
     const removed = await deleteLocalMessage(
       message.id,
-      () => window.confirm(t("msg.confirmDelete", { subject: message.subject || t("comp.noSubject") })),
-      (id) => {
-        $("delete-message-status").textContent = t("msg.deleting");
-        return backend.deleteLocalMessage(id);
+      () => window.confirm(t(onServer ? "msg.confirmDeleteServer" : "msg.confirmDelete", { subject })),
+      async (id) => {
+        $("delete-message-status").textContent = t(onServer ? "msg.deletingServer" : "msg.deleting");
+        if (!onServer) return backend.deleteLocalMessage(id);
+        const r = await backend.deleteMessageOnServer(id);
+        done = !r.done ? t("msg.deleteServerQueued", { e: r.error }) : t(r.to_trash ? "msg.deletedServerTrash" : "msg.deletedServerGone");
       },
     );
     if (!removed) return;
@@ -691,14 +716,14 @@ async function removeCurrentMessage(): Promise<void> {
       closeAttachmentPreview();
       renderReader();
     }
-    $("delete-message-status").textContent = t("msg.deleted");
+    $("delete-message-status").textContent = done;
     try {
       await Promise.all([renderFolders(), refreshList()]);
     } catch (e) {
       $("delete-message-status").textContent = t("msg.refreshFailed", { e: errorText(e) });
     }
   } catch (e) {
-    $("delete-message-status").textContent = t("msg.deleteFailed", { e: errorText(e) });
+    $("delete-message-status").textContent = t(onServer ? "msg.deleteServerFailed" : "msg.deleteFailed", { e: errorText(e) });
   } finally {
     deletingMessage = false;
     renderTable();
@@ -715,7 +740,7 @@ async function selectLabel(label: string): Promise<void> {
 
 function switchTab(tab: Tab): void {
   state.activeTab = tab;
-  (["mail", "contacts", "rules", "mime", "sqlite", "accounts"] as Tab[]).forEach((id) => $(`view-${id}`).classList.toggle("hidden", id !== tab));
+  (["mail", "contacts", "keys", "rules", "mime", "sqlite", "accounts"] as Tab[]).forEach((id) => $(`view-${id}`).classList.toggle("hidden", id !== tab));
   document.querySelectorAll<HTMLElement>(".tab-btn").forEach((btn) => {
     btn.className = btn.dataset.tab === tab
       ? "tab-btn px-3 py-1 rounded-md bg-slate-300 text-slate-900"
@@ -723,6 +748,7 @@ function switchTab(tab: Tab): void {
   });
   if (tab === "mime") renderMimeInspector();
   if (tab === "contacts") void renderContacts();
+  if (tab === "keys") void renderKeys();
   if (tab === "sqlite") void renderSqlite();
   if (tab === "accounts") void renderAccounts();
   if (tab === "rules") {
@@ -879,6 +905,7 @@ $("btn-reply").addEventListener("click", () => startReply(false));
 $("btn-reply-all").addEventListener("click", () => startReply(true));
 $("btn-forward").addEventListener("click", startForward);
 $("btn-delete-message").addEventListener("click", () => void removeCurrentMessage());
+$("btn-delete-server").addEventListener("click", () => void removeCurrentMessage(true));
 
 $("btn-inspect-mime").addEventListener("click", () => switchTab("mime"));
 $<HTMLInputElement>("comp-files").addEventListener("change", (event) => {
@@ -954,6 +981,7 @@ $("reader-attachments").addEventListener("contextmenu", (event) => {
     { label: t("att.saveAll"), run: available ? () => void saveAllAttachments() : undefined },
     { label: "", sep: true },
     { label: t("att.delete"), hint: "⌘⌫", run: item.available ? () => void deleteAttachment(item.id) : undefined },
+    ...(item.available && isKeyAttachment(item) ? [{ label: "", sep: true }, { label: t("sec.importKey"), run: () => void importKeyFromAttachment(item.id) }] : []),
   ]);
 });
 $("viewer-close").addEventListener("click", () => { closeAttachmentPreview(); renderReader(); });
@@ -1377,6 +1405,13 @@ void updateComposerPreview();
 
 const cur = () => state.current;
 initZoom();
+initSecurity({
+  rerenderReader: () => renderReader(),
+  identity: () => {
+    const alias = config.aliases[input("comp-from").value] ?? config.aliases[input("sidebar-alias").value];
+    return { name: alias?.name ?? "", email: alias?.email ?? "" };
+  },
+});
 mountMenus($("menubar"), {
   message: () => [
     { label: t("m.newMessage"), hint: "⌘N", run: startNew },
@@ -1385,6 +1420,7 @@ mountMenus($("menubar"), {
     { label: t("m.replyAll"), hint: "⇧⌘R", run: () => startReply(true), disabled: !cur() },
     { label: t("m.forward"), hint: "⌘J", run: startForward, disabled: !cur() },
     { label: t("msg.delete"), run: () => void removeCurrentMessage(), disabled: !cur() || deletingMessage },
+    { label: t("msg.deleteServer"), run: () => void removeCurrentMessage(true), disabled: !cur() || deletingMessage },
     { sep: true, label: "" },
     { label: t("m.exportEml"), disabled: !cur(), run: () => { const m = cur(); if (m) void exportMessages({ kind: "messages", ids: [m.id] }, "eml", m.subject); } },
     { label: t("m.exportMsgMbox"), disabled: !cur(), run: () => { const m = cur(); if (m) void exportMessages({ kind: "messages", ids: [m.id] }, "mbox", m.subject || "wiadomosc"); } },
@@ -1684,7 +1720,13 @@ function readWizard(): MailAccount {
     smtp_host: input("ma-smtp-host").value.trim(),
     smtp_port: port("ma-smtp-port"),
     smtp_security: sel("ma-smtp-security").value as Security,
+    incoming: sel("ma-incoming").value as Incoming,
   };
+}
+
+/** Shows which incoming protocol is chosen (POP3 note under the selector). */
+function showIncoming(): void {
+  $("ma-pop3-note").classList.toggle("hidden", sel("ma-incoming").value !== "pop3");
 }
 
 function fillServers(a: Pick<MailAccount, "imap_host" | "imap_port" | "imap_security" | "smtp_host" | "smtp_port" | "smtp_security">): void {
@@ -1694,6 +1736,8 @@ function fillServers(a: Pick<MailAccount, "imap_host" | "imap_port" | "imap_secu
   input("ma-smtp-host").value = a.smtp_host;
   input("ma-smtp-port").value = String(a.smtp_port);
   sel("ma-smtp-security").value = a.smtp_security;
+  sel("ma-incoming").value = "imap";
+  showIncoming();
 }
 
 /** Fills the servers from the address, like The Bat!'s wizard, whenever the domain changes. */
@@ -1724,6 +1768,8 @@ async function openAccountWizard(email?: string): Promise<void> {
     input("ma-name").value = existing.name;
     input("ma-username").value = existing.username === existing.email ? "" : existing.username;
     fillServers(existing);
+    sel("ma-incoming").value = existing.incoming ?? "imap";
+    showIncoming();
   } else {
     fillServers({ imap_host: "", imap_port: 993, imap_security: "tls", smtp_host: "", smtp_port: 465, smtp_security: "tls" });
   }
@@ -1757,9 +1803,17 @@ input("ma-email").addEventListener("change", () => void applyPreset());
 for (const kind of ["imap", "smtp"] as const) {
   sel(`ma-${kind}-security`).addEventListener("change", () => {
     const port = input(`ma-${kind}-port`);
-    port.value = String(portForSecurity(kind, sel(`ma-${kind}-security`).value as Security, port.value));
+    const proto = kind === "imap" ? (sel("ma-incoming").value as Incoming) : kind;
+    port.value = String(portForSecurity(proto, sel(`ma-${kind}-security`).value as Security, port.value));
   });
 }
+sel("ma-incoming").addEventListener("change", () => {
+  const incoming = sel("ma-incoming").value as Incoming;
+  const port = input("ma-imap-port");
+  port.value = String(portForSecurity(incoming, sel("ma-imap-security").value as Security, port.value));
+  input("ma-imap-host").value = hostForProtocol(incoming, input("ma-imap-host").value);
+  showIncoming();
+});
 $("ma-cancel").addEventListener("click", closeAccountWizard);
 $("ma-dialog").addEventListener("keydown", (e) => { if (e.key === "Escape") closeAccountWizard(); });
 $("ma-new").addEventListener("click", () => void openAccountWizard());
@@ -1767,7 +1821,9 @@ $("ma-new").addEventListener("click", () => void openAccountWizard());
 $("ma-test").addEventListener("click", () => void wizardAction(t("ma.testing"), async () => {
   const r = await mailAccounts.test(readWizard(), input("ma-password").value);
   const lines = [
-    r.imap_ok ? t("ma.imapOk", { n: r.imap }) : t("ma.imapBad", { e: r.imap }),
+    sel("ma-incoming").value === "pop3"
+      ? (r.imap_ok ? t("ma.pop3Ok", { n: r.imap }) : t("ma.pop3Bad", { e: r.imap }))
+      : (r.imap_ok ? t("ma.imapOk", { n: r.imap }) : t("ma.imapBad", { e: r.imap })),
     r.smtp_ok ? t("ma.smtpOk") : t("ma.smtpBad", { e: r.smtp }),
   ];
   wizardStatus(lines.join("\n"), !(r.imap_ok && r.smtp_ok));
