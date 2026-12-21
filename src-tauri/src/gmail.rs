@@ -41,7 +41,7 @@ fn save(dir: &Path, s: &Settings) -> Result<(), String> {
     write_private(&settings_path(dir), &json)
 }
 
-fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -107,8 +107,8 @@ mod secret {
 pub struct GmailStatus {
     client_id: String,
     has_secret: bool,
-    email: String,
-    connected: bool,
+    pub(crate) email: String,
+    pub(crate) connected: bool,
 }
 
 pub fn status(dir: &Path) -> GmailStatus {
@@ -244,17 +244,17 @@ pub fn forget(dir: &Path, email: &str) -> Result<bool, String> {
 
 #[derive(Serialize, Debug)]
 pub struct SyncSummary {
-    folder: String,
-    added: u32,
-    refreshed: u32,
-    skipped: u32,
+    pub(crate) folder: String,
+    pub(crate) added: u32,
+    pub(crate) refreshed: u32,
+    pub(crate) skipped: u32,
 }
 
 #[derive(Serialize)]
 pub struct DeliveryResult {
-    id: i64,
-    status: String,
-    error: String,
+    pub(crate) id: i64,
+    pub(crate) status: String,
+    pub(crate) error: String,
 }
 
 fn delivery_context(dir: &Path, account_id: i64) -> Result<(Settings, Store), String> {
@@ -348,7 +348,7 @@ fn deliver(
     })
 }
 
-fn finish_attempt(
+pub(crate) fn finish_attempt(
     store: &Store,
     account_id: i64,
     id: i64,

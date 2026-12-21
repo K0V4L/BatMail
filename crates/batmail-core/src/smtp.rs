@@ -161,6 +161,42 @@ pub fn send_with(
         })
 }
 
+/// Any SMTP server with a login and password: implicit TLS (465) or STARTTLS (587).
+/// Certificates are always verified.
+pub fn password_transport(
+    host: &str,
+    port: u16,
+    security: crate::imap::Security,
+    user: &str,
+    password: &str,
+) -> Result<SmtpTransport> {
+    let builder = match security {
+        crate::imap::Security::Tls => SmtpTransport::relay(host),
+        crate::imap::Security::Starttls => SmtpTransport::starttls_relay(host),
+    }
+    .map_err(invalid)?;
+    Ok(builder
+        .port(port)
+        .credentials(Credentials::new(user.into(), password.into()))
+        .authentication(vec![Mechanism::Plain, Mechanism::Login])
+        .timeout(Some(Duration::from_secs(30)))
+        .build())
+}
+
+/// Opens a session and authenticates, without sending anything ("Test connection").
+pub fn test_transport(transport: &SmtpTransport) -> Result<()> {
+    match transport.test_connection() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(invalid("serwer SMTP nie odpowiada")),
+        Err(e) => Err(invalid(e)),
+    }
+}
+
+/// The raw message of a prepared delivery (for the copy in the Sent folder).
+pub fn raw_message(delivery: &Delivery) -> Result<Vec<u8>> {
+    STANDARD.decode(&delivery.mime_base64).map_err(invalid)
+}
+
 pub fn gmail_transport(email: &str, access_token: &str) -> Result<SmtpTransport> {
     Ok(SmtpTransport::relay("smtp.gmail.com")
         .map_err(invalid)?

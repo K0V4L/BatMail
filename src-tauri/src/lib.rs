@@ -10,6 +10,7 @@ use batmail_core::{
     },
     templates::{self, Expanded, MacroContext},
 };
+mod accounts;
 mod gmail;
 
 use serde::Serialize;
@@ -451,7 +452,11 @@ async fn send_gmail(
     let account_id = acc(&app.state::<AppState>())?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        gmail::send(&state.data_dir, account_id, draft)
+        if accounts::owns(&state.data_dir, account_id) {
+            accounts::send(&state.data_dir, account_id, draft)
+        } else {
+            gmail::send(&state.data_dir, account_id, draft)
+        }
     })
     .await
     .map_err(err)?
@@ -462,7 +467,11 @@ async fn retry_gmail(app: tauri::AppHandle, id: i64) -> CmdResult<gmail::Deliver
     let account_id = acc(&app.state::<AppState>())?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        gmail::retry(&state.data_dir, account_id, id)
+        if accounts::owns(&state.data_dir, account_id) {
+            accounts::retry(&state.data_dir, account_id, id)
+        } else {
+            gmail::retry(&state.data_dir, account_id, id)
+        }
     })
     .await
     .map_err(err)?
@@ -515,6 +524,7 @@ fn delete_account(state: State<AppState>, id: i64) -> CmdResult<i64> {
         demo::mark_demo_removed(&store).map_err(err)?;
     } else {
         gmail::forget(&state.data_dir, &account.email)?;
+        accounts::forget(&state.data_dir, &account.email)?;
     }
     store.delete_account(id).map_err(err)?;
     let mut active = state.account_id.lock().map_err(err)?;
@@ -565,6 +575,77 @@ async fn gmail_sync(app: tauri::AppHandle) -> CmdResult<gmail::SyncSummary> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         gmail::sync(&state.data_dir)
+    })
+    .await
+    .map_err(err)?
+}
+
+// ---------- other mail accounts (Account > New… in The Bat!) ----------
+
+#[tauri::command]
+fn mail_accounts(state: State<AppState>) -> Vec<accounts::AccountView> {
+    accounts::list(&state.data_dir)
+}
+
+#[tauri::command]
+fn mail_account_preset(email: String) -> Option<batmail_core::providers::Preset> {
+    batmail_core::providers::preset_for(&email)
+}
+
+#[tauri::command]
+fn mail_account_save(
+    state: State<AppState>,
+    account: accounts::MailAccount,
+    password: String,
+) -> CmdResult<i64> {
+    let store = state.store.lock().map_err(err)?;
+    accounts::save(&state.data_dir, &store, account, &password)
+}
+
+#[tauri::command]
+async fn mail_account_test(
+    app: tauri::AppHandle,
+    account: accounts::MailAccount,
+    password: String,
+) -> CmdResult<accounts::TestResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        accounts::test(&state.data_dir, account, &password)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// "Get new mail" for every account: Gmail when connected, then each other account.
+/// One account's failure does not stop the others; each result carries its own error.
+#[tauri::command]
+async fn sync_all_accounts(app: tauri::AppHandle) -> CmdResult<Vec<accounts::AccountSync>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let dir = &state.data_dir;
+        let mut out = Vec::new();
+        let gm = gmail::status(dir);
+        if gm.connected {
+            out.push(match gmail::sync(dir) {
+                Ok(r) => accounts::AccountSync {
+                    email: gm.email.clone(),
+                    added: r.added,
+                    refreshed: r.refreshed,
+                    skipped: r.skipped,
+                    folders: 1,
+                    error: String::new(),
+                },
+                Err(error) => accounts::AccountSync {
+                    email: gm.email.clone(),
+                    error,
+                    ..Default::default()
+                },
+            });
+        }
+        for a in accounts::list_settings(dir) {
+            out.push(accounts::sync(dir, &a));
+        }
+        Ok(out)
     })
     .await
     .map_err(err)?
@@ -734,6 +815,11 @@ pub fn run() {
             gmail_connect,
             gmail_disconnect,
             gmail_sync,
+            mail_accounts,
+            mail_account_preset,
+            mail_account_save,
+            mail_account_test,
+            sync_all_accounts,
             create_backup,
             pick_backup,
             restore_backup

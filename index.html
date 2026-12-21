@@ -27,7 +27,7 @@
         </nav>
       </div>
       <div class="h-11 px-3 flex items-center gap-1.5 border-t border-slate-200/70">
-        <button id="btn-get-mail" class="tool-btn disabled:opacity-40" data-i18n-title="tb.getMail.title" title="Pobierz nową pocztę z Gmaila (F2, ⇧⌘N)"><span class="text-lg leading-none text-amber-400">⟳</span><span data-i18n="tb.getMail">Pobierz</span></button>
+        <button id="btn-get-mail" class="tool-btn disabled:opacity-40" data-i18n-title="tb.getMail.title" title="Pobierz nową pocztę ze wszystkich kont (F2, ⇧⌘N)"><span class="text-lg leading-none text-amber-400">⟳</span><span data-i18n="tb.getMail">Pobierz</span></button>
         <span class="w-px h-6 bg-slate-300 mx-1"></span>
         <button id="btn-compose-new" class="tool-btn" data-i18n-title="tb.new.title" title="Nowa wiadomość (⌘N)"><span class="text-lg leading-none">✎</span><span data-i18n="tb.new">Nowa</span></button>
         <span class="w-px h-6 bg-slate-300 mx-1"></span>
@@ -275,6 +275,11 @@
         </div>
         <p id="gm-status" class="text-slate-500" role="status"></p>
         <div class="pt-2 border-t border-slate-200">
+          <h2 class="text-sm font-semibold text-slate-900" data-i18n="ma.sectionTitle">Inne konta pocztowe (IMAP/SMTP)</h2>
+          <p class="text-slate-500 mt-1" data-i18n="ma.sectionDesc">WP, Onet, Interia, o2, iCloud, poczta firmowa i każdy inny serwer IMAP. Hasło jest w Pęku kluczy macOS, a pobrana poczta zostaje na serwerze.</p>
+          <button id="ma-new" class="mt-2 px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" data-i18n="ma.new">Nowe konto…</button>
+        </div>
+        <div class="pt-2 border-t border-slate-200">
           <h2 class="text-sm font-semibold text-slate-900" data-i18n="acc.listTitle">Konta w BatMail</h2>
           <p class="text-slate-500 mt-1" data-i18n="acc.listDesc">Usunięcie konta kasuje z tego Maca jego pobraną pocztę, foldery, kontakty i kolejkę wysyłki. Poczta na serwerze zostaje. To samo robi menu Konto › Usuń konto.</p>
           <ul id="acc-list" class="mt-2 space-y-1"></ul>
@@ -290,6 +295,49 @@
       </div>
       <div id="sqlite-tables" class="space-y-4"></div>
     </main>
+  </div>
+  <!-- Account > New… wizard (The Bat!) -->
+  <div id="ma-dialog" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="ma-title">
+    <form id="ma-form" class="bg-white text-slate-800 rounded-lg shadow-xl w-full max-w-lg max-h-full overflow-y-auto p-4 space-y-3 text-xs" novalidate>
+      <h2 id="ma-title" class="text-sm font-semibold text-slate-900" data-i18n="ma.titleNew">Nowe konto pocztowe</h2>
+      <div class="grid grid-cols-[8rem_1fr] gap-2 items-center">
+        <label for="ma-email" class="text-slate-600" data-i18n="ma.email">Adres e-mail</label>
+        <input id="ma-email" type="email" autocomplete="off" spellcheck="false" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+        <label for="ma-name" class="text-slate-600" data-i18n="ma.name">Imię i nazwisko</label>
+        <input id="ma-name" type="text" autocomplete="off" class="bg-white border border-slate-300 rounded px-2 py-1" />
+        <label for="ma-username" class="text-slate-600" data-i18n="ma.username">Login</label>
+        <input id="ma-username" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="ma.usernameSame" placeholder="(taki jak adres)" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+        <label for="ma-password" class="text-slate-600" data-i18n="ma.password">Hasło</label>
+        <input id="ma-password" type="password" autocomplete="off" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+      </div>
+      <p id="ma-note" class="text-slate-500 min-h-[1rem]"></p>
+      <fieldset class="border border-slate-200 rounded p-2">
+        <legend class="px-1 font-medium text-slate-700" data-i18n="ma.incoming">Poczta przychodząca (IMAP)</legend>
+        <div class="grid grid-cols-[1fr_5rem_7rem] gap-2">
+          <input id="ma-imap-host" type="text" spellcheck="false" data-i18n-aria="ma.server" aria-label="Serwer" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+          <input id="ma-imap-port" type="text" inputmode="numeric" data-i18n-aria="ma.port" aria-label="Port" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+          <select id="ma-imap-security" data-i18n-aria="ma.security" aria-label="Szyfrowanie" class="bg-white border border-slate-300 rounded px-1 py-1">
+            <option value="tls">SSL/TLS</option><option value="starttls">STARTTLS</option>
+          </select>
+        </div>
+      </fieldset>
+      <fieldset class="border border-slate-200 rounded p-2">
+        <legend class="px-1 font-medium text-slate-700" data-i18n="ma.outgoing">Poczta wychodząca (SMTP)</legend>
+        <div class="grid grid-cols-[1fr_5rem_7rem] gap-2">
+          <input id="ma-smtp-host" type="text" spellcheck="false" data-i18n-aria="ma.server" aria-label="Serwer" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+          <input id="ma-smtp-port" type="text" inputmode="numeric" data-i18n-aria="ma.port" aria-label="Port" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+          <select id="ma-smtp-security" data-i18n-aria="ma.security" aria-label="Szyfrowanie" class="bg-white border border-slate-300 rounded px-1 py-1">
+            <option value="tls">SSL/TLS</option><option value="starttls">STARTTLS</option>
+          </select>
+        </div>
+      </fieldset>
+      <p id="ma-status" class="text-slate-500 whitespace-pre-line" role="status"></p>
+      <div class="flex flex-wrap gap-2 justify-end">
+        <button type="button" id="ma-test" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="ma.test">Testuj połączenie</button>
+        <button type="button" id="ma-cancel" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="ma.cancel">Anuluj</button>
+        <button type="submit" id="ma-save" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" data-i18n="ma.save">Zapisz konto</button>
+      </div>
+    </form>
   </div>
   <script type="module" src="/src/main.ts"></script>
 </body>

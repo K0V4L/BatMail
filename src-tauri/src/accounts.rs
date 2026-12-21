@@ -1,0 +1,514 @@
+//! Mail accounts other than Gmail (Account > New… in The Bat!): any IMAP/SMTP server with a
+//! login and password. Server settings live in `accounts.json`; the password is kept in the
+//! macOS Keychain (elsewhere, during development, in a file readable only by the user).
+//! Mail is only read from the server and never deleted there.
+
+use crate::gmail::{self, write_private, DeliveryResult};
+use batmail_core::{
+    imap::{self, Security},
+    smtp::{self, Draft},
+    store::Store,
+    sync::sync_folder,
+};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct MailAccount {
+    pub email: String,
+    #[serde(default)]
+    pub name: String,
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub imap_security: Security,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_security: Security,
+    /// Login for both servers; usually the address itself.
+    pub username: String,
+}
+
+#[derive(Serialize)]
+pub struct AccountView {
+    #[serde(flatten)]
+    account: MailAccount,
+    has_password: bool,
+}
+
+fn path(dir: &Path) -> PathBuf {
+    dir.join("accounts.json")
+}
+
+fn load(dir: &Path) -> Vec<MailAccount> {
+    std::fs::read(path(dir))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_all(dir: &Path, list: &[MailAccount]) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
+    write_private(&path(dir), &json)
+}
+
+pub fn find(dir: &Path, email: &str) -> Option<MailAccount> {
+    load(dir)
+        .into_iter()
+        .find(|a| a.email.eq_ignore_ascii_case(email))
+}
+
+/// Settings of every account, for the mail check.
+pub fn list_settings(dir: &Path) -> Vec<MailAccount> {
+    load(dir)
+}
+
+pub fn list(dir: &Path) -> Vec<AccountView> {
+    load(dir)
+        .into_iter()
+        .map(|account| AccountView {
+            has_password: secret::load(dir, &account.email).is_some(),
+            account,
+        })
+        .collect()
+}
+
+// ---------- password storage ----------
+
+#[cfg(target_os = "macos")]
+mod secret {
+    use super::Path;
+
+    const SERVICE: &str = "pl.batmail.app.password";
+
+    fn entry(email: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(SERVICE, &email.to_lowercase()).map_err(|e| format!("Pęk kluczy: {e}"))
+    }
+    pub fn store(_dir: &Path, email: &str, password: &str) -> Result<(), String> {
+        entry(email)?
+            .set_password(password)
+            .map_err(|e| format!("Pęk kluczy: {e}"))
+    }
+    pub fn load(_dir: &Path, email: &str) -> Option<String> {
+        entry(email).ok()?.get_password().ok()
+    }
+    pub fn delete(_dir: &Path, email: &str) {
+        if let Ok(e) = entry(email) {
+            let _ = e.delete_credential();
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod secret {
+    use super::{write_private, Path};
+
+    fn file(dir: &Path, email: &str) -> std::path::PathBuf {
+        let hex: String = email
+            .to_lowercase()
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        dir.join("passwords").join(hex)
+    }
+    pub fn store(dir: &Path, email: &str, password: &str) -> Result<(), String> {
+        let f = file(dir, email);
+        if let Some(parent) = f.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        write_private(&f, password.as_bytes())
+    }
+    pub fn load(dir: &Path, email: &str) -> Option<String> {
+        std::fs::read_to_string(file(dir, email))
+            .ok()
+            .filter(|s| !s.is_empty())
+    }
+    pub fn delete(dir: &Path, email: &str) {
+        let _ = std::fs::remove_file(file(dir, email));
+    }
+}
+
+// ---------- adding, editing, testing ----------
+
+fn valid_host(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 253
+        && h.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'))
+}
+
+/// Trims the fields and checks them; the error names the field in the user's terms.
+fn normalized(mut a: MailAccount) -> Result<MailAccount, String> {
+    a.email = a.email.trim().to_string();
+    a.name = a.name.trim().to_string();
+    a.imap_host = a.imap_host.trim().to_ascii_lowercase();
+    a.smtp_host = a.smtp_host.trim().to_ascii_lowercase();
+    a.username = a.username.trim().to_string();
+    let local_ok = a.email.split_once('@').is_some_and(|(l, d)| {
+        !l.is_empty() && d.contains('.') && !a.email.contains(char::is_whitespace)
+    });
+    if !local_ok {
+        return Err("Podaj poprawny adres e-mail".into());
+    }
+    if !valid_host(&a.imap_host) {
+        return Err("Podaj serwer IMAP".into());
+    }
+    if !valid_host(&a.smtp_host) {
+        return Err("Podaj serwer SMTP".into());
+    }
+    if a.imap_port == 0 || a.smtp_port == 0 {
+        return Err("Port musi być liczbą od 1 do 65535".into());
+    }
+    if a.username.is_empty() {
+        a.username = a.email.clone();
+    }
+    if a.name.contains(['\r', '\n']) {
+        return Err("Nazwa nie może zawierać nowej linii".into());
+    }
+    Ok(a)
+}
+
+/// Adds the account or updates its settings (the address is the key). An empty password keeps
+/// the stored one. Returns the local account id, so the tree can show it at once.
+pub fn save(
+    dir: &Path,
+    store: &Store,
+    account: MailAccount,
+    password: &str,
+) -> Result<i64, String> {
+    let a = normalized(account)?;
+    let gm = gmail::status(dir);
+    if !gm.email.is_empty() && gm.email.eq_ignore_ascii_case(&a.email) {
+        return Err("To konto jest już połączone jako Gmail".into());
+    }
+    if password.is_empty() && secret::load(dir, &a.email).is_none() {
+        return Err("Podaj hasło".into());
+    }
+    if !password.is_empty() {
+        secret::store(dir, &a.email, password)?;
+    }
+    let mut all = load(dir);
+    match all
+        .iter_mut()
+        .find(|x| x.email.eq_ignore_ascii_case(&a.email))
+    {
+        Some(existing) => *existing = a.clone(),
+        None => all.push(a.clone()),
+    }
+    save_all(dir, &all)?;
+    store
+        .ensure_account(&a.email, &a.name)
+        .map_err(|e| e.to_string())
+}
+
+fn password_for(dir: &Path, email: &str, typed: &str) -> Result<String, String> {
+    if !typed.is_empty() {
+        return Ok(typed.to_string());
+    }
+    secret::load(dir, email).ok_or_else(|| "Podaj hasło".to_string())
+}
+
+#[derive(Serialize)]
+pub struct TestResult {
+    imap_ok: bool,
+    imap: String,
+    smtp_ok: bool,
+    smtp: String,
+}
+
+/// "Test connection": logs in to both servers and lists the folders; nothing is downloaded or sent.
+pub fn test(dir: &Path, account: MailAccount, password: &str) -> Result<TestResult, String> {
+    let a = normalized(account)?;
+    let pw = password_for(dir, &a.email, password)?;
+    let imap = imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)
+        .and_then(|mut c| {
+            let folders = c.list_folders()?;
+            let _ = c.logout();
+            Ok(folders.len())
+        });
+    let smtp =
+        smtp::password_transport(&a.smtp_host, a.smtp_port, a.smtp_security, &a.username, &pw)
+            .and_then(|t| smtp::test_transport(&t));
+    Ok(TestResult {
+        imap_ok: imap.is_ok(),
+        imap: match imap {
+            Ok(n) => n.to_string(),
+            Err(e) => e.to_string(),
+        },
+        smtp_ok: smtp.is_ok(),
+        smtp: smtp.err().map(|e| e.to_string()).unwrap_or_default(),
+    })
+}
+
+/// Forgets the settings and password of a deleted account. Mail on the server stays.
+pub fn forget(dir: &Path, email: &str) -> Result<(), String> {
+    secret::delete(dir, email);
+    let mut all = load(dir);
+    let before = all.len();
+    all.retain(|a| !a.email.eq_ignore_ascii_case(email));
+    if all.len() != before {
+        save_all(dir, &all)?;
+    }
+    Ok(())
+}
+
+// ---------- getting mail ----------
+
+#[derive(Serialize, Default)]
+pub struct AccountSync {
+    pub email: String,
+    pub added: u32,
+    pub refreshed: u32,
+    pub skipped: u32,
+    pub folders: u32,
+    /// Empty when everything went well; otherwise the first problem (other folders still synced).
+    pub error: String,
+}
+
+/// Pulls new mail from every folder of the account. Messages stay on the server.
+pub fn sync(dir: &Path, a: &MailAccount) -> AccountSync {
+    static SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out = AccountSync {
+        email: a.email.clone(),
+        ..Default::default()
+    };
+    if let Err(e) = sync_into(dir, a, &mut out) {
+        out.error = e;
+    }
+    out
+}
+
+fn sync_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<(), String> {
+    let pw = secret::load(dir, &a.email)
+        .ok_or("Brak hasła w Pęku kluczy; wpisz je w ustawieniach konta")?;
+    let mut client =
+        imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)
+            .map_err(|e| e.to_string())?;
+    let folders = client.list_folders().map_err(|e| e.to_string())?;
+    let mut store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
+    let account = store
+        .ensure_account(&a.email, &a.name)
+        .map_err(|e| e.to_string())?;
+    for f in &folders {
+        match sync_folder(&mut store, &mut client, account, &f.name) {
+            Ok(r) => {
+                out.folders += 1;
+                out.added += r.added;
+                out.refreshed += r.refreshed;
+                out.skipped += r.skipped_unparsable;
+            }
+            Err(e) if out.error.is_empty() => out.error = format!("{}: {e}", f.name),
+            Err(_) => {}
+        }
+    }
+    let _ = client.logout();
+    Ok(())
+}
+
+// ---------- sending ----------
+
+fn delivery_context(dir: &Path, account_id: i64) -> Result<Option<(MailAccount, Store)>, String> {
+    let store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
+    let Some(info) = store
+        .list_accounts()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|x| x.id == account_id)
+    else {
+        return Ok(None);
+    };
+    Ok(find(dir, &info.email).map(|a| (a, store)))
+}
+
+/// Whether the account shown in the tree is one of these accounts (not Gmail).
+pub fn owns(dir: &Path, account_id: i64) -> bool {
+    matches!(delivery_context(dir, account_id), Ok(Some(_)))
+}
+
+pub fn send(dir: &Path, account_id: i64, draft: Draft) -> Result<DeliveryResult, String> {
+    let (a, store) = delivery_context(dir, account_id)?.ok_or("Nie znaleziono konta")?;
+    if !draft.from_email.eq_ignore_ascii_case(&a.email) {
+        return Err("Adres nadawcy musi być adresem wybranego konta".into());
+    }
+    let delivery = smtp::prepare(draft).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string(&delivery).map_err(|e| e.to_string())?;
+    let id = store
+        .queue_delivery(account_id, &json)
+        .map_err(|e| e.to_string())?;
+    deliver(dir, account_id, id, a, store)
+}
+
+pub fn retry(dir: &Path, account_id: i64, id: i64) -> Result<DeliveryResult, String> {
+    let (a, store) = delivery_context(dir, account_id)?.ok_or("Nie znaleziono konta")?;
+    let (_, status) = store
+        .delivery(account_id, id)
+        .map_err(|e| e.to_string())?
+        .ok_or("Nie znaleziono wiadomości w kolejce")?;
+    if status == "failed" {
+        store
+            .retry_rejected_delivery(account_id, id)
+            .map_err(|e| e.to_string())?;
+    } else if status != "pending" {
+        return Err("Nie można bezpiecznie ponowić tej wiadomości".into());
+    }
+    deliver(dir, account_id, id, a, store)
+}
+
+fn deliver(
+    dir: &Path,
+    account_id: i64,
+    id: i64,
+    a: MailAccount,
+    store: Store,
+) -> Result<DeliveryResult, String> {
+    let (json, _) = store
+        .delivery(account_id, id)
+        .map_err(|e| e.to_string())?
+        .ok_or("Nie znaleziono wiadomości w kolejce")?;
+    let delivery: smtp::Delivery = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    if !delivery.from.eq_ignore_ascii_case(&a.email) {
+        return Err("Nadawca w kolejce nie odpowiada kontu".into());
+    }
+    let transport = secret::load(dir, &a.email)
+        .ok_or("Brak hasła w Pęku kluczy; wpisz je w ustawieniach konta".to_string())
+        .and_then(|pw| {
+            smtp::password_transport(&a.smtp_host, a.smtp_port, a.smtp_security, &a.username, &pw)
+                .map(|t| (t, pw))
+                .map_err(|e| e.to_string())
+        });
+    let (transport, pw) = match transport {
+        Ok(t) => t,
+        Err(error) => {
+            if !store
+                .pending_delivery_error(account_id, id, &error)
+                .map_err(|e| e.to_string())?
+            {
+                return Err("Wiadomość nie oczekuje już na wysyłkę".into());
+            }
+            return Ok(DeliveryResult {
+                id,
+                status: "pending".into(),
+                error,
+            });
+        }
+    };
+    let result = gmail::finish_attempt(&store, account_id, id, || {
+        smtp::send_with(&transport, &delivery)
+    })?;
+    if result.status == "sent" {
+        // Unlike Gmail, a plain server keeps no copy of what was sent: put one in Sent.
+        let _ = save_sent_copy(&a, &pw, &delivery);
+    }
+    Ok(result)
+}
+
+fn save_sent_copy(a: &MailAccount, pw: &str, delivery: &smtp::Delivery) -> Result<(), String> {
+    let raw = smtp::raw_message(delivery).map_err(|e| e.to_string())?;
+    let mut c = imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, pw)
+        .map_err(|e| e.to_string())?;
+    let folders = c.list_folders().map_err(|e| e.to_string())?;
+    let sent = folders
+        .iter()
+        .find(|f| f.label == "SENT")
+        .ok_or("brak folderu Wysłane")?;
+    c.append(&sent.name, "\\Seen", &raw)
+        .map_err(|e| e.to_string())?;
+    let _ = c.logout();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("batmail-accounts-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn account(email: &str) -> MailAccount {
+        MailAccount {
+            email: email.into(),
+            name: " Jan ".into(),
+            imap_host: " IMAP.wp.pl ".into(),
+            imap_port: 993,
+            imap_security: Security::Tls,
+            smtp_host: "smtp.wp.pl".into(),
+            smtp_port: 465,
+            smtp_security: Security::Tls,
+            username: "".into(),
+        }
+    }
+
+    #[test]
+    fn save_needs_a_password_once_then_keeps_it_and_forget_removes_all() {
+        let d = tmp("save");
+        let store = Store::open(d.join("batmail.sqlite")).unwrap();
+        assert_eq!(
+            save(&d, &store, account("jan@wp.pl"), "").unwrap_err(),
+            "Podaj hasło"
+        );
+        let id = save(&d, &store, account("jan@wp.pl"), "tajne").unwrap();
+        assert!(store
+            .list_accounts()
+            .unwrap()
+            .iter()
+            .any(|a| a.id == id && a.email == "jan@wp.pl"));
+        let saved = find(&d, "JAN@wp.pl").unwrap();
+        assert_eq!(
+            (
+                saved.imap_host.as_str(),
+                saved.username.as_str(),
+                saved.name.as_str()
+            ),
+            ("imap.wp.pl", "jan@wp.pl", "Jan")
+        );
+        // Editing without a password keeps the stored one.
+        let mut changed = account("jan@wp.pl");
+        changed.smtp_port = 587;
+        changed.smtp_security = Security::Starttls;
+        assert_eq!(save(&d, &store, changed, "").unwrap(), id);
+        assert_eq!(load(&d).len(), 1);
+        assert!(list(&d)[0].has_password);
+        assert_eq!(password_for(&d, "jan@wp.pl", "").unwrap(), "tajne");
+        assert!(owns(&d, id));
+        let json = std::fs::read_to_string(path(&d)).unwrap();
+        assert!(
+            !json.contains("tajne"),
+            "the password never goes into accounts.json"
+        );
+        forget(&d, "jan@wp.pl").unwrap();
+        assert!(load(&d).is_empty() && secret::load(&d, "jan@wp.pl").is_none());
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn invalid_settings_are_refused_and_sending_checks_the_sender() {
+        let d = tmp("invalid");
+        let store = Store::open(d.join("batmail.sqlite")).unwrap();
+        let mut a = account("bez-malpy");
+        assert!(save(&d, &store, a.clone(), "x")
+            .unwrap_err()
+            .contains("adres"));
+        a = account("jan@wp.pl");
+        a.imap_host = "imap wp".into();
+        assert!(save(&d, &store, a, "x").unwrap_err().contains("IMAP"));
+        let id = save(&d, &store, account("jan@wp.pl"), "x").unwrap();
+        let draft = Draft {
+            from_name: String::new(),
+            from_email: "ktos@inny.pl".into(),
+            to: vec!["a@b.pl".into()],
+            subject: String::new(),
+            body_text: "t".into(),
+            body_html: "t".into(),
+            in_reply_to: None,
+            references: Vec::new(),
+            attachments: Vec::new(),
+        };
+        assert!(send(&d, id, draft).err().unwrap().contains("nadawcy"));
+        assert!(store.delivery_states(id).unwrap().is_empty());
+        std::fs::remove_dir_all(d).ok();
+    }
+}

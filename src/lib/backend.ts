@@ -3,6 +3,7 @@ import { mockBackend } from "./mock-db";
 import { t } from "../i18n";
 import { resolveSignatureLocal } from "./signatures";
 import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
+import type { AccountSync, MailAccount, MailAccountView, Preset, TestResult } from "./accounts";
 import type {
   AccountInfo, AttachmentList, ComposeContext, Contact, DeliveryResult, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
@@ -81,6 +82,18 @@ export const gmail = {
   sync: (): Promise<SyncSummary> => (isTauri() ? invoke("gmail_sync") : noGmail()),
   send: (draft: SendDraft): Promise<DeliveryResult> => isTauri() ? invoke("send_gmail", { draft }) : noGmail(),
   retry: (id: number): Promise<DeliveryResult> => isTauri() ? invoke("retry_gmail", { id }) : noGmail(),
+};
+
+/** Other mail accounts (IMAP/SMTP with a password) exist only in the app. */
+export const mailAccounts = {
+  list: (): Promise<MailAccountView[]> => (isTauri() ? invoke("mail_accounts") : Promise.resolve([])),
+  preset: (email: string): Promise<Preset | null> => (isTauri() ? invoke("mail_account_preset", { email }) : Promise.resolve(null)),
+  save: (account: MailAccount, password: string): Promise<number> =>
+    isTauri() ? invoke("mail_account_save", { account, password }) : noGmail(),
+  test: (account: MailAccount, password: string): Promise<TestResult> =>
+    isTauri() ? invoke("mail_account_test", { account, password }) : noGmail(),
+  /** Gmail (when connected) and every other account; one result per account. */
+  syncAll: (): Promise<AccountSync[]> => (isTauri() ? invoke("sync_all_accounts") : Promise.resolve([])),
 };
 
 export interface BackupInfo { created_at: number; app_version: string; accounts: number; messages: number; contacts: number }
