@@ -88,6 +88,8 @@ export interface StoredMessage {
   cc: string[];
   date_ts: number;
   body_text: string;
+  /** The text/html part, if the message has one. */
+  body_html?: string | null;
   has_attachments: boolean;
   seen: boolean;
   starred: boolean;
@@ -103,7 +105,7 @@ export interface SendDraft {
   security?: { scheme: "pgp" | "smime"; sign: boolean; encrypt: boolean } | null;
 }
 export interface DeliveryResult { id: number; status: string; error: string }
-export interface AttachmentInfo { id: number; filename: string; content_type: string; size: number; available: boolean; risky: boolean }
+export interface AttachmentInfo { id: number; filename: string; content_type: string; size: number; available: boolean; risky: boolean; content_id?: string | null }
 export interface AttachmentList { state: string; items: AttachmentInfo[] }
 export interface ImportReport { found: number; added: number; duplicates: number; skipped: number }
 export interface Contact { name: string; email: string; count: number; saved: boolean }

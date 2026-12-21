@@ -4,7 +4,7 @@ use crate::{
     attachments::{safe_filename, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES},
     Error, Result,
 };
-use mail_parser::MessageParser;
+use mail_parser::{MessageParser, PartKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Address {
@@ -46,6 +46,8 @@ pub struct ParsedMessage {
 #[derive(Debug, Clone)]
 pub struct ParsedAttachment {
     pub filename: String,
+    /// Content-ID without angle brackets, for `cid:` images in the HTML body.
+    pub content_id: Option<String>,
     pub content_type: String,
     pub size: usize,
     pub content: Option<Vec<u8>>,
@@ -92,7 +94,12 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
         .ok_or_else(|| Error::Parse("empty or malformed message".into()))?;
     let from = addresses(msg.from()).into_iter().next().unwrap_or_default();
     let mut body_text = msg.body_text(0).map(|b| b.to_string()).unwrap_or_default();
-    let mut body_html = msg.body_html(0).map(|b| b.to_string());
+    // Only a real text/html part: mail-parser also offers plain text converted to HTML.
+    let mut body_html = msg
+        .html_body()
+        .find(|p| matches!(p.kind(), PartKind::Html))
+        .and_then(|p| p.text())
+        .map(|b| b.to_string());
     let security = crate::crypto::detect(raw, &body_text).map(|k| (k.to_string(), raw.to_vec()));
     let encrypted = security.is_some() && crate::crypto::is_encrypted(raw, &body_text);
     if encrypted && security.as_ref().is_some_and(|(k, _)| k != "pgp-inline") {
@@ -145,6 +152,10 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
             };
             ParsedAttachment {
                 filename: safe_filename(part.attachment_name().unwrap_or("zalacznik")),
+                content_id: part
+                    .content_id()
+                    .map(|c| c.trim().trim_matches(|c| c == '<' || c == '>').to_string())
+                    .filter(|c| !c.is_empty()),
                 content_type,
                 size: part.decoded_len(),
                 content,
@@ -223,6 +234,22 @@ mod tests {
         assert_eq!(m.date_ts, 1_797_681_600);
         assert!(m.body_text.contains("Wycena w załączeniu."));
         assert_eq!(m.snippet(), "Dzień dobry, Wycena w załączeniu.");
+    }
+
+    #[test]
+    fn keeps_real_html_and_content_ids_of_inline_images() {
+        let raw = b"From: a@example.org\r\nSubject: html\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nhello\r\n--a\r\nContent-Type: multipart/related; boundary=r\r\n\r\n--r\r\nContent-Type: text/html\r\n\r\n<p>hello <img src=\"cid:logo@x\"></p>\r\n--r\r\nContent-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Disposition: inline; filename=\"logo.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0K\r\n--r--\r\n--a--\r\n";
+        let m = parse_message(raw).unwrap();
+        assert!(m.body_html.as_deref().unwrap().contains("cid:logo@x"));
+        assert_eq!(m.body_text.trim(), "hello");
+        let logo = m
+            .attachments
+            .iter()
+            .find(|a| a.filename == "logo.png")
+            .unwrap();
+        assert_eq!(logo.content_id.as_deref(), Some("logo@x"));
+        // Plain text only: no HTML body is made up from it.
+        assert!(parse_message(RAW.as_bytes()).unwrap().body_html.is_none());
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! live outside the database (the interface's settings and the account's OAuth client id).
 //! Secrets are never written: refresh tokens stay in the Keychain and the client secret is left
 //! out. The Bat!'s own `.tbk` files use an undocumented format and cannot be read here.
+//! A backup of an encrypted database is written unencrypted (see [`crate::dbcrypt`]).
 
 use crate::{
     store::{Store, SCHEMA_VERSION},
@@ -122,7 +123,13 @@ pub fn create(
         let target = part
             .to_str()
             .ok_or_else(|| invalid("nieobsługiwana ścieżka pliku"))?;
-        store.conn.execute("VACUUM INTO ?1", [target])?;
+        if store.is_encrypted() {
+            // VACUUM INTO would keep the device key, which another Mac does not have: the backup
+            // is a plain copy, like a backup of an unencrypted database.
+            crate::dbcrypt::export(&store.conn, &part, None)?;
+        } else {
+            store.conn.execute("VACUUM INTO ?1", [target])?;
+        }
         let conn = Connection::open(&part)?;
         conn.pragma_update(None, "journal_mode", "DELETE")?;
         conn.execute_batch(&format!(
@@ -268,6 +275,34 @@ mod tests {
             .save_contact(account, None, "Ala", "ala@example.com", "")
             .unwrap();
         store
+    }
+
+    #[test]
+    fn backup_of_an_encrypted_database_is_readable_without_the_key() {
+        let _g = crate::dbcrypt::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::dbcrypt::set_key(None);
+        let dir = tmp_dir("encrypted");
+        let live = dir.join("batmail.sqlite");
+        let mut store = demo_store(&live);
+        let messages = store.message_count().unwrap();
+        let key = crate::dbcrypt::new_key().unwrap();
+        crate::dbcrypt::convert(&mut store, &live, Some(key)).unwrap();
+        let file = dir.join("kopia.bmbk");
+        let made = create(&store, &file, &Extras::default(), "0.1.0").unwrap();
+        assert_eq!(made.messages, messages);
+        drop(store);
+        crate::dbcrypt::set_key(None);
+        assert!(!crate::dbcrypt::is_encrypted_file(&file).unwrap());
+        assert_eq!(inspect(&file).unwrap(), made);
+        let staging = dir.join("restore.sqlite");
+        prepare_restore(&file, &staging).unwrap();
+        assert_eq!(
+            Store::open(&staging).unwrap().message_count().unwrap(),
+            messages
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

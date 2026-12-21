@@ -91,7 +91,11 @@
           </div>
           <div id="reader-content" class="hidden max-w-3xl space-y-3">
             <h2 id="reader-subject" class="text-base font-semibold text-slate-900"></h2>
-            <div class="flex justify-end"><button id="btn-add-contact" class="text-[11px] text-sky-400 hover:underline" data-i18n="reader.addContact" data-i18n-title="reader.addContact.title" title="Dodaj nadawcę do książki adresowej">＋ Dodaj nadawcę do kontaktów</button></div>
+            <div class="flex justify-end items-center gap-3">
+              <div id="reader-format" class="hidden reader-format" role="group" data-i18n-aria="fmt.aria" aria-label="Sposób wyświetlania treści">
+                <button data-format="html" data-i18n="fmt.html" data-i18n-title="fmt.htmlTitle">HTML</button><button data-format="text" data-i18n="fmt.text" data-i18n-title="fmt.textTitle">Tekst</button>
+              </div>
+              <button id="btn-add-contact" class="text-[11px] text-sky-400 hover:underline" data-i18n="reader.addContact" data-i18n-title="reader.addContact.title" title="Dodaj nadawcę do książki adresowej">＋ Dodaj nadawcę do kontaktów</button></div>
             <dl id="reader-headers" class="grid grid-cols-[4rem_1fr] gap-x-3 gap-y-0.5 text-xs border-b border-slate-100 pb-3"></dl>
             <!-- OpenPGP / S/MIME: podpis i szyfrowanie (wypełnia src/security.ts) -->
             <div id="reader-security" class="hidden space-y-1 text-xs" role="status"></div>
@@ -107,7 +111,12 @@
               <p id="viewer-note" class="hidden px-2 py-1 text-[11px] text-amber-600 border-b border-slate-200"></p>
               <div id="viewer-content" class="overflow-auto"></div>
             </div>
-            <div id="reader-body" class="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed"></div>
+            <div id="reader-main">
+              <!-- Image Download Manager (The Bat!): zdalne obrazki zablokowane, dopóki na nie nie pozwolisz -->
+              <div id="reader-images" class="hidden img-bar" role="status"></div>
+              <div id="reader-html" class="hidden"></div>
+              <div id="reader-body" class="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed"></div>
+            </div>
             <p id="reader-meta" class="mono text-[10px] text-slate-400"></p>
           </div>
         </div>
@@ -436,6 +445,22 @@
         <p class="text-xs text-slate-500" data-i18n-html="sql.desc">Wiadomości wychodzące i ich stan są zapisywane lokalnie w <code class="mono">outbox_mutations</code>.</p>
       </div>
       <div id="sqlite-tables" class="space-y-4"></div>
+      <section class="bg-white border border-slate-200 rounded-lg p-3 text-xs space-y-3" aria-labelledby="sec-title">
+        <h2 id="sec-title" class="text-sm font-semibold text-slate-900" data-i18n="sec.title">Bezpieczeństwo</h2>
+        <div>
+          <h3 class="font-semibold text-slate-800" data-i18n="sec.encTitle">Szyfrowanie lokalnej bazy</h3>
+          <p class="text-slate-500 mt-1" data-i18n="sec.encDesc"></p>
+          <p id="enc-state" class="mt-1 text-slate-700" role="status"></p>
+          <button id="enc-toggle" class="mt-2 px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" disabled></button>
+        </div>
+        <div class="pt-2 border-t border-slate-200">
+          <h3 class="font-semibold text-slate-800" data-i18n="sec.imgTitle">Zdalne obrazki (Image Download Manager)</h3>
+          <p class="text-slate-500 mt-1" data-i18n="sec.imgDesc"></p>
+          <label class="mt-2 flex items-center gap-2"><input id="img-always" type="checkbox"> <span data-i18n="sec.imgAlways">Zawsze pobieraj zdalne obrazki (niezalecane)</span></label>
+          <p class="mt-2 font-medium text-slate-700" data-i18n="sec.imgTrusted">Zaufani nadawcy i domeny</p>
+          <ul id="img-trusted" class="mt-1 space-y-1"></ul>
+        </div>
+      </section>
     </main>
   </div>
   <!-- Account > New… wizard (The Bat!) -->

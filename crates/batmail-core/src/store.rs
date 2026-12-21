@@ -70,7 +70,8 @@ CREATE TABLE IF NOT EXISTS message_attachments (
     filename TEXT NOT NULL,
     content_type TEXT NOT NULL,
     size INTEGER NOT NULL,
-    content BLOB
+    content BLOB,
+    content_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_attachments_message ON message_attachments(message_id);
 CREATE TABLE IF NOT EXISTS contacts (
@@ -169,10 +170,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 10;
+pub(crate) const SCHEMA_VERSION: i64 = 11;
 
 pub struct Store {
     pub(crate) conn: Connection,
+    /// The file is encrypted with the registered key (see [`crate::dbcrypt`]).
+    encrypted: bool,
+    /// Keeps the file counted as open, so it is not rewritten under this connection.
+    _file: Option<crate::dbcrypt::OpenGuard>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -232,6 +237,9 @@ pub struct StoredMessage {
     pub cc: Vec<String>,
     pub date_ts: i64,
     pub body_text: String,
+    /// The text/html part, if the message has one (shown by the HTML reader).
+    #[serde(default)]
+    pub body_html: Option<String>,
     pub has_attachments: bool,
     pub seen: bool,
     pub starred: bool,
@@ -244,6 +252,8 @@ pub struct AttachmentInfo {
     pub content_type: String,
     pub size: i64,
     pub available: bool,
+    /// Content-ID (without `<>`), for `cid:` images of the HTML body.
+    pub content_id: Option<String>,
     /// Opening it could run code; the UI asks before opening.
     pub risky: bool,
 }
@@ -280,8 +290,8 @@ fn save_parsed_attachments(
     )?;
     for attachment in &msg.attachments {
         tx.execute(
-            "INSERT INTO message_attachments(message_id, filename, content_type, size, content) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, attachment.filename, attachment.content_type, attachment.size as i64, attachment.content],
+            "INSERT INTO message_attachments(message_id, filename, content_type, size, content, content_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, attachment.filename, attachment.content_type, attachment.size as i64, attachment.content, attachment.content_id],
         )?;
     }
     Ok(())
@@ -316,7 +326,7 @@ mod outbox_delivery_tests {
                 id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, kind TEXT NOT NULL,
                 payload_json TEXT NOT NULL, created_ts INTEGER NOT NULL DEFAULT 0
             ); INSERT INTO outbox_mutations(account_id, kind, payload_json) VALUES (1, 'send_message', '{}');").unwrap();
-        let store = Store::init(conn).unwrap();
+        let store = Store::init(conn, false).unwrap();
         let a = store.ensure_account("a@example.org", "").unwrap();
         let b = store.ensure_account("b@example.org", "").unwrap();
         assert_eq!(store.delivery_states(a).unwrap()[0].status, "legacy");
@@ -335,6 +345,57 @@ mod outbox_delivery_tests {
         assert!(store.claim_delivery(a, rejected).unwrap());
         store.finish_delivery(a, rejected, "sent", "").unwrap();
         assert!(store.retry_rejected_delivery(a, rejected).is_err());
+    }
+
+    #[test]
+    fn html_body_and_content_ids_reach_the_reader() {
+        let mut store = Store::open_in_memory().unwrap();
+        let account = store.ensure_account("owner@example.org", "").unwrap();
+        let folder = store.ensure_folder(account, "All Mail").unwrap();
+        let html = b"From: a@example.org\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=r\r\n\r\n--r\r\nContent-Type: text/html\r\n\r\n<p>Hi <img src=\"cid:logo@x\"></p>\r\n--r\r\nContent-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0K\r\n--r--\r\n";
+        let text = b"From: a@example.org\r\nContent-Type: text/plain\r\n\r\nJust text\r\n";
+        let mut ids = Vec::new();
+        for (n, raw) in [&html[..], &text[..]].into_iter().enumerate() {
+            let parsed = crate::parse::parse_message(raw).unwrap();
+            let meta = GmailMeta {
+                uid: n as u32 + 1,
+                gm_msgid: n as u64 + 1,
+                ..Default::default()
+            };
+            let (Upserted::Inserted(id) | Upserted::Updated(id)) = store
+                .upsert_message(account, folder, &meta, &parsed)
+                .unwrap();
+            ids.push(id);
+        }
+        let m = store.get_message(account, ids[0]).unwrap().unwrap();
+        assert!(m.body_html.unwrap().contains("cid:logo@x"));
+        let list = store.attachments(account, ids[0]).unwrap().unwrap();
+        assert_eq!(list.items[0].content_id.as_deref(), Some("logo@x"));
+        assert_eq!(
+            store
+                .get_message(account, ids[1])
+                .unwrap()
+                .unwrap()
+                .body_html,
+            None
+        );
+        // A text message stored before v11 has text converted to HTML; it stays a text message.
+        let fake = mail_parser::decoders::html::text_to_html("Just text");
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET body_html = ?2, body_text = 'Just text' WHERE id = ?1",
+                params![ids[1], fake],
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .get_message(account, ids[1])
+                .unwrap()
+                .unwrap()
+                .body_html,
+            None
+        );
     }
 
     #[test]
@@ -412,7 +473,7 @@ mod outbox_delivery_tests {
         };
         let conn = store.conn;
         conn.execute_batch("DROP TABLE message_attachments; ALTER TABLE messages DROP COLUMN attachments_state; PRAGMA user_version=5;").unwrap();
-        let mut migrated = Store::init(conn).unwrap();
+        let mut migrated = Store::init(conn, false).unwrap();
         let original = migrated.get_message(account, id).unwrap().unwrap();
         assert!(original.has_attachments);
         assert_eq!(
@@ -439,19 +500,37 @@ mod outbox_delivery_tests {
 }
 
 impl Store {
+    /// Opens (or creates) the database; an encrypted file is unlocked with the key registered
+    /// by [`crate::dbcrypt::set_key`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let conn = Connection::open(path)?;
+        Self::open_inner(path.as_ref(), false)
+    }
+
+    /// Reopen done by [`crate::dbcrypt::convert`] while other opens are held off.
+    pub(crate) fn open_for_convert(path: &Path) -> Result<Self> {
+        Self::open_inner(path, true)
+    }
+
+    fn open_inner(path: &Path, during_convert: bool) -> Result<Self> {
+        let (conn, encrypted, guard) = crate::dbcrypt::open_connection(path, during_convert)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         // A second connection (background sync) may hold the write lock briefly.
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        Self::init(conn)
+        let mut store = Self::init(conn, encrypted)?;
+        store._file = Some(guard);
+        Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, false)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    /// Whether the database file is encrypted on disk.
+    pub fn is_encrypted(&self) -> bool {
+        self.encrypted
+    }
+
+    fn init(conn: Connection, encrypted: bool) -> Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
         // v2: colour groups. Databases created by v1 lack the column.
@@ -516,9 +595,22 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        // v11: Content-ID of attachments, for `cid:` images in HTML messages.
+        let has_content_id = conn
+            .prepare(
+                "SELECT 1 FROM pragma_table_info('message_attachments') WHERE name = 'content_id'",
+            )?
+            .exists([])?;
+        if !has_content_id {
+            conn.execute_batch("ALTER TABLE message_attachments ADD COLUMN content_id TEXT")?;
+        }
         crate::sorting::init_schema(&conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            encrypted,
+            _file: None,
+        })
     }
 
     pub fn list_accounts(&self) -> Result<Vec<AccountInfo>> {
@@ -793,6 +885,7 @@ impl Store {
                     cc: Vec::new(),
                     date_ts: r.get(7)?,
                     body_text: r.get(8)?,
+                    body_html: None,
                     has_attachments: r.get(9)?,
                     seen: r.get(10)?,
                     starred: r.get(11)?,
@@ -929,10 +1022,24 @@ impl Store {
             )
             .optional()?;
         let Some(thrid) = thrid else { return Ok(None) };
-        Ok(self
+        let Some(mut m) = self
             .thread_messages(account_id, thrid)?
             .into_iter()
-            .find(|m| m.id == message_id))
+            .find(|m| m.id == message_id)
+        else {
+            return Ok(None);
+        };
+        let html: Option<String> = self.conn.query_row(
+            "SELECT body_html FROM messages WHERE id = ?1",
+            [message_id],
+            |r| r.get(0),
+        )?;
+        // Messages stored before v11 kept plain text converted to HTML by mail-parser; that is
+        // not an HTML message and is shown as text.
+        m.body_html = html.filter(|h| {
+            !h.trim().is_empty() && *h != mail_parser::decoders::html::text_to_html(&m.body_text)
+        });
+        Ok(Some(m))
     }
 
     pub fn attachments(&self, account_id: i64, message_id: i64) -> Result<Option<AttachmentList>> {
@@ -946,7 +1053,7 @@ impl Store {
             .optional()?;
         let Some(state) = state else { return Ok(None) };
         let mut stmt = self.conn.prepare(
-            "SELECT id, filename, content_type, size, content IS NOT NULL
+            "SELECT id, filename, content_type, size, content IS NOT NULL, content_id
              FROM message_attachments WHERE message_id = ?1 ORDER BY id",
         )?;
         let items = stmt
@@ -957,6 +1064,7 @@ impl Store {
                     content_type: r.get(2)?,
                     size: r.get(3)?,
                     available: r.get(4)?,
+                    content_id: r.get(5)?,
                     risky: false,
                 })
             })?

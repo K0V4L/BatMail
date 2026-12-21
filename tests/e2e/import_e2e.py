@@ -35,7 +35,7 @@ try:
     def count(css): return len(req("POST",S+"/elements",{"using":"css selector","value":css})["value"])
     n0 = count("#msg-rows [data-id]")
     print("rows at start:", n0)
-    assert n0 == 4, "demo inbox"
+    assert n0 == 5, "demo inbox"
     print("folders:", text("#folder-tree").replace("\n"," | "))
     el=list(find("#import-file").values())[0]
     req("POST",S+f"/element/{el}/value",{"text":MBOX})
