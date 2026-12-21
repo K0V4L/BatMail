@@ -16,6 +16,7 @@ Plan i porównanie z The Bat!: [BatMail: przegląd repo i plan klienta macOS](ht
 - Odbiór i wysyłka załączników (łącznie do 15 MiB i 1024 plików na wiadomość), przechowywanych w SQLite.
 - Książka adresowa zbierana z poczty (nadawcy i odbiorcy), podpowiedzi w polu „Do” po imieniu, adresie lub domenie, bez względu na polskie znaki.
 - Układ jak w The Bat!: ciemny motyw, pasek menu i ikon, drzewo kont/folderów z kolumnami Nieprzeczytane/Razem, lista wiadomości jako karty (awatar, nadawca, data, temat, podgląd) z szybkim szukaniem i zakładkami Wszystkie/Nieprzeczytane/Z gwiazdką, podgląd po prawej. Menu u góry działa (wiadomość, Sorting Office, import, kolory folderów, konta, widok); kolory folderów zapisują się w localStorage.
+- Motywy (menu Opcje): zielony (domyślny), pomarańczowy i niebieski. Motyw zmienia kolor ikon działań i ikon folderów (zawsze ten sam), zaznaczenia i aktywnego folderu; wybór zapisuje się w localStorage i trafia do kopii zapasowej.
 - Foldery wirtualne w drzewie: Nieprzeczytane, Zaparkowane, Z załącznikami (obok Oznaczone gwiazdką).
 - Parked (przycisk P na karcie, zakładka Parked, menu Wiadomość) i rozmiar wiadomości na karcie (schemat bazy v4).
 - Zakładka „Książka adresowa”: ręcznie dodawane i edytowane kontakty (zapisane mają ★ w podpowiedziach), przycisk „Dodaj nadawcę do kontaktów” w czytniku.

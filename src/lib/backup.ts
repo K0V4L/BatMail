@@ -1,7 +1,7 @@
 /**
  * Interface settings carried in a backup (Tools > Backup, as in The Bat!). Everything BatMail
  * keeps in localStorage under `batmail.*`: templates, signatures, filters, folder colours,
- * language, zoom. The mailbox itself is copied by the Rust side.
+ * language, zoom, theme. The mailbox itself is copied by the Rust side.
  */
 export const SETTINGS_PREFIX = "batmail.";
 export const BACKUP_EXTENSION = "bmbk";
