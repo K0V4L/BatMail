@@ -2,7 +2,7 @@
 //! (identified by `X-GM-MSGID`), labels in `message_labels`, threads from `X-GM-THRID`.
 
 use crate::{
-    filters::{evaluate, norm, Filter, MessageFacts},
+    filters::{norm, Filter},
     parse::ParsedMessage,
     Result,
 };
@@ -577,6 +577,7 @@ impl Store {
         if !has_content_id {
             conn.execute_batch("ALTER TABLE message_attachments ADD COLUMN content_id TEXT")?;
         }
+        crate::sorting::init_schema(&conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn,
@@ -732,6 +733,9 @@ impl Store {
                     ],
                 )?;
                 let id = tx.last_insert_rowid();
+                if msg.automated {
+                    tx.execute("UPDATE messages SET automated = 1 WHERE id = ?1", [id])?;
+                }
                 tx.execute(
                     "INSERT INTO messages_fts(rowid, subject, sender, body) VALUES (?1, ?2, ?3, ?4)",
                     params![
@@ -1403,78 +1407,19 @@ pub fn fold(s: &str) -> String {
 pub struct FilterReport {
     pub processed: u32,
     pub changed: u32,
+    /// Effects (forward, auto-reply, export…) left out: a manual run only changes local state.
+    #[serde(default)]
+    pub skipped_effects: u32,
 }
 
 impl Store {
-    /// Runs Sorting Office filters over every message of the account and stores the result.
-    /// Idempotent: a second run changes nothing. Filters only add (labels, star, read, colour)
-    /// or remove labels; they never touch a message no filter matched.
+    /// Runs Sorting Office filters over every message of the account and stores the result
+    /// ("Apply filters" in The Bat!). Incoming filters see mail from others, outgoing filters mail
+    /// from the account, read and replied filters the messages already read or answered.
+    /// Idempotent: a second run changes nothing. Only local actions run (labels, flags, colour,
+    /// address book); forwarding, auto-replies, exports and programs run only on new events.
     pub fn run_filters(&mut self, account_id: i64, filters: &[Filter]) -> Result<FilterReport> {
-        let ids: Vec<i64> = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id FROM messages WHERE account_id = ?1 ORDER BY id")?;
-            let v = stmt
-                .query_map([account_id], |r| r.get(0))?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            v
-        };
-        let mut report = FilterReport::default();
-        for id in ids {
-            let Some(msg) = self.get_message(account_id, id)? else {
-                continue;
-            };
-            report.processed += 1;
-            let facts = MessageFacts {
-                from_name: msg.from_name.clone(),
-                from_email: msg.from_email.clone(),
-                recipients: msg.to.iter().chain(msg.cc.iter()).cloned().collect(),
-                subject: msg.subject.clone(),
-                body: msg.body_text.clone(),
-                has_attachments: msg.has_attachments,
-            };
-            let out = evaluate(filters, &facts);
-            if out.matched.is_empty() {
-                continue;
-            }
-            let tx = self.conn.transaction()?;
-            let mut changed = 0;
-            for label in &out.add_labels {
-                changed += tx.execute(
-                    "INSERT OR IGNORE INTO message_labels(message_id, label) VALUES (?1, ?2)",
-                    params![id, label],
-                )?;
-            }
-            for label in &out.remove_labels {
-                changed += tx.execute(
-                    "DELETE FROM message_labels WHERE message_id = ?1 AND label = ?2",
-                    params![id, label],
-                )?;
-            }
-            if out.mark_read {
-                changed += tx.execute(
-                    "UPDATE messages SET seen = 1 WHERE id = ?1 AND seen = 0",
-                    [id],
-                )?;
-            }
-            if out.star {
-                changed += tx.execute(
-                    "UPDATE messages SET starred = 1 WHERE id = ?1 AND starred = 0",
-                    [id],
-                )?;
-            }
-            if let Some(color) = &out.color {
-                changed += tx.execute(
-                    "UPDATE messages SET color = ?2 WHERE id = ?1 AND color IS NOT ?2",
-                    params![id, color],
-                )?;
-            }
-            tx.commit()?;
-            if changed > 0 {
-                report.changed += 1;
-            }
-        }
-        Ok(report)
+        crate::sorting::run_manual(self, account_id, filters)
     }
 }
 

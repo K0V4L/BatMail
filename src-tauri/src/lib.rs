@@ -15,6 +15,7 @@ mod accounts;
 mod dbkey;
 mod gmail;
 mod security;
+mod sorting_office;
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -1092,6 +1093,10 @@ pub fn run() {
             resolve_signature,
             expand_template,
             run_filters,
+            sorting_office::filter_event,
+            sorting_office::sorting_approved,
+            sorting_office::sorting_pick_folder,
+            sorting_office::sorting_pick_program,
             import_mail,
             suggest_contacts,
             list_contacts,

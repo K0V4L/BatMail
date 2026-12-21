@@ -35,6 +35,7 @@ fn draft(security: SecurityRequest) -> Draft {
             content_base64: STANDARD.encode("plan ataku"),
         }],
         security: Some(security),
+        ..Default::default()
     }
 }
 

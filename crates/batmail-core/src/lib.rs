@@ -16,6 +16,7 @@ pub mod pop3;
 pub mod providers;
 pub mod signatures;
 pub mod smtp;
+pub mod sorting;
 pub mod store;
 pub mod sync;
 pub mod templates;
