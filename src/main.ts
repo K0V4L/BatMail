@@ -198,8 +198,13 @@ function templateSourceLabel(source: TemplateSource): string {
   }
 }
 
+/** Grows with every message started in the composer, so a finished send closes only its own message. */
+let composerDraft = 0;
+
 /** Fills the body from the template of `action`, puts the caret at %Cursor and refreshes the signature. */
 async function applyTemplate(action: ComposeAction, parent: StoredMessage | null): Promise<void> {
+  composerDraft++;
+  $("comp-status").textContent = t("comp.hint"); // not the result of the previous message
   const ctx = composeContext(parent);
   // Like The Bat!: the contact's template, then the folder's, the account's and the global one.
   const { template, source } = chooseTemplate(config, action, {
@@ -318,6 +323,7 @@ const composeSender = new ComposeSender({ resolve: resolveSignature, encode: enc
 async function sendMessage(): Promise<void> {
   const button = $<HTMLButtonElement>("btn-send-msg");
   button.disabled = true;
+  const draft = composerDraft;
   try {
     if (state.action === "forward" && state.parent?.has_attachments && state.forwardAttachmentsConfirmedFor !== state.parent.id) {
       if (!canForward(true, () => window.confirm(t("att.forwardWithout")))) return;
@@ -342,7 +348,13 @@ async function sendMessage(): Promise<void> {
       body: input("comp-body").value, parent, files: state.composeAttachments, security,
     });
     const result = await composeSender.send(snapshot);
-    $("comp-status").textContent = deliveryStatus(result);
+    if (result.status === "sent") {
+      // Back to the message list; anything else stays open, so the text can be corrected or sent again.
+      mailStatus(deliveryStatus(result));
+      if (draft === composerDraft) closeComposer();
+    } else {
+      $("comp-status").textContent = deliveryStatus(result);
+    }
     if (result.status === "sent" && parent) void sortingEvent("replied", [parent.id]);
   } catch (e) {
     const message = e instanceof DuplicateDeliveryError ? t("comp.duplicate") : String(e instanceof Error ? e.message : e);
