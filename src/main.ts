@@ -2,7 +2,7 @@ import "./styles.css";
 import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
 import { withSignature } from "./lib/compose";
-import { backend, backups, dbEncryption, exchange, gmail, mailAccounts, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
+import { BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
 import { listen } from "@tauri-apps/api/event";
 import { cidOf, renderMessageHtml } from "./lib/html-message";
 import { domainOf as emailDomain, loadPolicy, savePolicy, trustFor, withDomain, withSender, type ImagePolicy } from "./lib/image-policy";
@@ -22,7 +22,7 @@ import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files"
 import { MAX_TEXT_PREVIEW_BYTES, attachmentIcon, blobType, blockedRemoteCount, decodeText, htmlPreviewDocument, previewKind } from "./lib/attachment-preview";
 import { beginForward, canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "./lib/send-composition";
 import { deleteLocalMessage } from "./lib/delete-message";
-import { composerSecurity, decryptedBody, ensureSendReady, importKeyFromAttachment, initSecurity, prefillForReply, renderKeys, setComposerSecurity, showMessageSecurity } from "./security";
+import { composerSecurity, decryptedBody, ensureSendReady, formDialog, importKeyFromAttachment, initSecurity, prefillForReply, renderKeys, setComposerSecurity, showMessageSecurity } from "./security";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
@@ -1929,10 +1929,38 @@ if (autoCheckEnabled()) setTimeout(() => void checkForUpdates(true), 5000);
 function backupStatus(text: string): void { $("import-status").textContent = text; }
 const errorText = (e: unknown) => String(e instanceof Error ? e.message : e);
 
+/** Shortest backup password accepted (the key is derived with PBKDF2, but short ones are guessable). */
+const MIN_BACKUP_PASSWORD = 8;
+
+/** Asks for the new backup's password; "" means no encryption (after a warning), null cancels. */
+async function askBackupPassword(): Promise<string | null> {
+  const v = await formDialog({
+    title: t("bk.passTitle"),
+    note: t("bk.passNote"),
+    fields: [
+      { id: "pass", label: t("bk.pass"), type: "password" },
+      { id: "again", label: t("bk.passAgain"), type: "password" },
+    ],
+    submit: t("bk.save"),
+    check: (v) => {
+      const pass = String(v.pass);
+      if (pass !== String(v.again)) return t("bk.passMismatch");
+      if (pass && pass.length < MIN_BACKUP_PASSWORD) return t("bk.passShort", { n: MIN_BACKUP_PASSWORD });
+      return null;
+    },
+  });
+  if (!v) return null;
+  const pass = String(v.pass);
+  if (!pass && !window.confirm(t("bk.noPassConfirm"))) return null;
+  return pass;
+}
+
 async function makeBackup(): Promise<void> {
   try {
+    const password = await askBackupPassword();
+    if (password === null) return;
     backupStatus(t("bk.creating"));
-    const path = await backups.create(backupFileName(new Date()), collectSettings(localStorage));
+    const path = await backups.create(backupFileName(new Date()), collectSettings(localStorage), password);
     backupStatus(path ? t("bk.created", { path }) : "");
   } catch (e) {
     backupStatus("");
@@ -1944,11 +1972,31 @@ async function restoreBackup(): Promise<void> {
   try {
     const picked = await backups.pick();
     if (!picked) return;
-    const { info } = picked;
+    let info = picked.info;
+    let password = "";
+    if (picked.encrypted) {
+      const v = await formDialog({
+        title: t("bk.unlockTitle"),
+        note: t("bk.unlockNote"),
+        fields: [{ id: "pass", label: t("bk.pass"), type: "password" }],
+        submit: t("bk.unlock"),
+        check: async (v) => {
+          try {
+            info = await backups.inspect(picked.path, String(v.pass));
+            return null;
+          } catch (e) {
+            return errorText(e) === BACKUP_WRONG_PASSWORD ? t("bk.wrongPass") : errorText(e);
+          }
+        },
+      });
+      if (!v) return;
+      password = String(v.pass);
+    }
+    if (!info) return;
     const date = new Date(info.created_at * 1000).toLocaleString(locale());
     if (!window.confirm(t("bk.confirm", { date, version: info.app_version || "?", accounts: info.accounts, messages: info.messages, contacts: info.contacts }))) return;
     backupStatus(t("bk.restoring"));
-    const restored = await backups.restore(picked.path);
+    const restored = await backups.restore(picked.path, password);
     applySettings(localStorage, restored.ui_settings);
     alert(t("bk.restored"));
     // Settings are read at start-up, so the window starts afresh on the restored data.
