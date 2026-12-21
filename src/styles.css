@@ -83,3 +83,7 @@ body {
 .reader-format { display: inline-flex; border: 1px solid var(--color-slate-300); border-radius: 4px; overflow: hidden; font-size: 11px; }
 .reader-format button { padding: 1px 8px; color: var(--color-slate-600); }
 .reader-format button[aria-pressed="true"] { background: var(--color-slate-300); color: var(--color-slate-900); }
+
+/* Per-row "delete locally" trash in the message list: neutral, orange on hover. */
+.row-trash { color: inherit; }
+.row-trash:hover { color: #f97316; }

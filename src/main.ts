@@ -11,7 +11,9 @@ import { chooseTemplate, quickTemplateAt, quickTemplateMap, type TemplateSource 
 import { aliasId, domainOf, parsePort, hostForProtocol, portForSecurity, summarize, type Incoming, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
 import { applySettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountFilterEditor, newFilter } from "./filter-editor";
-import { html } from "./lib/html";
+import { SafeHtml, html } from "./lib/html";
+
+const TRASH_SVG = new SafeHtml('<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>');
 import { mountMenus, type MenuItem } from "./menus";
 import { ZOOM_LEVELS, currentZoom, initZoom, setZoom, stepZoom } from "./zoom";
 import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t, type Key } from "./i18n";
@@ -443,7 +445,7 @@ function renderTable(): void {
     ? rows.map((r) => html`
       <div data-id="${r.id}" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${r.id === state.selectedId ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
         <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
-          <span class="${r.seen ? "invisible" : "text-sky-400"}" aria-label="${r.seen ? t("row.read") : t("row.unread")}">●</span>
+          <button data-trash="${r.id}" aria-label="${t("msg.delete")}" title="${t("msg.delete")}" class="row-trash leading-none">${TRASH_SVG}</button>
           <button data-star="${r.id}" data-starred="${r.starred}" aria-label="${t("row.star")}" class="leading-none ${r.starred ? "text-amber-400" : "hover:text-amber-400"}">${r.starred ? "★" : "☆"}</button>
           <button data-park="${r.id}" data-parked="${r.parked}" aria-label="${t("row.parked")}" title="${t("row.parked")}" class="text-[10px] leading-none border rounded-sm px-0.5 ${r.parked ? "bg-sky-500 text-white border-sky-500" : "border-slate-400 hover:text-sky-400"}">P</button>
         </div>
@@ -942,7 +944,13 @@ let deletingMessage = false;
  */
 async function removeCurrentMessage(onServer = false): Promise<void> {
   const message = state.current;
-  if (!message || message.id !== state.selectedId || deletingMessage) return;
+  if (!message || message.id !== state.selectedId) return;
+  await removeMessage(message, onServer);
+}
+
+/** Delete one message (local copy, or also on the server), after confirmation. */
+async function removeMessage(message: { id: number; subject: string }, onServer = false): Promise<void> {
+  if (deletingMessage) return;
   deletingMessage = true;
   renderTable();
   const subject = message.subject || t("comp.noSubject");
@@ -1147,6 +1155,12 @@ $("msg-rows").addEventListener("click", (e) => {
       const id = Number(star.dataset.star);
       await backend.setMessageStarred(id, star.dataset.starred !== "true");
       await Promise.all([renderFolders(), refreshList()]);
+      return;
+    }
+    const trash = target.closest<HTMLElement>("[data-trash]");
+    if (trash) {
+      const row = state.rows.find((r) => r.id === Number(trash.dataset.trash));
+      if (row) await removeMessage(row);
       return;
     }
     const park = target.closest<HTMLElement>("[data-park]");
