@@ -86,6 +86,8 @@ body {
 .menu-entry:disabled .menu-icon { opacity: 0.5; }
 /* Trash: neutral at rest, red on hover (toolbar button or menu entry). */
 .tool-btn:hover:not(:disabled) .trash-icon, .menu-entry:hover:not(:disabled) .trash-icon { color: #ef4444; }
+/* „Usuń z serwera” na pasku: czerwony X zawsze, w każdym motywie. */
+.delete-server-icon { color: #ef4444; }
 .menu-hint { color: #9a9a9a; }
 .menu-sep { border: 0; border-top: 1px solid #444; margin: 3px 0; }
 
