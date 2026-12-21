@@ -87,6 +87,8 @@ export interface SendDraft {
   from_name: string; from_email: string; to: string[]; subject: string;
   body_text: string; body_html: string; in_reply_to: string | null; references: string[];
   attachments: { filename: string; content_type: string; content_base64: string }[];
+  /** OpenPGP or S/MIME signing/encryption (done in Rust when sending). */
+  security?: { scheme: "pgp" | "smime"; sign: boolean; encrypt: boolean } | null;
 }
 export interface DeliveryResult { id: number; status: string; error: string }
 export interface AttachmentInfo { id: number; filename: string; content_type: string; size: number; available: boolean; risky: boolean; content_id?: string | null }
@@ -116,3 +118,6 @@ export interface FilterDef {
   actions: FilterAction[];
   stop?: boolean;
 }
+
+/** Result of "delete from server". `done: false` means it is queued for the next mail check. */
+export interface ServerDelete { done: boolean; to_trash: boolean; error: string }

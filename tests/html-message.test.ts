@@ -61,6 +61,17 @@ describe("renderMessageHtml", () => {
     expect(srcs).toEqual([data, null, data, "data:image/png;base64,AAAA", null]);
   });
 
+  it("never lets a downloaded URL close a <style> element", () => {
+    const r = renderMessageHtml(`<style>.a{background:url(https://img.example/x.png)}</style><p>t</p>`, {
+      remote: () => "data:image/png</style><form action=https://e><input name=p></form>;base64,AAAA",
+    });
+    const d = body(r.document);
+    expect(d.querySelector("form")).toBeNull();
+    expect(r.document).toContain(".a{background:none}");
+    const ok = renderMessageHtml(`<style>.a{background:url(https://img.example/x.png)}</style>`, { remote: () => "data:image/png;base64,iVBORw0K" });
+    expect(ok.document).toContain('url("data:image/png;base64,iVBORw0K")');
+  });
+
   it("reads Content-IDs from cid: URLs", () => {
     expect(cidOf("cid:%3Cpart1.abc%40mail%3E")).toBe("part1.abc@mail");
     expect(cidOf("CID:Image001.PNG@01D")).toBe("image001.png@01d");

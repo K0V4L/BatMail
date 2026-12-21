@@ -157,6 +157,7 @@ impl MailServer for DemoServer {
         Ok(FolderStatus {
             uidvalidity: 1,
             uid_next: 7,
+            exists: None,
         })
     }
 

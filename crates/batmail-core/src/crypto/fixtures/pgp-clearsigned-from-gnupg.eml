@@ -1,0 +1,15 @@
+From: bob@example.org
+Subject: c
+Content-Type: text/plain
+
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Czesc inline
+-----BEGIN PGP SIGNATURE-----
+
+iIYEARYKAC4WIQTSxR0h/PtaCTkICa4nKaDCO25/oQUCayj55RAcYm9iQGV4YW1w
+bGUub3JnAAoJECcpoMI7bn+hGkwA/iw955A7QBFyRbY/7Awl+nZTN6frjkLGQdJm
+3Ek+pHoKAQDNJgDA5py62g8NydGji50SPcs+Ojcg1uURPCvoQQGTAg==
+=d8TO
+-----END PGP SIGNATURE-----

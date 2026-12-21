@@ -48,6 +48,18 @@ describe("sending a composed message", () => {
     });
   });
 
+  it("passes the chosen signing/encryption to the backend and keeps it in the snapshot", async () => {
+    const input = { ...draftInput(), files: [], security: { scheme: "pgp" as const, sign: true, encrypt: true } };
+    const snapshot = captureSendSnapshot(input);
+    input.security.encrypt = false;
+    const send = vi.fn(async (_draft: SendDraft) => ({ id: 1, status: "sent", error: "" }));
+    await new ComposeSender({ resolve: async () => signature, encode: vi.fn(), send }).send(snapshot);
+    expect(send.mock.calls[0][0].security).toEqual({ scheme: "pgp", sign: true, encrypt: true });
+    const plain = vi.fn(async (_draft: SendDraft) => ({ id: 2, status: "sent", error: "" }));
+    await new ComposeSender({ resolve: async () => signature, encode: vi.fn(), send: plain }).send(captureSendSnapshot({ ...draftInput(), files: [] }));
+    expect(plain.mock.calls[0][0].security).toBeNull();
+  });
+
   it("allows retry after a backend error but prevents a duplicate after a backend result", async () => {
     const send = vi.fn()
       .mockRejectedValueOnce(new Error("not queued"))

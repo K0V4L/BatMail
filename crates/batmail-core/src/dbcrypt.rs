@@ -288,7 +288,9 @@ fn convert_now(store: &mut Store, path: &Path, key: Option<Key>) -> Result<()> {
                 set_key(None);
             }
             // The old copy is no longer needed. (Deleting a file does not wipe the disk blocks.)
-            remove_db_files(&old)?;
+            // The conversion is done either way: a leftover file must not report a failure, or
+            // the caller would throw away the key of a database that is already encrypted.
+            let _ = remove_db_files(&old);
             Ok(())
         }
         Err(e) => {
@@ -379,6 +381,15 @@ mod tests {
         assert!(store.is_encrypted());
         assert!(is_encrypted_file(&path).unwrap());
         assert_eq!(count(&store), messages);
+        // Full-text search (FTS5 tables) came along.
+        let account = store.list_accounts().unwrap()[0].id;
+        assert_eq!(
+            store
+                .list_messages(account, "INBOX", Some("wycen"), 50)
+                .unwrap()
+                .len(),
+            1
+        );
         // Neither the subject nor the SQLite header can be read from the file.
         let raw = std::fs::read(&path).unwrap();
         assert!(!raw.starts_with(PLAIN_HEADER));

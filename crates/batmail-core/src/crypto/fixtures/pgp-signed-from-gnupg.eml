@@ -1,0 +1,22 @@
+From: Bob <bob@example.org>
+Subject: s
+MIME-Version: 1.0
+Content-Type: multipart/signed; micalg=pgp-sha256; protocol="application/pgp-signature"; boundary="YY"
+
+--YY
+Content-Type: text/plain; charset=us-ascii
+
+Signed by gpg
+
+--YY
+Content-Type: application/pgp-signature
+
+-----BEGIN PGP SIGNATURE-----
+
+iIYEARYKAC4WIQTSxR0h/PtaCTkICa4nKaDCO25/oQUCayj55BAcYm9iQGV4YW1w
+bGUub3JnAAoJECcpoMI7bn+hYF4A/jDrMQodwNW+VzxTGbJ2GtbNinWhdy4wAAvj
+/SoCPr3rAP9/Mpnb0VCHTfKRiOm5pMQL9OSLQfDMtjTSp+SIgXjhAA==
+=L2aO
+-----END PGP SIGNATURE-----
+
+--YY--

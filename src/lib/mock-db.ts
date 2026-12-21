@@ -111,6 +111,10 @@ export const mockBackend = {
       if (attachment.message === id) attachmentFiles.delete(attachmentId);
     }
   },
+  async deleteMessageOnServer(): Promise<never> {
+    // The browser preview has no mail server; only local deletion exists here.
+    throw new Error(t("msg.noServer"));
+  },
   async listAttachments(id: number) {
     return { state: "ready", items: [...attachmentFiles.values()].filter((a) => a.message === id).map((a) => ({ ...a.info, available: !!a.data })) };
   },

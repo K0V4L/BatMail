@@ -93,6 +93,61 @@ CREATE TABLE IF NOT EXISTS app_flags (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- v8: changes made here that still have to reach the server (read/star flags, deleting).
+-- Addressed by server folder + UIDVALIDITY + UID, so a change survives the local copy's removal.
+CREATE TABLE IF NOT EXISTS server_changes (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    folder TEXT NOT NULL,
+    uidvalidity INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    gm_msgid INTEGER NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('seen','unseen','flag','unflag','trash','delete')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_server_changes_folder ON server_changes(account_id, folder);
+-- v8: messages deleted here; a sync does not download them again.
+CREATE TABLE IF NOT EXISTS deleted_messages (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    gm_msgid INTEGER NOT NULL,
+    deleted_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    PRIMARY KEY (account_id, gm_msgid)
+);
+-- v8: POP3 has no flags or folders; every UIDL ever downloaded is remembered so mail left on
+-- the server is not downloaded twice.
+CREATE TABLE IF NOT EXISTS pop3_uidls (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    uidl TEXT NOT NULL,
+    gm_msgid INTEGER NOT NULL,
+    PRIMARY KEY (account_id, uidl)
+);
+-- v9: OpenPGP keys and S/MIME certificates (private parts only passphrase-protected).
+CREATE TABLE IF NOT EXISTS crypto_keys (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('pgp','smime')),
+    fingerprint TEXT NOT NULL,
+    emails TEXT NOT NULL DEFAULT '',
+    label TEXT NOT NULL DEFAULT '',
+    algorithm TEXT NOT NULL DEFAULT '',
+    created_ts INTEGER NOT NULL DEFAULT 0,
+    expires_ts INTEGER,
+    can_sign INTEGER NOT NULL DEFAULT 0,
+    can_encrypt INTEGER NOT NULL DEFAULT 0,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    public_data BLOB NOT NULL,
+    secret_data BLOB,
+    source TEXT NOT NULL DEFAULT 'import',
+    added_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    UNIQUE (kind, fingerprint)
+);
+-- v9: raw form of signed/encrypted messages, needed to check or decrypt them later.
+CREATE TABLE IF NOT EXISTS message_security (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    raw BLOB NOT NULL
+);
 -- Text is folded in Rust (`fold`) before insert: unicode61 strips accents but does not map ł to l.
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     subject, sender, body,
@@ -100,7 +155,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 8;
+pub(crate) const SCHEMA_VERSION: i64 = 10;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -309,7 +364,7 @@ mod outbox_delivery_tests {
                 .body_html,
             None
         );
-        // A text message stored before v8 has text converted to HTML; it stays a text message.
+        // A text message stored before v10 has text converted to HTML; it stays a text message.
         let fake = mail_parser::decoders::html::text_to_html("Just text");
         store
             .conn
@@ -513,7 +568,7 @@ impl Store {
                  COMMIT;",
             )?;
         }
-        // v8: Content-ID of attachments, for `cid:` images in HTML messages.
+        // v10: Content-ID of attachments, for `cid:` images in HTML messages.
         let has_content_id = conn
             .prepare(
                 "SELECT 1 FROM pragma_table_info('message_attachments') WHERE name = 'content_id'",
@@ -601,9 +656,15 @@ impl Store {
         Ok(())
     }
 
-    /// Removes only the local copy, including its search index and dependent records.
+    /// Removes only the local copy, including its search index and dependent records. The
+    /// message is remembered as deleted, so a later sync does not download it again.
     pub fn delete_local_message(&mut self, account_id: i64, message_id: i64) -> Result<()> {
         let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO deleted_messages(account_id, gm_msgid)
+             SELECT account_id, gm_msgid FROM messages WHERE account_id = ?1 AND id = ?2",
+            params![account_id, message_id],
+        )?;
         let deleted = tx.execute(
             "DELETE FROM messages WHERE account_id = ?1 AND id = ?2",
             params![account_id, message_id],
@@ -694,6 +755,12 @@ impl Store {
         };
         if save_attachments {
             save_parsed_attachments(&tx, id, msg)?;
+        }
+        if let Some((kind, raw)) = &msg.security {
+            tx.execute(
+                "INSERT OR IGNORE INTO message_security(message_id, kind, raw) VALUES (?1, ?2, ?3)",
+                params![id, kind, raw],
+            )?;
         }
         tx.execute("DELETE FROM message_labels WHERE message_id = ?1", [id])?;
         for label in &meta.labels {
@@ -936,7 +1003,7 @@ impl Store {
             [message_id],
             |r| r.get(0),
         )?;
-        // Messages stored before v8 kept plain text converted to HTML by mail-parser; that is
+        // Messages stored before v10 kept plain text converted to HTML by mail-parser; that is
         // not an HTML message and is shown as text.
         m.body_html = html.filter(|h| {
             !h.trim().is_empty() && *h != mail_parser::decoders::html::text_to_html(&m.body_text)

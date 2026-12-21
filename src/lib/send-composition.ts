@@ -11,6 +11,7 @@ type SnapshotInput = {
   body: string;
   parent: Parent | null;
   files: File[];
+  security?: SendDraft["security"];
 };
 type Snapshot = SnapshotInput & { alias: { name: string; email: string } };
 
@@ -25,6 +26,7 @@ export function captureSendSnapshot(input: SnapshotInput): Snapshot {
     recipients: [...input.recipients],
     parent: input.parent ? { rfc_message_id: input.parent.rfc_message_id, references: [...input.parent.references] } : null,
     files: [...input.files],
+    security: input.security ? { ...input.security } : null,
   };
 }
 
@@ -57,6 +59,7 @@ export class ComposeSender {
       in_reply_to: snapshot.parent?.rfc_message_id || null,
       references: snapshot.parent?.references ?? [],
       attachments,
+      security: snapshot.security ?? null,
     };
     const fingerprint = JSON.stringify(draft);
     if (fingerprint === this.lastSendFingerprint) throw new DuplicateDeliveryError();

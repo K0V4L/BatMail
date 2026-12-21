@@ -5,6 +5,7 @@
 //! in-memory stream. Implements `MailServer`, so `sync_folder` works unchanged.
 
 use crate::{
+    changes::ChangeAction,
     store::GmailMeta,
     sync::{FetchedMessage, FolderStatus, MailServer},
     Error, Result,
@@ -356,11 +357,25 @@ pub struct ImapClient<S: Read + Write> {
     plain: Option<HashMap<String, String>>,
     conditional_store: bool,
     standard_selected: bool,
+    /// CAPABILITY after login, asked for on first need.
+    caps: Option<Vec<String>>,
 }
 
 struct Reply {
     untagged: Vec<Vec<u8>>,
     completion: String,
+}
+
+/// `* N EXISTS` in a SELECT reply.
+fn exists_of(untagged: &[Vec<u8>]) -> Option<u32> {
+    untagged.iter().rev().find_map(|l| {
+        let t = String::from_utf8_lossy(l);
+        let mut w = t.trim().split_ascii_whitespace();
+        match (w.next(), w.next(), w.next()) {
+            (Some("*"), Some(n), Some(k)) if k.eq_ignore_ascii_case("EXISTS") => n.parse().ok(),
+            _ => None,
+        }
+    })
 }
 
 fn parse_selection(reply: &Reply) -> Result<(FolderStatus, bool, bool)> {
@@ -401,6 +416,7 @@ fn parse_selection(reply: &Reply) -> Result<(FolderStatus, bool, bool)> {
         FolderStatus {
             uidvalidity: validity,
             uid_next: next,
+            exists: exists_of(&reply.untagged),
         },
         has_modseq,
         no_modseq,
@@ -457,6 +473,7 @@ impl<S: Read + Write> ImapClient<S> {
             plain: None,
             conditional_store: false,
             standard_selected: false,
+            caps: None,
         }
     }
 
@@ -836,6 +853,52 @@ impl<S: Read + Write> ImapClient<S> {
         Err(err("IMAP server did not confirm the requested flag change"))
     }
 
+    fn has_cap(&mut self, cap: &str) -> Result<bool> {
+        if self.caps.is_none() {
+            self.caps = Some(self.capabilities()?);
+        }
+        Ok(self
+            .caps
+            .as_ref()
+            .is_some_and(|c| c.iter().any(|x| x == cap)))
+    }
+
+    /// The folder flagged `\Trash` (Gmail: `[Gmail]/Trash` or its localised name).
+    fn trash_folder(&mut self) -> Result<Option<String>> {
+        Ok(self
+            .list_folders()?
+            .into_iter()
+            .find(|f| f.label == "TRASH")
+            .map(|f| f.name))
+    }
+
+    /// Deletes exactly these UIDs for good. Without UIDPLUS a plain EXPUNGE would also remove
+    /// messages other programs marked `\Deleted`, so it is refused.
+    fn expunge_uids(&mut self, set: &str) -> Result<()> {
+        if !self.has_cap("UIDPLUS")? {
+            return Err(err(
+                "serwer nie obsługuje UIDPLUS, więc nie da się bezpiecznie usunąć tylko tej wiadomości",
+            ));
+        }
+        self.command(&format!("UID STORE {set} +FLAGS.SILENT (\\Deleted)"))?;
+        self.command(&format!("UID EXPUNGE {set}")).map(|_| ())
+    }
+
+    fn move_uids(&mut self, set: &str, target: &str) -> Result<()> {
+        if self.has_cap("MOVE")? {
+            return self
+                .command(&format!("UID MOVE {set} {}", quote(target)))
+                .map(|_| ());
+        }
+        if !self.has_cap("UIDPLUS")? {
+            return Err(err(
+                "serwer nie obsługuje MOVE ani UIDPLUS, więc nie da się bezpiecznie przenieść wiadomości do Kosza",
+            ));
+        }
+        self.command(&format!("UID COPY {set} {}", quote(target)))?;
+        self.expunge_uids(set)
+    }
+
     pub fn logout(&mut self) -> Result<()> {
         self.command("LOGOUT").map(|_| ())
     }
@@ -938,6 +1001,7 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
         let status = FolderStatus {
             uidvalidity: validity,
             uid_next: next,
+            exists: exists_of(&reply.untagged),
         };
         self.selected = Some((folder.to_string(), status));
         Ok(status)
@@ -973,8 +1037,8 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
         Ok(Vec::new())
     }
 
-    /// `UID STORE +FLAGS.SILENT (\Seen)`: only adds the read flag; BatMail never sends
-    /// EXPUNGE, MOVE or a `\Deleted` flag, so mail always stays on Gmail.
+    /// `UID STORE +FLAGS.SILENT (\Seen)`: only adds the read flag. Downloading never deletes or
+    /// moves anything; MOVE and `\Deleted` are sent only by `apply_change`, when the user deletes.
     fn mark_seen(&mut self, folder: &str, uids: &[u32]) -> Result<()> {
         if self.standard_selected {
             return Err(err(
@@ -992,6 +1056,41 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
             .join(",");
         self.command(&format!("UID STORE {set} +FLAGS.SILENT (\\Seen)"))
             .map(|_| ())
+    }
+
+    /// Changes the user made in BatMail. Flags use `UID STORE …FLAGS.SILENT`; deleting moves the
+    /// messages to Trash (`UID MOVE`), and only in Trash deletes them for good, always by UID.
+    fn apply_change(&mut self, folder: &str, action: ChangeAction, uids: &[u32]) -> Result<()> {
+        if self.standard_selected {
+            return Err(err(
+                "unconditional writes are unavailable for standard IMAP",
+            ));
+        }
+        if uids.is_empty() {
+            return Ok(());
+        }
+        if uids.contains(&0) {
+            return Err(err("invalid UID"));
+        }
+        self.ensure_selected(folder)?;
+        let set = uids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let store = |op: &str, flag: &str| format!("UID STORE {set} {op}FLAGS.SILENT ({flag})");
+        match action {
+            ChangeAction::Seen => self.command(&store("+", "\\Seen")).map(|_| ()),
+            ChangeAction::Unseen => self.command(&store("-", "\\Seen")).map(|_| ()),
+            ChangeAction::Flag => self.command(&store("+", "\\Flagged")).map(|_| ()),
+            ChangeAction::Unflag => self.command(&store("-", "\\Flagged")).map(|_| ()),
+            ChangeAction::Trash => match self.trash_folder()? {
+                Some(trash) if trash != folder => self.move_uids(&set, &trash),
+                Some(_) => self.expunge_uids(&set),
+                None => Err(err("na serwerze nie ma folderu Kosz")),
+            },
+            ChangeAction::Delete => self.expunge_uids(&set),
+        }
     }
 
     fn fetch_state(&mut self, folder: &str, up_to_uid: u32) -> Result<Vec<GmailMeta>> {
@@ -1034,7 +1133,7 @@ fn tls_config() -> Result<std::sync::Arc<rustls::ClientConfig>> {
     Ok(std::sync::Arc::new(config))
 }
 
-fn tcp_connect(host: &str, port: u16) -> Result<std::net::TcpStream> {
+pub(crate) fn tcp_connect(host: &str, port: u16) -> Result<std::net::TcpStream> {
     use std::net::ToSocketAddrs;
     let timeout = std::time::Duration::from_secs(20);
     let addrs = (host, port)
@@ -1059,7 +1158,7 @@ fn tcp_connect(host: &str, port: u16) -> Result<std::net::TcpStream> {
     }))
 }
 
-fn tls_over(host: &str, tcp: std::net::TcpStream) -> Result<TlsStream> {
+pub(crate) fn tls_over(host: &str, tcp: std::net::TcpStream) -> Result<TlsStream> {
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|e| err(format!("bad host: {e}")))?;
     let conn =
@@ -1228,6 +1327,64 @@ mod tests {
         assert!(!out.contains("EXPUNGE") && !out.contains("Deleted"));
     }
 
+    const SEL: &str = "* 2 EXISTS\r\n* OK [UIDVALIDITY 5] v\r\n* OK [UIDNEXT 9] n\r\n";
+    const LIST: &str = "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\HasNoChildren \\Trash) \"/\" \"[Gmail]/Kosz\"\r\n";
+
+    #[test]
+    fn deleting_moves_only_these_uids_to_trash() {
+        let mut c = ImapClient::new(scripted(&format!(
+            "* OK ready\r\n{SEL}A1 OK selected\r\n{LIST}A2 OK list\r\n* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\nA3 OK caps\r\nA4 OK moved\r\n"
+        )))
+        .unwrap();
+        c.apply_change("[Gmail]/All Mail", ChangeAction::Trash, &[4, 8])
+            .unwrap();
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        assert!(
+            out.ends_with("A4 UID MOVE 4,8 \"[Gmail]/Kosz\"\r\n"),
+            "{out}"
+        );
+        assert!(!out.contains("EXPUNGE"));
+    }
+
+    #[test]
+    fn deleting_in_trash_expunges_by_uid_and_needs_uidplus() {
+        let mut c = ImapClient::new(scripted(&format!(
+            "* OK ready\r\n{SEL}A1 OK selected\r\n{LIST}A2 OK list\r\n* CAPABILITY IMAP4rev1 UIDPLUS\r\nA3 OK caps\r\nA4 OK stored\r\nA5 OK expunged\r\n"
+        )))
+        .unwrap();
+        c.apply_change("[Gmail]/Kosz", ChangeAction::Trash, &[4])
+            .unwrap();
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        assert!(
+            out.ends_with("A4 UID STORE 4 +FLAGS.SILENT (\\Deleted)\r\nA5 UID EXPUNGE 4\r\n"),
+            "{out}"
+        );
+
+        // No UIDPLUS: a bare EXPUNGE could remove other messages, so nothing is sent.
+        let mut c = ImapClient::new(scripted(&format!(
+            "* OK ready\r\n{SEL}A1 OK selected\r\n* CAPABILITY IMAP4rev1\r\nA2 OK caps\r\n"
+        )))
+        .unwrap();
+        assert!(c.apply_change("INBOX", ChangeAction::Delete, &[4]).is_err());
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        assert!(!out.contains("STORE") && !out.contains("EXPUNGE"), "{out}");
+    }
+
+    #[test]
+    fn flag_changes_use_silent_store() {
+        let mut c = ImapClient::new(scripted(&format!(
+            "* OK ready\r\n{SEL}A1 OK selected\r\nA2 OK\r\nA3 OK\r\n"
+        )))
+        .unwrap();
+        c.apply_change("INBOX", ChangeAction::Unseen, &[3]).unwrap();
+        c.apply_change("INBOX", ChangeAction::Flag, &[3, 5])
+            .unwrap();
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        assert!(out.ends_with(
+            "A2 UID STORE 3 -FLAGS.SILENT (\\Seen)\r\nA3 UID STORE 3,5 +FLAGS.SILENT (\\Flagged)\r\n"
+        ));
+    }
+
     #[test]
     fn utf7_roundtrip_polish_gmail_folder() {
         let name = "[Gmail]/Wszystkie wiadomości";
@@ -1275,7 +1432,8 @@ mod tests {
             c.select("[Gmail]/All Mail").unwrap(),
             FolderStatus {
                 uidvalidity: 77,
-                uid_next: 9
+                uid_next: 9,
+                exists: Some(3),
             }
         );
     }

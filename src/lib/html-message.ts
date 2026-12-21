@@ -39,6 +39,8 @@ export const normalizeRemote = (url: string): string => {
 };
 
 const SAFE_DATA_IMAGE = /^\s*data:image\/(?:png|jpe?g|gif|webp|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml|avif)[;,]/i;
+/** A data: image URL with nothing but base64 after the type (or URL-safe characters). */
+export const SAFE_DATA_URL = /^data:image\/[a-z0-9.+-]+(?:;[a-z0-9=.+-]+)*(?:;base64)?,[A-Za-z0-9+/=%._~-]*$/i;
 const SAFE_LINK = /^\s*(?:https?:|mailto:|#)/i;
 
 export interface RenderOptions {
@@ -75,7 +77,9 @@ function cleanCss(css: string, image: (url: string) => string | null): string {
     .replace(/behavior\s*:/gi, "invalid:")
     .replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gi, (_m, _q: string, url: string) => {
       const out = image(url);
-      return out ? `url("${out.replace(/["\\\n]/g, "")}")` : "none";
+      // Inside a <style> element the text is written out raw: only a well-formed data: URL
+      // may go in, so nothing from outside can close the element.
+      return out && SAFE_DATA_URL.test(out) ? `url("${out}")` : "none";
     });
 }
 

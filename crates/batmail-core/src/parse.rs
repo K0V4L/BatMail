@@ -37,6 +37,8 @@ pub struct ParsedMessage {
     pub has_attachments: bool,
     pub attachments_state: String,
     pub attachments: Vec<ParsedAttachment>,
+    /// Signed or encrypted messages keep their raw form: (`pgp`/`smime`/`pgp-inline`, raw).
+    pub security: Option<(String, Vec<u8>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -89,14 +91,32 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
         .parse(raw)
         .ok_or_else(|| Error::Parse("empty or malformed message".into()))?;
     let from = addresses(msg.from()).into_iter().next().unwrap_or_default();
-    let body_text = msg.body_text(0).map(|b| b.to_string()).unwrap_or_default();
+    let mut body_text = msg.body_text(0).map(|b| b.to_string()).unwrap_or_default();
     // Only a real text/html part: mail-parser also offers plain text converted to HTML.
-    let body_html = msg
+    let mut body_html = msg
         .html_body()
         .find(|p| matches!(p.kind(), PartKind::Html))
         .and_then(|p| p.text())
         .map(|b| b.to_string());
-    let parts: Vec<_> = msg.attachments().take(MAX_ATTACHMENTS + 1).collect();
+    let security = crate::crypto::detect(raw, &body_text).map(|k| (k.to_string(), raw.to_vec()));
+    let encrypted = security.is_some() && crate::crypto::is_encrypted(raw, &body_text);
+    if encrypted && security.as_ref().is_some_and(|(k, _)| k != "pgp-inline") {
+        // The parts are ciphertext; the reader decrypts the kept raw form on request.
+        body_text = "🔒 Wiadomość zaszyfrowana".into();
+        body_html = None;
+    }
+    let parts: Vec<_> = msg
+        .attachments()
+        .filter(|p| {
+            let opaque = encrypted && security.as_ref().is_some_and(|(k, _)| k != "pgp-inline");
+            let sig = security.is_some()
+                && p.content_type()
+                    .and_then(|ct| ct.subtype().map(|s| format!("{}/{}", ct.ctype(), s)))
+                    .is_some_and(|t| crate::crypto::is_signature_type(&t));
+            !opaque && !sig
+        })
+        .take(MAX_ATTACHMENTS + 1)
+        .collect();
     let has_attachments = !parts.is_empty();
     let total = parts
         .iter()
@@ -161,6 +181,7 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
         has_attachments,
         attachments_state,
         attachments,
+        security,
     })
 }
 

@@ -160,7 +160,14 @@ pub fn image_type(header: &str, bytes: &[u8]) -> Result<String> {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if declared.starts_with("image/") && declared.len() > 6 {
+    // Only a plain type name: the value ends up inside a data: URL in the message's HTML/CSS.
+    let plain = declared.strip_prefix("image/").is_some_and(|sub| {
+        !sub.is_empty()
+            && sub
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+    });
+    if plain {
         return Ok(declared);
     }
     sniff_image(bytes)
@@ -330,6 +337,33 @@ mod tests {
         );
         assert!(image_type("text/html", b"<html>").is_err());
         assert!(image_type("image/", b"").is_err());
+        assert!(image_type("image/x</style><b>", b"").is_err());
+        assert_eq!(image_type("image/svg+xml", b"").unwrap(), "image/svg+xml");
+    }
+
+    /// fetch_image checks every hop itself, so the agent must hand back a redirect unfollowed.
+    #[test]
+    fn the_agent_does_not_follow_redirects_on_its_own() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = std::io::Read::read(&mut s, &mut buf);
+            s.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://192.168.1.1/x.png\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+        });
+        let resp = agent()
+            .get(&format!("http://127.0.0.1:{port}/a.png"))
+            .call()
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 302);
+        assert_eq!(
+            resp.headers().get("location").unwrap().to_str().unwrap(),
+            "http://192.168.1.1/x.png"
+        );
+        server.join().unwrap();
     }
 
     #[test]
