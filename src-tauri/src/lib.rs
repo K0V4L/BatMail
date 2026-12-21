@@ -204,6 +204,9 @@ fn list_attachments(state: State<AppState>, message_id: i64) -> CmdResult<Option
         .map_err(err)
 }
 
+/// Writes a file that came from mail (attachment, message, decrypted part) as a new file.
+/// On macOS the file is marked as downloaded (quarantine), so Gatekeeper checks an app or script
+/// from a message before it first runs, whichever way the user saved it.
 fn write_attachment(path: &std::path::Path, data: &[u8]) -> CmdResult<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
@@ -220,7 +223,11 @@ fn write_attachment(path: &std::path::Path, data: &[u8]) -> CmdResult<()> {
             e.to_string()
         }
     })?;
-    file.write_all(data).map_err(err)
+    file.write_all(data).map_err(err)?;
+    drop(file);
+    #[cfg(target_os = "macos")]
+    quarantine(path);
+    Ok(())
 }
 
 #[tauri::command]
@@ -303,7 +310,6 @@ async fn open_attachment(app: tauri::AppHandle, id: i64, confirmed: bool) -> Cmd
         write_attachment(&path, &data)?;
         #[cfg(target_os = "macos")]
         {
-            quarantine(&path);
             std::process::Command::new("/usr/bin/open")
                 .arg(&path)
                 .status()

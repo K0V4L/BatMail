@@ -256,10 +256,8 @@ fn run_effect(
                 .message_attachment_files(account_id, effect.message_id)
                 .map_err(err)?;
             for (name, data) in files {
-                let path = write_unique(&folder, &safe_filename(&name), &data)?;
-                #[cfg(target_os = "macos")]
-                crate::quarantine(&path);
-                let _ = path;
+                // Marked as downloaded by write_attachment, like every file from mail.
+                write_unique(&folder, &safe_filename(&name), &data)?;
                 report.files += 1;
             }
         }

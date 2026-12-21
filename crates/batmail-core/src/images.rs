@@ -96,18 +96,36 @@ pub fn is_local(ip: IpAddr) -> bool {
                 || v4.is_broadcast()
                 || v4.is_multicast()
                 || o[0] == 0
+                || o[0] >= 240 // reserved
                 || (o[0] == 100 && (64..128).contains(&o[1])) // carrier-grade NAT
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF protocol assignments
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // benchmarking
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_local(IpAddr::V4(v4));
             }
             let s = v6.segments();
+            // IPv4 addresses carried inside IPv6 (NAT64 64:ff9b::/96, 6to4 2002::/16, and the old
+            // IPv4-compatible ::a.b.c.d) reach the same machines as the IPv4 address itself.
+            let embedded = |hi: u16, lo: u16| {
+                std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
+            };
+            if s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
+                return is_local(IpAddr::V4(embedded(s[6], s[7])));
+            }
+            if s[0] == 0x2002 {
+                return is_local(IpAddr::V4(embedded(s[1], s[2])));
+            }
+            if s[..6] == [0, 0, 0, 0, 0, 0] && !v6.is_loopback() && !v6.is_unspecified() {
+                return is_local(IpAddr::V4(embedded(s[6], s[7])));
+            }
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00 // unique local
                 || (s[0] & 0xffc0) == 0xfe80 // link-local
+                || (s[0] & 0xffc0) == 0xfec0 // site-local (deprecated, still routed on some LANs)
         }
     }
 }
@@ -201,7 +219,44 @@ fn redirect_target(base: &str, location: &str) -> Result<String> {
     Err(invalid("nieobsługiwane przekierowanie"))
 }
 
-fn agent() -> ureq::Agent {
+/// Resolves names like ureq does, then drops every local address. [`check_url`] already looked
+/// the name up, but the connection makes its own lookup: without this, a name that answered with
+/// a public address the first time could answer with 127.0.0.1 or a router the second time
+/// (DNS rebinding). A proxy the system set up is the one local address allowed.
+#[derive(Debug, Default)]
+struct PublicOnly(ureq::unversioned::resolver::DefaultResolver);
+
+impl ureq::unversioned::resolver::Resolver for PublicOnly {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> std::result::Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let found = self.0.resolve(uri, config, timeout)?;
+        let port = uri.port_u16().unwrap_or(match uri.scheme_str() {
+            Some("https") => 443,
+            _ => 80,
+        });
+        let to_proxy = config.proxy().is_some_and(|p| {
+            p.port() == port && uri.host().is_some_and(|h| h.eq_ignore_ascii_case(p.host()))
+        });
+        if to_proxy {
+            return Ok(found);
+        }
+        let mut public = self.empty();
+        public.truncate(0);
+        for addr in found.iter().filter(|a| !is_local(a.ip())) {
+            public.push(*addr);
+        }
+        if public.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(public)
+    }
+}
+
+fn agent_config() -> ureq::config::Config {
     #[allow(deprecated)]
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     let tls = ureq::tls::TlsConfig::builder()
@@ -217,7 +272,14 @@ fn agent() -> ureq::Agent {
         .user_agent("Mozilla/5.0 (Macintosh)")
         .tls_config(tls)
         .build()
-        .into()
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::with_parts(
+        agent_config(),
+        ureq::unversioned::transport::DefaultConnector::default(),
+        PublicOnly::default(),
+    )
 }
 
 /// Downloads one image. Refuses non-images, files over [`MAX_IMAGE_BYTES`] and local addresses.
@@ -354,7 +416,8 @@ mod tests {
             s.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://192.168.1.1/x.png\r\nContent-Length: 0\r\n\r\n")
                 .unwrap();
         });
-        let resp = agent()
+        let permissive: ureq::Agent = agent_config().into();
+        let resp = permissive
             .get(&format!("http://127.0.0.1:{port}/a.png"))
             .call()
             .unwrap();
@@ -373,5 +436,46 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         assert!(fetch_image(&format!("http://127.0.0.1:{port}/pixel.gif")).is_err());
         assert!(listener.accept().is_err(), "no connection may be made");
+    }
+
+    /// Even when the name check is passed (a rebinding DNS server answers differently the second
+    /// time), the connection itself never goes to a local address.
+    #[test]
+    fn the_connection_refuses_local_addresses_on_its_own() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        for url in [
+            format!("http://127.0.0.1:{port}/pixel.gif"),
+            format!("http://localhost:{port}/pixel.gif"),
+        ] {
+            assert!(agent().get(&url).call().is_err(), "{url}");
+        }
+        assert!(listener.accept().is_err(), "no connection may be made");
+    }
+
+    #[test]
+    fn ipv4_hidden_in_ipv6_is_still_local() {
+        for ip in [
+            "64:ff9b::7f00:1",
+            "64:ff9b::c0a8:101",
+            "2002:c0a8:101::1",
+            "::127.0.0.1",
+            "::ffff:10.0.0.1",
+            "fec0::1",
+            "198.18.0.1",
+            "240.0.0.1",
+            "192.0.0.8",
+        ] {
+            assert!(is_local(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "64:ff9b::808:808",
+            "2002:808:808::1",
+            "8.8.8.8",
+            "2606:4700::1111",
+        ] {
+            assert!(!is_local(ip.parse().unwrap()), "{ip}");
+        }
     }
 }
