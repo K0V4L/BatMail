@@ -1846,7 +1846,7 @@ mountMenus($("menubar"), {
     { sep: true, label: "" },
     { label: cur()?.starred ? t("m.unstar") : t("m.star"), disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
     { label: state.rows.find((r) => r.id === cur()?.id)?.parked ? t("m.unpark") : t("m.park"), disabled: !cur(), run: () => { const r = state.rows.find((x) => x.id === cur()?.id); if (r) void backend.setMessageParked(r.id, !r.parked).then(refreshList); } },
-    { icon: "trash", iconClass: "text-red-500", label: t("msg.delete"), run: () => void removeCurrentMessage(), disabled: !cur() || deletingMessage },
+    { icon: "trash", iconClass: "trash-icon", label: t("msg.delete"), run: () => void removeCurrentMessage(), disabled: !cur() || deletingMessage },
     { label: cur()?.seen ? t("m.markUnread") : t("m.markRead"), disabled: !cur(), run: () => { const m = cur(); if (!m) return; const next = !m.seen; void backend.setMessageSeen(m.id, next).then(async () => { const row = state.rows.find((r) => r.id === m.id); if (row) row.seen = next; m.seen = next; renderTable(); await renderFolders(); if (next) void sortingEvent("read", [m.id]); }); } },
   ],
   specials: () => [
