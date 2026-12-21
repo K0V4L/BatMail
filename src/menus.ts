@@ -1,14 +1,20 @@
 /** Dropdown menu bar in the style of The Bat!: each menu is a list of actions or separators. */
-export interface MenuItem { label: string; icon?: string; iconClass?: string; hint?: string; run?: () => void; disabled?: boolean; sep?: boolean }
+export interface MenuItem { label: string; icon?: string; iconClass?: string; hint?: string; run?: () => void; disabled?: boolean; sep?: boolean;
+  /** Submenu, opened by clicking the entry. */
+  items?: () => MenuItem[];
+  /** Shows the effect while the pointer is on the entry; `endPreview` undoes it. */
+  preview?: () => void; endPreview?: () => void }
 export type MenuDef = Record<string, () => MenuItem[]>;
 
 export function mountMenus(bar: HTMLElement, defs: MenuDef): void {
   let pop: HTMLElement | null = null;
-  const close = () => { pop?.remove(); pop = null; bar.querySelectorAll(".menu-item").forEach((m) => m.classList.remove("open")); };
-  const open = (item: HTMLElement) => {
-    close();
-    const items = defs[item.dataset.menu ?? ""]?.() ?? [];
-    pop = document.createElement("div");
+  let sub: HTMLElement | null = null;
+  let endPreview: (() => void) | null = null;
+  const stopPreview = () => { endPreview?.(); endPreview = null; };
+  const closeSub = () => { stopPreview(); sub?.remove(); sub = null; pop?.querySelector("[aria-expanded=true]")?.setAttribute("aria-expanded", "false"); };
+  const close = () => { closeSub(); pop?.remove(); pop = null; bar.querySelectorAll(".menu-item").forEach((m) => m.classList.remove("open")); };
+  const build = (items: MenuItem[]): HTMLElement => {
+    const pop = document.createElement("div");
     pop.setAttribute("role", "menu");
     pop.className = "menu-pop";
     for (const it of items) {
@@ -16,18 +22,40 @@ export function mountMenus(bar: HTMLElement, defs: MenuDef): void {
       const b = document.createElement("button");
       b.setAttribute("role", "menuitem");
       b.className = "menu-entry";
-      b.disabled = !!it.disabled || !it.run;
+      b.disabled = !!it.disabled || !(it.run || it.items);
       const l = document.createElement("span");
       if (it.icon) {
         const ic = document.createElement("span"); ic.className = `menu-icon ${it.iconClass ?? ""}`; ic.setAttribute("aria-hidden", "true");
         if (it.icon === "trash") ic.append(trashIcon(14)); else ic.textContent = it.icon;
         l.append(ic, ` ${it.label}`);
       } else l.textContent = it.label;
-      const h = document.createElement("span"); h.textContent = it.hint ?? ""; h.className = "menu-hint";
+      const h = document.createElement("span"); h.textContent = it.items ? "▸" : it.hint ?? ""; h.className = "menu-hint";
       b.append(l, h);
-      b.addEventListener("click", () => { close(); it.run?.(); });
+      if (it.items) {
+        b.setAttribute("aria-haspopup", "menu");
+        b.setAttribute("aria-expanded", "false");
+        b.addEventListener("click", (e) => { e.stopPropagation(); if (b.getAttribute("aria-expanded") === "true") closeSub(); else openSub(b, it.items!()); });
+      } else b.addEventListener("click", () => { close(); it.run?.(); });
+      if (it.preview) {
+        b.addEventListener("mouseenter", () => { stopPreview(); it.preview?.(); endPreview = it.endPreview ?? null; });
+        b.addEventListener("mouseleave", stopPreview);
+      }
       pop.appendChild(b);
     }
+    return pop;
+  };
+  const openSub = (entry: HTMLElement, items: MenuItem[]) => {
+    closeSub();
+    sub = build(items);
+    const r = entry.getBoundingClientRect();
+    sub.style.left = `${r.right}px`;
+    sub.style.top = `${r.top - 4}px`;
+    document.body.appendChild(sub);
+    entry.setAttribute("aria-expanded", "true");
+  };
+  const open = (item: HTMLElement) => {
+    close();
+    pop = build(defs[item.dataset.menu ?? ""]?.() ?? []);
     const r = item.getBoundingClientRect();
     pop.style.left = `${r.left}px`;
     pop.style.top = `${r.bottom}px`;
