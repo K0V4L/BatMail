@@ -14,7 +14,13 @@ export interface Backend {
   listLabels(): Promise<LabelInfo[]>;
   getMessage(id: number): Promise<StoredMessage | null>;
   /** Deletes the local copy only, without contacting the mail server. */
+  /** Deletes the local copy for good (used in Trash). */
   deleteLocalMessage(id: number): Promise<void>;
+  /** "Delete locally": moves the message to the local Trash. */
+  trashLocalMessage(id: number): Promise<void>;
+  restoreFromTrash(id: number): Promise<void>;
+  /** Deletes for good everything in the local Trash; returns how many. */
+  emptyTrash(): Promise<number>;
   /** Explicit "delete from server": to the server's Trash (POP3: deleted), and removed here. */
   deleteMessageOnServer(id: number): Promise<ServerDelete>;
   listAttachments(id: number): Promise<AttachmentList | null>;
@@ -57,6 +63,9 @@ const tauriBackend: Backend = {
   listLabels: () => invoke("list_labels"),
   getMessage: (id) => invoke("get_message", { id }),
   deleteLocalMessage: (id) => invoke("delete_local_message", { id }),
+  trashLocalMessage: (id) => invoke("trash_local_message", { id }),
+  restoreFromTrash: (id) => invoke("restore_from_trash", { id }),
+  emptyTrash: () => invoke("empty_trash"),
   deleteMessageOnServer: (id) => invoke("delete_message_on_server", { id }),
   listAttachments: (messageId) => invoke("list_attachments", { messageId }),
   saveAttachment: (id) => invoke("save_attachment", { id }),

@@ -178,6 +178,47 @@ fn get_message(state: State<AppState>, id: i64) -> CmdResult<Option<StoredMessag
         .map_err(err)
 }
 
+/// "Delete locally": moves the message to the local Trash (nothing changes on the server).
+#[tauri::command]
+fn trash_local_message(state: State<AppState>, id: i64) -> CmdResult<()> {
+    let account_id = acc(&state)?;
+    state
+        .store
+        .lock()
+        .map_err(err)?
+        .trash_local_message(account_id, id)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn restore_from_trash(state: State<AppState>, id: i64) -> CmdResult<()> {
+    let account_id = acc(&state)?;
+    state
+        .store
+        .lock()
+        .map_err(err)?
+        .restore_from_trash(account_id, id)
+        .map_err(err)
+}
+
+/// Deletes for good the local copies of everything in the local Trash.
+#[tauri::command]
+async fn empty_trash(app: tauri::AppHandle) -> CmdResult<usize> {
+    let account_id = acc(&app.state::<AppState>())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _sync = gmail::lock_sync()?;
+        app.state::<AppState>()
+            .store
+            .lock()
+            .map_err(err)?
+            .empty_trash(account_id)
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Deletes the local copy for good (from Trash); the server is not changed.
 #[tauri::command]
 async fn delete_local_message(app: tauri::AppHandle, id: i64) -> CmdResult<()> {
     let account_id = acc(&app.state::<AppState>())?;
@@ -1127,6 +1168,9 @@ pub fn run() {
             list_labels,
             get_message,
             delete_local_message,
+            trash_local_message,
+            restore_from_trash,
+            empty_trash,
             delete_message_on_server,
             list_attachments,
             save_attachment,

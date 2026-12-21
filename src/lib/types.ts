@@ -69,6 +69,8 @@ export interface MessageRow {
   starred: boolean;
   color: string | null;
   parked: boolean;
+  /** In the local Trash ("Delete locally"); can be restored. */
+  trashed?: boolean;
   /** Approximate size in bytes. */
   size: number;
 }

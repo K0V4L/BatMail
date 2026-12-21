@@ -89,7 +89,10 @@ impl Store {
             Scope::Label { label } => {
                 let mut stmt = self.conn.prepare(
                     "SELECT m.id FROM messages m WHERE m.account_id = ?1
-                       AND (CASE ?2 WHEN 'STARRED' THEN m.starred = 1
+                       AND (CASE WHEN ?2 = 'TRASH' THEN m.trashed = 1
+                                 OR EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = 'TRASH')
+                            ELSE m.trashed = 0 END)
+                       AND (CASE ?2 WHEN 'TRASH' THEN 1 WHEN 'STARRED' THEN m.starred = 1
                             WHEN 'UNREAD' THEN m.seen = 0
                             WHEN 'PARKED' THEN m.parked = 1
                             WHEN 'ATTACHMENTS' THEN m.has_attachments = 1

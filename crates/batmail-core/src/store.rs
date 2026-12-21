@@ -170,7 +170,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 11;
+pub(crate) const SCHEMA_VERSION: i64 = 12;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -206,6 +206,9 @@ pub struct MessageRow {
     pub starred: bool,
     pub color: Option<String>,
     pub parked: bool,
+    /// In the local Trash ("Delete locally"); it can be restored from there.
+    #[serde(default)]
+    pub trashed: bool,
     /// Approximate size in bytes (text and HTML bodies).
     pub size: i64,
 }
@@ -604,6 +607,16 @@ impl Store {
         if !has_content_id {
             conn.execute_batch("ALTER TABLE message_attachments ADD COLUMN content_id TEXT")?;
         }
+        // v12: local Trash. "Delete locally" only sets this; the message leaves every other
+        // view and is removed for good from Trash.
+        let has_trashed = conn
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'trashed'")?
+            .exists([])?;
+        if !has_trashed {
+            conn.execute_batch(
+                "ALTER TABLE messages ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
         crate::sorting::init_schema(&conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
@@ -682,6 +695,48 @@ impl Store {
         tx.execute("UPDATE folders SET last_uid = 0 WHERE id = ?1", [folder_id])?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// "Delete locally": moves the message to the local Trash. Nothing changes on the server;
+    /// the message can be restored with [`Store::restore_from_trash`].
+    pub fn trash_local_message(&self, account_id: i64, message_id: i64) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE messages SET trashed = 1 WHERE account_id = ?1 AND id = ?2",
+            params![account_id, message_id],
+        )?;
+        if n != 1 {
+            return Err(crate::Error::Invalid("nie znaleziono wiadomości".into()));
+        }
+        Ok(())
+    }
+
+    /// Takes a message out of the local Trash, back to its folders.
+    pub fn restore_from_trash(&self, account_id: i64, message_id: i64) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE messages SET trashed = 0 WHERE account_id = ?1 AND id = ?2",
+            params![account_id, message_id],
+        )?;
+        if n != 1 {
+            return Err(crate::Error::Invalid("nie znaleziono wiadomości".into()));
+        }
+        Ok(())
+    }
+
+    /// Deletes for good every message in the local Trash (local copies only). Returns how many.
+    pub fn empty_trash(&mut self, account_id: i64) -> Result<usize> {
+        let ids: Vec<i64> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM messages WHERE account_id = ?1 AND trashed = 1")?;
+            let v = stmt
+                .query_map([account_id], |r| r.get(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            v
+        };
+        for id in &ids {
+            self.delete_local_message(account_id, *id)?;
+        }
+        Ok(ids.len())
     }
 
     /// Removes only the local copy, including its search index and dependent records. The
@@ -919,7 +974,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT ml.label, COUNT(DISTINCT m.gm_thrid) FROM message_labels ml
              JOIN messages m ON m.id = ml.message_id
-             WHERE m.account_id = ?1 AND m.seen = 0 GROUP BY ml.label ORDER BY ml.label",
+             WHERE m.account_id = ?1 AND m.seen = 0 AND m.trashed = 0 GROUP BY ml.label ORDER BY ml.label",
         )?;
         let v = stmt
             .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -940,10 +995,14 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT m.id, m.gm_thrid, m.from_name, m.from_email, m.subject, m.date_ts, m.snippet,
                     m.has_attachments, m.seen, m.starred, m.color, m.parked,
-                    length(CAST(m.body_text AS BLOB)) + length(CAST(COALESCE(m.body_html, '') AS BLOB))
+                    length(CAST(m.body_text AS BLOB)) + length(CAST(COALESCE(m.body_html, '') AS BLOB)),
+                    m.trashed
              FROM messages m
              WHERE m.account_id = ?1
-               AND (CASE ?2 WHEN 'STARRED' THEN m.starred = 1
+               AND (CASE WHEN ?2 = 'TRASH' THEN m.trashed = 1
+                         OR EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = 'TRASH')
+                    ELSE m.trashed = 0 END)
+               AND (CASE ?2 WHEN 'TRASH' THEN 1 WHEN 'STARRED' THEN m.starred = 1
                     WHEN 'UNREAD' THEN m.seen = 0
                     WHEN 'PARKED' THEN m.parked = 1
                     WHEN 'ATTACHMENTS' THEN m.has_attachments = 1
@@ -968,6 +1027,7 @@ impl Store {
                     color: r.get(10)?,
                     parked: r.get(11)?,
                     size: r.get(12)?,
+                    trashed: r.get(13)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -975,12 +1035,14 @@ impl Store {
     }
 
     /// Every label with message and unread counts, plus the virtual folders
-    /// `STARRED`, `UNREAD`, `PARKED` and `ATTACHMENTS`.
+    /// `STARRED`, `UNREAD`, `PARKED` and `ATTACHMENTS`. Messages in the local Trash count only
+    /// in `TRASH` (together with the server's Trash).
     pub fn list_labels(&self, account_id: i64) -> Result<Vec<LabelInfo>> {
         let mut stmt = self.conn.prepare(
             "SELECT ml.label, COUNT(*), SUM(m.seen = 0) FROM message_labels ml
              JOIN messages m ON m.id = ml.message_id
-             WHERE m.account_id = ?1 GROUP BY ml.label ORDER BY ml.label",
+             WHERE m.account_id = ?1 AND m.trashed = 0 AND ml.label <> 'TRASH'
+             GROUP BY ml.label ORDER BY ml.label",
         )?;
         let mut out = stmt
             .query_map([account_id], |r| {
@@ -997,7 +1059,16 @@ impl Store {
             ("UNREAD", "seen = 0"),
             ("PARKED", "parked = 1"),
             ("ATTACHMENTS", "has_attachments = 1"),
+            (
+                "TRASH",
+                "(trashed = 1 OR EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = messages.id AND ml.label = 'TRASH'))",
+            ),
         ] {
+            let cond = if label == "TRASH" {
+                cond.to_string()
+            } else {
+                format!("trashed = 0 AND {cond}")
+            };
             let (total, unread): (i64, i64) = self.conn.query_row(
                 &format!("SELECT COUNT(*), COALESCE(SUM(seen = 0), 0) FROM messages WHERE account_id = ?1 AND {cond}"),
                 [account_id],

@@ -86,6 +86,8 @@ const SYSTEM_LABELS = new Set(["INBOX", "SENT", "STARRED", "UNREAD", "PARKED", "
 const labelName = (l: string) => (SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
 /** System folders first, user labels after, like the folder tree of The Bat!. */
 const LABEL_ORDER = ["INBOX", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "SENT"];
+/** Always shown, after every other folder: local Trash ("Delete locally") and the server's Trash. */
+const TRASH = "TRASH";
 const VIRTUAL = new Set(["STARRED", "UNREAD", "PARKED", "ATTACHMENTS"]);
 
 /** Time today, otherwise the date. */
@@ -374,10 +376,10 @@ function removeIdentity(id: string): void {
 
 async function renderFolders(): Promise<void> {
   const labels = await backend.listLabels();
-  const rank = (l: LabelInfo) => { const i = LABEL_ORDER.indexOf(l.label); return i < 0 ? LABEL_ORDER.length : i; };
+  const rank = (l: LabelInfo) => { if (l.label === TRASH) return LABEL_ORDER.length + 1; const i = LABEL_ORDER.indexOf(l.label); return i < 0 ? LABEL_ORDER.length : i; };
   const sorted = [...labels].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, locale()));
   const known = new Set(sorted.map((l) => l.label));
-  const all: LabelInfo[] = LABEL_ORDER.filter((l) => !known.has(l)).map((label) => ({ label, total: 0, unread: 0 })).concat(sorted)
+  const all: LabelInfo[] = [...LABEL_ORDER, TRASH].filter((l) => !known.has(l)).map((label) => ({ label, total: 0, unread: 0 })).concat(sorted)
     .sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, locale()));
   const sum = all.reduce((t, l) => ({ unread: t.unread + (l.label === "INBOX" ? l.unread : 0), total: t.total + (l.label === "INBOX" ? l.total : 0) }), { unread: 0, total: 0 });
   const accounts = await backend.listAccounts();
@@ -438,6 +440,9 @@ function visibleRows(): MessageRow[] {
   return state.filter === "unread" ? rows.filter((r) => !r.seen) : state.filter === "flagged" ? rows.filter((r) => r.starred) : state.filter === "parked" ? rows.filter((r) => r.parked) : rows;
 }
 
+/** In Trash, "delete" removes the local copy for good. */
+const inTrash = (r: { id: number; trashed?: boolean }) => !!r.trashed || state.activeLabel === TRASH;
+
 function renderTable(): void {
   const rows = visibleRows();
   document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.filter === state.filter)));
@@ -445,7 +450,8 @@ function renderTable(): void {
     ? rows.map((r) => html`
       <div data-id="${r.id}" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${r.id === state.selectedId ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
         <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
-          <button data-trash="${r.id}" aria-label="${t("msg.delete")}" title="${t("msg.delete")}" class="row-trash leading-none">${TRASH_SVG}</button>
+          <button data-trash="${r.id}" aria-label="${t(inTrash(r) ? "msg.deleteForever" : "msg.delete")}" title="${t(inTrash(r) ? "msg.deleteForever" : "msg.delete")}" class="row-trash leading-none">${TRASH_SVG}</button>
+          ${r.trashed ? html`<button data-restore="${r.id}" aria-label="${t("msg.restore")}" title="${t("msg.restore")}" class="leading-none hover:text-sky-500">↺</button>` : ""}
           <button data-star="${r.id}" data-starred="${r.starred}" aria-label="${t("row.star")}" class="leading-none ${r.starred ? "text-amber-400" : "hover:text-amber-400"}">${r.starred ? "★" : "☆"}</button>
           <button data-park="${r.id}" data-parked="${r.parked}" aria-label="${t("row.parked")}" title="${t("row.parked")}" class="text-[10px] leading-none border rounded-sm px-0.5 ${r.parked ? "bg-sky-500 text-white border-sky-500" : "border-slate-400 hover:text-sky-400"}">P</button>
         </div>
@@ -948,20 +954,56 @@ async function removeCurrentMessage(onServer = false): Promise<void> {
   await removeMessage(message, onServer);
 }
 
-/** Delete one message (local copy, or also on the server), after confirmation. */
+/** Takes a message out of the local Trash, back to its folders. */
+async function restoreMessage(id: number): Promise<void> {
+  try {
+    await backend.restoreFromTrash(id);
+    $("delete-message-status").textContent = t("msg.restored");
+    if (state.selectedId === id && state.activeLabel === TRASH) {
+      state.selectedId = null;
+      state.current = null;
+      renderReader();
+    }
+    await Promise.all([renderFolders(), refreshList()]);
+  } catch (e) {
+    $("delete-message-status").textContent = t("msg.restoreFailed", { e: errorText(e) });
+  }
+}
+
+/** Deletes for good the local copies of everything in the local Trash, after confirmation. */
+async function emptyTrash(): Promise<void> {
+  if (!window.confirm(t("msg.confirmEmptyTrash"))) return;
+  try {
+    const n = await backend.emptyTrash();
+    $("delete-message-status").textContent = t("msg.trashEmptied", { n: String(n) });
+    if (state.activeLabel === TRASH) {
+      state.selectedId = null;
+      state.current = null;
+      renderReader();
+    }
+    await Promise.all([renderFolders(), refreshList()]);
+  } catch (e) {
+    $("delete-message-status").textContent = t("msg.deleteFailed", { e: errorText(e) });
+  }
+}
+
+/** Delete one message (to the local Trash, for good from Trash, or on the server). */
 async function removeMessage(message: { id: number; subject: string }, onServer = false): Promise<void> {
   if (deletingMessage) return;
   deletingMessage = true;
   renderTable();
   const subject = message.subject || t("comp.noSubject");
-  let done = t("msg.deleted");
+  // "Delete locally" moves to the local Trash (no question: it can be restored); in Trash it
+  // deletes the local copy for good, after confirmation.
+  const forever = !onServer && inTrash(state.rows.find((r) => r.id === message.id) ?? message);
+  let done = t(onServer ? "msg.deleted" : forever ? "msg.deletedForever" : "msg.trashed");
   try {
     const removed = await deleteLocalMessage(
       message.id,
-      () => window.confirm(t(onServer ? "msg.confirmDeleteServer" : "msg.confirmDelete", { subject })),
+      () => (!onServer && !forever) || window.confirm(t(onServer ? "msg.confirmDeleteServer" : "msg.confirmDeleteForever", { subject })),
       async (id) => {
         $("delete-message-status").textContent = t(onServer ? "msg.deletingServer" : "msg.deleting");
-        if (!onServer) return backend.deleteLocalMessage(id);
+        if (!onServer) return forever ? backend.deleteLocalMessage(id) : backend.trashLocalMessage(id);
         const r = await backend.deleteMessageOnServer(id);
         done = !r.done ? t("msg.deleteServerQueued", { e: r.error }) : t(r.to_trash ? "msg.deletedServerTrash" : "msg.deletedServerGone");
       },
@@ -1146,6 +1188,11 @@ $("folder-tree").addEventListener("click", (e) => {
   const label = (e.target as HTMLElement).closest<HTMLElement>("[data-label]")?.dataset.label;
   if (label) void selectLabel(label);
 });
+$("folder-tree").addEventListener("contextmenu", (e) => {
+  if ((e.target as HTMLElement).closest<HTMLElement>("[data-label]")?.dataset.label !== TRASH) return;
+  e.preventDefault();
+  showContextMenu(e.clientX, e.clientY, [{ icon: "trash", iconClass: "trash-icon", label: t("msg.emptyTrash"), run: () => void emptyTrash() }]);
+});
 
 $("msg-rows").addEventListener("click", (e) => {
   void (async () => {
@@ -1161,6 +1208,11 @@ $("msg-rows").addEventListener("click", (e) => {
     if (trash) {
       const row = state.rows.find((r) => r.id === Number(trash.dataset.trash));
       if (row) await removeMessage(row);
+      return;
+    }
+    const restore = target.closest<HTMLElement>("[data-restore]");
+    if (restore) {
+      await restoreMessage(Number(restore.dataset.restore));
       return;
     }
     const park = target.closest<HTMLElement>("[data-park]");
@@ -1861,7 +1913,9 @@ mountMenus($("menubar"), {
     { sep: true, label: "" },
     { label: cur()?.starred ? t("m.unstar") : t("m.star"), disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
     { label: state.rows.find((r) => r.id === cur()?.id)?.parked ? t("m.unpark") : t("m.park"), disabled: !cur(), run: () => { const r = state.rows.find((x) => x.id === cur()?.id); if (r) void backend.setMessageParked(r.id, !r.parked).then(refreshList); } },
-    { icon: "trash", iconClass: "trash-icon", label: t("msg.delete"), run: () => void removeCurrentMessage(), disabled: !cur() || deletingMessage },
+    { icon: "trash", iconClass: "trash-icon", label: t(cur() && inTrash(state.rows.find((r) => r.id === cur()?.id) ?? cur()!) ? "msg.deleteForever" : "msg.delete"), run: () => void removeCurrentMessage(), disabled: !cur() || deletingMessage },
+    ...(state.rows.find((r) => r.id === cur()?.id)?.trashed ? [{ label: t("msg.restore"), run: () => { const m = cur(); if (m) void restoreMessage(m.id); } }] : []),
+    { label: t("msg.emptyTrash"), run: () => void emptyTrash() },
     { label: cur()?.seen ? t("m.markUnread") : t("m.markRead"), disabled: !cur(), run: () => { const m = cur(); if (!m) return; const next = !m.seen; void backend.setMessageSeen(m.id, next).then(async () => { const row = state.rows.find((r) => r.id === m.id); if (row) row.seen = next; m.seen = next; renderTable(); await renderFolders(); if (next) void sortingEvent("read", [m.id]); }); } },
   ],
   specials: () => [

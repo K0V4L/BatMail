@@ -13,6 +13,7 @@ const m = (id: number, thr: number, rfc: string, refs: string[], subject: string
      date_ts: ts(date), body_text: body, body_html: null, has_attachments: false, seen, starred, labels });
 
 const parked = new Set<number>();
+const trashed = new Set<number>();
 const messages: MockMessage[] = [
   m(1, 101, "<abc101@klient.pl>", [], "Zapytanie ofertowe — wdrożenie", "Anna Nowak", "anna.nowak@klient.pl", ["oferta@firma.pl"], ["marek.wisniewski@klient.pl"], "2026-12-19T14:20:00+01:00",
     "Dzień dobry,\n\nprosimy o przygotowanie wyceny wdrożenia na Q1 2027. Czy możemy umówić się na krótką rozmowę w przyszłym tygodniu?\n\nPozdrawiam,\nAnna Nowak", ["INBOX"], false, true),
@@ -74,7 +75,8 @@ let demoDeleted = false;
 const fold = (s: string) => s.replace(/[łŁ]/g, "l").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 const matches = (x: MockMessage, label: string, q: string) =>
-  (label === "STARRED" ? x.starred : label === "UNREAD" ? !x.seen : label === "PARKED" ? parked.has(x.id) : label === "ATTACHMENTS" ? x.has_attachments : x.labels.includes(label)) &&
+  (label === "TRASH" ? trashed.has(x.id) || x.labels.includes("TRASH") : !trashed.has(x.id)) &&
+  (label === "TRASH" || label === "STARRED" ? x.starred : label === "UNREAD" ? !x.seen : label === "PARKED" ? parked.has(x.id) : label === "ATTACHMENTS" ? x.has_attachments : x.labels.includes(label)) &&
   (!q || q.split(/\s+/).every((w) => fold(`${x.subject} ${x.from_name} ${x.from_email} ${x.body_text}`).includes(w)));
 
 const snippet = (x: MockMessage) => x.body_text.split(/\s+/).join(" ").slice(0, 120);
@@ -88,21 +90,24 @@ export const mockBackend = {
       .map((x) => ({
         id: x.id, gm_thrid: x.gm_thrid, from_name: x.from_name, from_email: x.from_email, subject: x.subject,
         date_ts: x.date_ts, snippet: snippet(x), has_attachments: x.has_attachments, seen: x.seen, starred: x.starred, color: null,
-        parked: parked.has(x.id), size: new TextEncoder().encode(x.body_text).length,
+        parked: parked.has(x.id), trashed: trashed.has(x.id), size: new TextEncoder().encode(x.body_text).length,
       }));
   },
   async listLabels(): Promise<LabelInfo[]> {
-    const labels = [...new Set(messages.flatMap((x) => x.labels))].sort();
-    const starred = messages.filter((x) => x.starred);
+    const inTrash = messages.filter((x) => trashed.has(x.id) || x.labels.includes("TRASH"));
+    const messagesShown = messages.filter((x) => !trashed.has(x.id));
+    const labels = [...new Set(messagesShown.flatMap((x) => x.labels))].filter((l) => l !== "TRASH").sort();
+    const starred = messagesShown.filter((x) => x.starred);
     return [
       ...labels.map((label) => {
-        const ms = messages.filter((x) => x.labels.includes(label));
+        const ms = messagesShown.filter((x) => x.labels.includes(label));
         return { label, total: ms.length, unread: ms.filter((x) => !x.seen).length };
       }),
       { label: "STARRED", total: starred.length, unread: starred.filter((x) => !x.seen).length },
-      { label: "UNREAD", total: messages.filter((x) => !x.seen).length, unread: messages.filter((x) => !x.seen).length },
-      { label: "PARKED", total: [...parked].length, unread: messages.filter((x) => parked.has(x.id) && !x.seen).length },
-      { label: "ATTACHMENTS", total: messages.filter((x) => x.has_attachments).length, unread: messages.filter((x) => x.has_attachments && !x.seen).length },
+      { label: "UNREAD", total: messagesShown.filter((x) => !x.seen).length, unread: messagesShown.filter((x) => !x.seen).length },
+      { label: "PARKED", total: messagesShown.filter((x) => parked.has(x.id)).length, unread: messagesShown.filter((x) => parked.has(x.id) && !x.seen).length },
+      { label: "ATTACHMENTS", total: messagesShown.filter((x) => x.has_attachments).length, unread: messagesShown.filter((x) => x.has_attachments && !x.seen).length },
+      { label: "TRASH", total: inTrash.length, unread: inTrash.filter((x) => !x.seen).length },
     ];
   },
   async getMessage(id: number): Promise<StoredMessage | null> { return messages.find((x) => x.id === id) ?? null; },
@@ -111,9 +116,20 @@ export const mockBackend = {
     if (index < 0) throw new Error(t("msg.notFound"));
     messages.splice(index, 1);
     parked.delete(id);
+    trashed.delete(id);
     for (const [attachmentId, attachment] of attachmentFiles) {
       if (attachment.message === id) attachmentFiles.delete(attachmentId);
     }
+  },
+  async trashLocalMessage(id: number): Promise<void> {
+    if (!messages.some((m) => m.id === id)) throw new Error(t("msg.notFound"));
+    trashed.add(id);
+  },
+  async restoreFromTrash(id: number): Promise<void> { trashed.delete(id); },
+  async emptyTrash(): Promise<number> {
+    const ids = [...trashed];
+    for (const id of ids) await mockBackend.deleteLocalMessage(id);
+    return ids.length;
   },
   async deleteMessageOnServer(): Promise<never> {
     // The browser preview has no mail server; only local deletion exists here.
@@ -144,6 +160,7 @@ export const mockBackend = {
       groups.length = 0;
       outboxRows.length = 0;
       parked.clear();
+      trashed.clear();
     }
     return 0;
   },
