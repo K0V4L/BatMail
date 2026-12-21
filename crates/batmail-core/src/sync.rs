@@ -2,6 +2,7 @@
 //! The transport (IMAP + XOAUTH2) implements `MailServer`; tests use an in-memory fake.
 
 use crate::{
+    changes::{ChangeAction, ServerChange},
     parse::parse_message,
     store::{GmailMeta, Store, Upserted},
     Error, Result,
@@ -11,6 +12,8 @@ use crate::{
 pub struct FolderStatus {
     pub uidvalidity: u32,
     pub uid_next: u32,
+    /// Number of messages in the folder (`* N EXISTS`), when the server reported it.
+    pub exists: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +37,11 @@ pub trait MailServer {
     fn mark_seen(&mut self, _folder: &str, _uids: &[u32]) -> Result<()> {
         Ok(())
     }
+    /// Applies a change the user made in BatMail to these messages of the selected folder.
+    /// Only ever called for changes the user asked for (deleting included).
+    fn apply_change(&mut self, _folder: &str, _action: ChangeAction, _uids: &[u32]) -> Result<()> {
+        Err(Error::Server("this server does not accept changes".into()))
+    }
 }
 
 /// What a sync may change on the server.
@@ -53,6 +61,88 @@ pub struct SyncReport {
     pub uidvalidity_reset: bool,
     /// Messages marked read on the server by this sync.
     pub marked_seen: u32,
+    /// Changes made in BatMail (flags, deleting) that reached the server.
+    pub pushed: u32,
+    /// Local copies removed because the message is gone from the server folder.
+    pub removed: u32,
+    /// Changes that could not be pushed stay queued; this is the server's reply.
+    pub push_error: Option<String>,
+}
+
+/// Order in which queued changes are sent: flags before deleting.
+const PUSH_ORDER: [ChangeAction; 6] = [
+    ChangeAction::Seen,
+    ChangeAction::Unseen,
+    ChangeAction::Flag,
+    ChangeAction::Unflag,
+    ChangeAction::Trash,
+    ChangeAction::Delete,
+];
+
+/// Sends the folder's queued changes. Changes for an older UIDVALIDITY are dropped (their UIDs
+/// may now name other messages). Returns how many were applied; on a server error the rest stay
+/// queued and the error is returned with the count.
+pub fn push_changes(
+    store: &mut Store,
+    server: &mut dyn MailServer,
+    account_id: i64,
+    folder: &str,
+    status: FolderStatus,
+) -> Result<(u32, Option<String>)> {
+    let pending = store.pending_server_changes(account_id, Some(folder))?;
+    let (current, stale): (Vec<ServerChange>, Vec<ServerChange>) = pending
+        .into_iter()
+        .partition(|c| c.uidvalidity == status.uidvalidity && c.uid != 0);
+    store.finish_server_changes(&stale.iter().map(|c| c.id).collect::<Vec<_>>())?;
+    let mut pushed = 0;
+    for action in PUSH_ORDER {
+        let group: Vec<&ServerChange> = current.iter().filter(|c| c.action == action).collect();
+        for chunk in group.chunks(BATCH as usize) {
+            let uids: Vec<u32> = chunk.iter().map(|c| c.uid).collect();
+            let ids: Vec<i64> = chunk.iter().map(|c| c.id).collect();
+            if let Err(e) = server.apply_change(folder, action, &uids) {
+                let msg = e.to_string();
+                let rest: Vec<i64> = current
+                    .iter()
+                    .filter(|c| {
+                        PUSH_ORDER.iter().position(|a| *a == c.action)
+                            >= PUSH_ORDER.iter().position(|a| *a == action)
+                    })
+                    .map(|c| c.id)
+                    .collect();
+                store.fail_server_changes(&rest, &msg)?;
+                return Ok((pushed, Some(msg)));
+            }
+            store.finish_server_changes(&ids)?;
+            for c in chunk {
+                match action {
+                    ChangeAction::Seen | ChangeAction::Unseen => store.set_remote_seen_to(
+                        account_id,
+                        c.gm_msgid,
+                        action == ChangeAction::Seen,
+                    )?,
+                    ChangeAction::Trash | ChangeAction::Delete => {
+                        store.delete_by_msgid(account_id, c.gm_msgid)?
+                    }
+                    _ => {}
+                }
+            }
+            pushed += chunk.len() as u32;
+        }
+    }
+    Ok((pushed, None))
+}
+
+/// Selects the folder and sends only its queued changes, without downloading anything
+/// (used right after the user acts, so the server does not wait for the next mail check).
+pub fn push_folder(
+    store: &mut Store,
+    server: &mut dyn MailServer,
+    account_id: i64,
+    folder: &str,
+) -> Result<(u32, Option<String>)> {
+    let status = server.select(folder)?;
+    push_changes(store, server, account_id, folder, status)
 }
 
 pub const BATCH: u32 = 200;
@@ -114,12 +204,33 @@ pub fn sync_folder_with(
     // (uid, X-GM-MSGID) of new unread messages to mark read on the server.
     let mut to_mark: Vec<(u32, u64)> = Vec::new();
 
+    // Changes made here go to the server first, so the refresh below does not undo them.
+    let (pushed, push_error) = push_changes(store, server, account_id, folder, status)?;
+    report.pushed = pushed;
+    report.push_error = push_error;
+    // Still queued (the server refused or was unreachable): the local state wins for now.
+    let pending: std::collections::HashSet<u64> = store
+        .pending_server_changes(account_id, Some(folder))?
+        .iter()
+        .map(|c| c.gm_msgid)
+        .collect();
+
     // Refresh mutable state of what we already have before fetching new mail.
     if last_uid > 0 {
-        for meta in server.fetch_state(folder, last_uid)? {
-            if store.update_state(account_id, &meta)? {
+        let state = server.fetch_state(folder, last_uid)?;
+        let present: std::collections::HashSet<u32> = state.iter().map(|m| m.uid).collect();
+        for meta in &state {
+            if pending.contains(&meta.gm_msgid) {
+                continue;
+            }
+            if store.update_state(account_id, meta)? {
                 report.refreshed += 1;
             }
+        }
+        // Gone from the server (deleted or moved elsewhere): drop the local copy too. An empty
+        // answer only counts when the server also said the folder is empty.
+        if !state.is_empty() || status.exists == Some(0) {
+            report.removed = store.prune_vanished(folder_id, last_uid, &present)?;
         }
     }
 
@@ -138,6 +249,11 @@ pub fn sync_folder_with(
             }
             progressed = true;
             last_uid = f.meta.uid;
+            if store.is_deleted_here(account_id, f.meta.gm_msgid)? {
+                // Deleted here by the user: not downloaded again.
+                store.set_folder_state(folder_id, status.uidvalidity, last_uid)?;
+                continue;
+            }
             match parse_message(&f.raw) {
                 Ok(parsed) => {
                     let mut meta = f.meta;
@@ -178,9 +294,14 @@ pub fn sync_folder_with(
 pub(crate) mod fake {
     use super::*;
 
+    #[derive(Default)]
     pub struct FakeServer {
         pub validity: u32,
         pub messages: Vec<FetchedMessage>,
+        /// Changes BatMail pushed, in order.
+        pub applied: Vec<(ChangeAction, Vec<u32>)>,
+        /// Refuse every change (server error).
+        pub refuse: bool,
     }
 
     impl MailServer for FakeServer {
@@ -189,6 +310,7 @@ pub(crate) mod fake {
             Ok(FolderStatus {
                 uidvalidity: self.validity,
                 uid_next,
+                exists: Some(self.messages.len() as u32),
             })
         }
         fn fetch_after(
@@ -222,6 +344,29 @@ pub(crate) mod fake {
                 .filter(|m| uids.contains(&m.meta.uid))
             {
                 m.meta.seen = true;
+            }
+            Ok(())
+        }
+        fn apply_change(&mut self, _: &str, action: ChangeAction, uids: &[u32]) -> Result<()> {
+            if self.refuse {
+                return Err(Error::Server("NO [CANNOT] refused".into()));
+            }
+            self.applied.push((action, uids.to_vec()));
+            if action.removes() {
+                self.messages.retain(|m| !uids.contains(&m.meta.uid));
+            }
+            for m in self
+                .messages
+                .iter_mut()
+                .filter(|m| uids.contains(&m.meta.uid))
+            {
+                match action {
+                    ChangeAction::Seen => m.meta.seen = true,
+                    ChangeAction::Unseen => m.meta.seen = false,
+                    ChangeAction::Flag => m.meta.starred = true,
+                    ChangeAction::Unflag => m.meta.starred = false,
+                    _ => {}
+                }
             }
             Ok(())
         }
@@ -297,6 +442,7 @@ mod tests {
                     true,
                 ),
             ],
+            ..Default::default()
         };
         let r = sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
         assert_eq!(r.added, 3);
@@ -323,6 +469,7 @@ mod tests {
         let mut srv = FakeServer {
             validity: 1,
             messages: vec![msg(1, 10, "Temat", "treść", &["INBOX"], false)],
+            ..Default::default()
         };
         sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
         assert_eq!(
@@ -351,6 +498,7 @@ mod tests {
         let mut srv = FakeServer {
             validity: 1,
             messages: vec![msg(1, 10, "Stary", "a", &["INBOX"], true)],
+            ..Default::default()
         };
         sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
         srv.validity = 2;
@@ -370,6 +518,7 @@ mod tests {
         let mut srv = FakeServer {
             validity: 1,
             messages: vec![bad, msg(2, 11, "Dobry", "ok", &["INBOX"], true)],
+            ..Default::default()
         };
         let r = sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
         assert_eq!((r.added, r.skipped_unparsable), (1, 1));
@@ -391,6 +540,7 @@ mod tests {
                 ),
                 msg(2, 11, "Faktura", "Termin płatności", &["INBOX"], true),
             ],
+            ..Default::default()
         };
         sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
         let hit = |q: &str| store.list_threads(acc, "INBOX", Some(q), 10).unwrap().len();
@@ -414,6 +564,7 @@ mod tests {
         let mut srv = FakeServer {
             validity: 1,
             messages: vec![m],
+            ..Default::default()
         };
         sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
         assert_eq!(
@@ -434,6 +585,7 @@ mod tests {
         let mut srv = FakeServer {
             validity: 1,
             messages: vec![msg(1, 10, "Stara", "treść", &["INBOX"], false)],
+            ..Default::default()
         };
         // First full download: the existing unread backlog is left alone on the server.
         let r = sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, opts).unwrap();
@@ -473,6 +625,7 @@ mod tests {
         let mut srv = FakeServer {
             validity: 1,
             messages: vec![msg(1, 10, "Temat", "treść", &["INBOX"], false)],
+            ..Default::default()
         };
         sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
         let id = store.list_messages(acc, "INBOX", None, 10).unwrap()[0].id;
@@ -487,11 +640,153 @@ mod tests {
         let mut srv = FakeServer {
             validity: 1,
             messages: vec![msg(1, 10, "A", "a", &["INBOX"], false)],
+            ..Default::default()
         };
         sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
         srv.messages.push(msg(2, 20, "B", "b", &["INBOX"], false));
         let r = sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
         assert_eq!(r.marked_seen, 0);
         assert!(srv.messages.iter().all(|m| !m.meta.seen));
+    }
+
+    #[test]
+    fn local_flag_changes_reach_the_server_before_the_refresh() {
+        let (mut store, acc) = setup();
+        let mut srv = FakeServer {
+            validity: 1,
+            messages: vec![msg(1, 10, "A", "a", &["INBOX"], false)],
+            ..Default::default()
+        };
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        let id = store.list_messages(acc, "INBOX", None, 10).unwrap()[0].id;
+        store.set_seen(id, true).unwrap();
+        store.set_message_starred(id, true).unwrap();
+        store
+            .queue_server_change(acc, id, ChangeAction::Seen)
+            .unwrap();
+        store
+            .queue_server_change(acc, id, ChangeAction::Flag)
+            .unwrap();
+        let r = sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        assert_eq!(r.pushed, 2);
+        assert!(srv.messages[0].meta.seen && srv.messages[0].meta.starred);
+        assert!(store.pending_server_changes(acc, None).unwrap().is_empty());
+        let m = store.get_message(acc, id).unwrap().unwrap();
+        assert!(m.seen && m.starred);
+    }
+
+    #[test]
+    fn refused_changes_stay_queued_and_local_state_wins_meanwhile() {
+        let (mut store, acc) = setup();
+        let mut srv = FakeServer {
+            validity: 1,
+            messages: vec![msg(1, 10, "A", "a", &["INBOX"], false)],
+            ..Default::default()
+        };
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        let id = store.list_messages(acc, "INBOX", None, 10).unwrap()[0].id;
+        store.set_message_starred(id, true).unwrap();
+        store
+            .queue_server_change(acc, id, ChangeAction::Flag)
+            .unwrap();
+        srv.refuse = true;
+        let r = sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        assert!(r.push_error.unwrap().contains("refused"));
+        assert!(store.get_message(acc, id).unwrap().unwrap().starred);
+        let p = store.pending_server_changes(acc, None).unwrap();
+        assert_eq!((p.len(), p[0].attempts), (1, 1));
+        srv.refuse = false;
+        assert_eq!(
+            sync_folder(&mut store, &mut srv, acc, ALL_MAIL)
+                .unwrap()
+                .pushed,
+            1
+        );
+        assert!(srv.messages[0].meta.starred);
+    }
+
+    #[test]
+    fn deleting_on_the_server_only_when_asked_and_only_that_message() {
+        let (mut store, acc) = setup();
+        let mut srv = FakeServer {
+            validity: 1,
+            messages: vec![
+                msg(1, 10, "Usuń", "a", &["INBOX"], true),
+                msg(2, 20, "Zostaw", "b", &["INBOX"], true),
+            ],
+            ..Default::default()
+        };
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        let rows = store.list_messages(acc, "INBOX", None, 10).unwrap();
+        let id = rows.iter().find(|m| m.subject == "Usuń").unwrap().id;
+        store
+            .queue_server_change(acc, id, ChangeAction::Trash)
+            .unwrap();
+        store.delete_local_message(acc, id).unwrap();
+        let r = sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        assert_eq!(r.pushed, 1);
+        assert_eq!(srv.applied, vec![(ChangeAction::Trash, vec![1])]);
+        assert_eq!(srv.messages.len(), 1);
+        assert_eq!(store.message_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_local_delete_is_not_undone_by_a_full_download() {
+        let (mut store, acc) = setup();
+        let mut srv = FakeServer {
+            validity: 1,
+            messages: vec![msg(1, 10, "A", "a", &["INBOX"], true)],
+            ..Default::default()
+        };
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        let id = store.list_messages(acc, "INBOX", None, 10).unwrap()[0].id;
+        store.delete_local_message(acc, id).unwrap();
+        // New UIDVALIDITY: everything is downloaded again, except what was deleted here.
+        srv.validity = 2;
+        let r = sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        assert!(r.uidvalidity_reset);
+        assert_eq!(store.message_count().unwrap(), 0);
+        assert_eq!(srv.messages.len(), 1, "the server copy is untouched");
+    }
+
+    #[test]
+    fn mail_deleted_elsewhere_disappears_here() {
+        let (mut store, acc) = setup();
+        let mut srv = FakeServer {
+            validity: 1,
+            messages: vec![
+                msg(1, 10, "A", "a", &["INBOX"], true),
+                msg(2, 20, "B", "b", &["INBOX"], true),
+            ],
+            ..Default::default()
+        };
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        srv.messages.remove(0);
+        let r = sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        assert_eq!(r.removed, 1);
+        assert_eq!(store.message_count().unwrap(), 1);
+        srv.messages.clear();
+        let r = sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        assert_eq!(r.removed, 1, "an empty folder the server reports as empty");
+        assert_eq!(store.message_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn changes_for_an_old_uidvalidity_are_dropped() {
+        let (mut store, acc) = setup();
+        let mut srv = FakeServer {
+            validity: 1,
+            messages: vec![msg(1, 10, "A", "a", &["INBOX"], true)],
+            ..Default::default()
+        };
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        let id = store.list_messages(acc, "INBOX", None, 10).unwrap()[0].id;
+        store
+            .queue_server_change(acc, id, ChangeAction::Trash)
+            .unwrap();
+        srv.validity = 9;
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        assert!(srv.applied.is_empty(), "UID 1 may now be another message");
+        assert!(store.pending_server_changes(acc, None).unwrap().is_empty());
     }
 }

@@ -92,6 +92,36 @@ CREATE TABLE IF NOT EXISTS app_flags (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- v8: changes made here that still have to reach the server (read/star flags, deleting).
+-- Addressed by server folder + UIDVALIDITY + UID, so a change survives the local copy's removal.
+CREATE TABLE IF NOT EXISTS server_changes (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    folder TEXT NOT NULL,
+    uidvalidity INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    gm_msgid INTEGER NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('seen','unseen','flag','unflag','trash','delete')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_server_changes_folder ON server_changes(account_id, folder);
+-- v8: messages deleted here; a sync does not download them again.
+CREATE TABLE IF NOT EXISTS deleted_messages (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    gm_msgid INTEGER NOT NULL,
+    deleted_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    PRIMARY KEY (account_id, gm_msgid)
+);
+-- v8: POP3 has no flags or folders; every UIDL ever downloaded is remembered so mail left on
+-- the server is not downloaded twice.
+CREATE TABLE IF NOT EXISTS pop3_uidls (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    uidl TEXT NOT NULL,
+    gm_msgid INTEGER NOT NULL,
+    PRIMARY KEY (account_id, uidl)
+);
 -- Text is folded in Rust (`fold`) before insert: unicode61 strips accents but does not map ł to l.
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     subject, sender, body,
@@ -99,7 +129,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 7;
+pub(crate) const SCHEMA_VERSION: i64 = 8;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -509,9 +539,15 @@ impl Store {
         Ok(())
     }
 
-    /// Removes only the local copy, including its search index and dependent records.
+    /// Removes only the local copy, including its search index and dependent records. The
+    /// message is remembered as deleted, so a later sync does not download it again.
     pub fn delete_local_message(&mut self, account_id: i64, message_id: i64) -> Result<()> {
         let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO deleted_messages(account_id, gm_msgid)
+             SELECT account_id, gm_msgid FROM messages WHERE account_id = ?1 AND id = ?2",
+            params![account_id, message_id],
+        )?;
         let deleted = tx.execute(
             "DELETE FROM messages WHERE account_id = ?1 AND id = ?2",
             params![account_id, message_id],

@@ -114,3 +114,6 @@ export interface FilterDef {
   actions: FilterAction[];
   stop?: boolean;
 }
+
+/** Result of "delete from server". `done: false` means it is queued for the next mail check. */
+export interface ServerDelete { done: boolean; to_trash: boolean; error: string }
