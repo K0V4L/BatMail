@@ -1,5 +1,5 @@
 /** Dropdown menu bar in the style of The Bat!: each menu is a list of actions or separators. */
-export interface MenuItem { label: string; hint?: string; run?: () => void; disabled?: boolean; sep?: boolean }
+export interface MenuItem { label: string; icon?: string; hint?: string; run?: () => void; disabled?: boolean; sep?: boolean }
 export type MenuDef = Record<string, () => MenuItem[]>;
 
 export function mountMenus(bar: HTMLElement, defs: MenuDef): void {
@@ -17,7 +17,7 @@ export function mountMenus(bar: HTMLElement, defs: MenuDef): void {
       b.setAttribute("role", "menuitem");
       b.className = "menu-entry";
       b.disabled = !!it.disabled || !it.run;
-      const l = document.createElement("span"); l.textContent = it.label;
+      const l = document.createElement("span"); l.textContent = it.icon ? `${it.icon} ${it.label}` : it.label;
       const h = document.createElement("span"); h.textContent = it.hint ?? ""; h.className = "menu-hint";
       b.append(l, h);
       b.addEventListener("click", () => { close(); it.run?.(); });

@@ -455,7 +455,6 @@ function renderTable(): void {
       </div>`.value).join("")
     : `<div class="p-6 text-center text-slate-400 text-xs">${t("list.empty")}</div>`;
   for (const id of ["btn-reply", "btn-reply-all", "btn-forward"]) $<HTMLButtonElement>(id).disabled = !state.current;
-  $<HTMLButtonElement>("btn-delete-message").disabled = !state.current || state.current.id !== state.selectedId || deletingMessage;
   $<HTMLButtonElement>("btn-delete-server").disabled = !state.current || state.current.id !== state.selectedId || deletingMessage;
 }
 
@@ -1202,7 +1201,6 @@ $("btn-close-composer").addEventListener("click", closeComposer);
 $("btn-reply").addEventListener("click", () => startReply(false));
 $("btn-reply-all").addEventListener("click", () => startReply(true));
 $("btn-forward").addEventListener("click", startForward);
-$("btn-delete-message").addEventListener("click", () => void removeCurrentMessage());
 $("btn-delete-server").addEventListener("click", () => void removeCurrentMessage(true));
 
 $("btn-inspect-mime").addEventListener("click", () => switchTab("mime"));
@@ -1841,7 +1839,6 @@ mountMenus($("menubar"), {
     { label: t("m.reply"), hint: "⌘R", run: () => startReply(false), disabled: !cur() },
     { label: t("m.replyAll"), hint: "⇧⌘R", run: () => startReply(true), disabled: !cur() },
     { label: t("m.forward"), hint: "⌘J", run: startForward, disabled: !cur() },
-    { label: t("msg.delete"), run: () => void removeCurrentMessage(), disabled: !cur() || deletingMessage },
     { label: t("msg.deleteServer"), run: () => void removeCurrentMessage(true), disabled: !cur() || deletingMessage },
     { sep: true, label: "" },
     { label: t("m.exportEml"), disabled: !cur(), run: () => { const m = cur(); if (m) void exportMessages({ kind: "messages", ids: [m.id] }, "eml", m.subject); } },
@@ -1849,6 +1846,7 @@ mountMenus($("menubar"), {
     { sep: true, label: "" },
     { label: cur()?.starred ? t("m.unstar") : t("m.star"), disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
     { label: state.rows.find((r) => r.id === cur()?.id)?.parked ? t("m.unpark") : t("m.park"), disabled: !cur(), run: () => { const r = state.rows.find((x) => x.id === cur()?.id); if (r) void backend.setMessageParked(r.id, !r.parked).then(refreshList); } },
+    { icon: "🗑", label: t("msg.delete"), run: () => void removeCurrentMessage(), disabled: !cur() || deletingMessage },
     { label: cur()?.seen ? t("m.markUnread") : t("m.markRead"), disabled: !cur(), run: () => { const m = cur(); if (!m) return; const next = !m.seen; void backend.setMessageSeen(m.id, next).then(async () => { const row = state.rows.find((r) => r.id === m.id); if (row) row.seen = next; m.seen = next; renderTable(); await renderFolders(); if (next) void sortingEvent("read", [m.id]); }); } },
   ],
   specials: () => [
