@@ -123,6 +123,9 @@ body {
 
 /* HTML reader: the message keeps its own white page, also in the dark theme. */
 .msg-frame { display: block; width: 100%; min-height: 4rem; border: 0; background: #fff; border-radius: 4px; }
+/* Stopka ma własne kolory, dobrane do jasnego tła: pokazujemy ją jak u odbiorcy, tak jak listy HTML w czytniku. */
+.sig-paper { background: #fff; color: #111; color-scheme: light; border-radius: 4px; padding: 8px; overflow-wrap: anywhere; }
+.sig-paper:empty { display: none; }
 .img-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; padding: 4px 8px; border: 1px solid #d9a52b; border-radius: 4px; background: var(--color-slate-50); color: var(--color-slate-700); font-size: 11px; }
 .img-bar.trusted { border-color: var(--color-slate-200); background: var(--color-slate-50); }
 .img-bar button { text-decoration: underline; color: var(--color-sky-600, #0284c7); }
