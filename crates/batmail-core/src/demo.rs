@@ -637,6 +637,56 @@ mod tests {
     }
 
     #[test]
+    fn local_delete_goes_to_trash_and_can_be_restored_or_emptied() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
+        sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+        let ids = |s: &Store, l: &str| {
+            s.list_messages(acc, l, None, 50)
+                .unwrap()
+                .iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+        };
+        let total = |s: &Store, l: &str| {
+            s.list_labels(acc)
+                .unwrap()
+                .into_iter()
+                .find(|x| x.label == l)
+                .map_or(0, |x| x.total)
+        };
+        let inbox = ids(&store, "INBOX");
+        let inbox_total = total(&store, "INBOX");
+        assert!(ids(&store, "TRASH").is_empty());
+        let id = inbox[0];
+        store.set_message_parked(id, true).unwrap();
+        store.trash_local_message(acc, id).unwrap();
+        assert!(!ids(&store, "INBOX").contains(&id));
+        assert!(!ids(&store, "PARKED").contains(&id));
+        assert_eq!(ids(&store, "TRASH"), vec![id]);
+        assert_eq!(total(&store, "TRASH"), 1);
+        assert_eq!(total(&store, "INBOX"), inbox_total - 1);
+        assert!(store.list_messages(acc, "TRASH", None, 50).unwrap()[0].trashed);
+        // A sync does not bring it back out of Trash.
+        sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+        assert_eq!(ids(&store, "TRASH"), vec![id]);
+
+        store.restore_from_trash(acc, id).unwrap();
+        assert_eq!(ids(&store, "INBOX"), inbox);
+        assert!(ids(&store, "PARKED").contains(&id));
+        assert!(ids(&store, "TRASH").is_empty());
+
+        let count = store.message_count().unwrap();
+        store.trash_local_message(acc, id).unwrap();
+        assert_eq!(store.empty_trash(acc).unwrap(), 1);
+        assert_eq!(store.message_count().unwrap(), count - 1);
+        assert!(ids(&store, "TRASH").is_empty());
+        // Emptied Trash is not downloaded again.
+        sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
+        assert_eq!(store.message_count().unwrap(), count - 1);
+    }
+
+    #[test]
     fn saved_contacts_crud_and_suggestions() {
         let mut store = Store::open_in_memory().unwrap();
         let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
