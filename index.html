@@ -145,6 +145,16 @@
               <input id="comp-subject" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1" />
             </div>
           </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2 mb-2 text-xs">
+            <div>
+              <label for="comp-cc" class="text-[10px] text-slate-500 font-medium" data-i18n="comp.cc">DW (kopia)</label>
+              <input id="comp-cc" type="text" autocomplete="off" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1" />
+            </div>
+            <div>
+              <label for="comp-bcc" class="text-[10px] text-slate-500 font-medium" data-i18n="comp.bcc">UDW (ukryta kopia: adresaci nie widzą siebie nawzajem)</label>
+              <input id="comp-bcc" type="text" autocomplete="off" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1" />
+            </div>
+          </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <textarea id="comp-body" rows="10" data-i18n-placeholder="comp.body.placeholder" placeholder="Treść wiadomości..." data-i18n-aria="comp.body.aria" aria-label="Treść"
@@ -179,24 +189,107 @@
             class="flex-1 text-xs bg-white border border-slate-300 rounded-md px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500" />
           <button id="btn-contact-new" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100" data-i18n="ct.new">Nowy</button>
         </div>
+        <div class="p-2.5 border-b border-slate-200 space-y-2 text-xs">
+          <div class="flex gap-2 items-center">
+            <label for="contact-group-filter" class="text-[10px] text-slate-500 font-medium shrink-0" data-i18n="gr.filter">Grupa</label>
+            <select id="contact-group-filter" class="flex-1 bg-white border border-slate-300 rounded px-2 py-1"></select>
+          </div>
+          <div id="group-editor" class="space-y-1.5 bg-slate-50 border border-slate-200 rounded p-2">
+            <div class="flex gap-2">
+              <input id="group-name" type="text" data-i18n-placeholder="gr.name" placeholder="Nazwa grupy" data-i18n-aria="gr.name" aria-label="Nazwa grupy" class="flex-1 bg-white border border-slate-300 rounded px-2 py-1" />
+              <button id="btn-group-save" class="px-2 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" data-i18n="gr.create">Utwórz grupę</button>
+            </div>
+            <label class="flex items-center gap-1.5 text-[11px] text-slate-600"><input id="group-hidden" type="checkbox" checked /> <span data-i18n="gr.hidden">Ukryj adresatów (wysyłaj w UDW)</span></label>
+            <div id="group-actions" class="hidden flex gap-2">
+              <button id="btn-group-write" class="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="gr.write">Napisz do grupy</button>
+              <button id="btn-group-delete" class="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-red-50 text-red-700 font-medium" data-i18n="gr.delete">Usuń grupę</button>
+            </div>
+            <span id="group-status" class="block text-[11px] text-slate-500" role="status"></span>
+          </div>
+          <div class="flex gap-2 items-center">
+            <button id="btn-contacts-import" class="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="ct.import" data-i18n-title="ct.import.title" title="Importuj z vCard, CSV lub LDIF">Importuj…</button>
+            <select id="contacts-export-format" data-i18n-aria="ct.exportFormat" aria-label="Format eksportu" class="bg-white border border-slate-300 rounded px-1.5 py-1">
+              <option value="vcf">vCard (.vcf)</option>
+              <option value="csv">CSV (.csv)</option>
+              <option value="ldif">LDIF (.ldif)</option>
+            </select>
+            <button id="btn-contacts-export" class="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="ct.export" data-i18n-title="ct.export.title" title="Eksportuj kontakty (całą książkę lub wybraną grupę)">Eksportuj…</button>
+          </div>
+          <span id="contacts-io-status" class="block text-[11px] text-slate-500" role="status"></span>
+        </div>
         <ul id="contact-list" class="flex-1 overflow-y-auto divide-y divide-slate-100 text-xs"></ul>
       </section>
-      <section class="flex-1 p-5 max-w-xl">
+      <section class="flex-1 p-5 overflow-y-auto">
+        <div class="max-w-2xl">
         <h2 id="contact-form-title" class="text-sm font-semibold text-slate-900 mb-3" data-i18n="ct.formNew">Nowy kontakt</h2>
         <div class="space-y-2.5 text-xs">
+          <div class="flex items-center gap-3">
+            <div id="contact-photo" class="w-16 h-16 rounded-full bg-slate-200 text-slate-600 flex items-center justify-center text-lg font-semibold overflow-hidden shrink-0" aria-hidden="true"></div>
+            <div class="flex gap-2">
+              <button id="btn-photo-pick" class="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="ct.photoPick">Wybierz zdjęcie…</button>
+              <button id="btn-photo-clear" class="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium hidden" data-i18n="ct.photoClear">Usuń zdjęcie</button>
+              <input id="contact-photo-file" type="file" accept="image/*" class="hidden" />
+            </div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
           <div><label for="contact-name" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.name">Imię i nazwisko</label>
             <input id="contact-name" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          <div><label for="contact-nickname" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.nickname">Pseudonim</label>
+            <input id="contact-nickname" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          <div><label for="contact-first" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.first">Imię</label>
+            <input id="contact-first" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          <div><label for="contact-last" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.last">Nazwisko</label>
+            <input id="contact-last" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          </div>
           <div><label for="contact-email" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.email">Adres e-mail</label>
             <input id="contact-email" type="email" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          <div><label for="contact-emails" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.emails">Dodatkowe adresy e-mail (jeden w wierszu)</label>
+            <textarea id="contact-emails" rows="2" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5"></textarea></div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          <div><label for="contact-phone-work" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.phoneWork">Telefon służbowy</label>
+            <input id="contact-phone-work" type="tel" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          <div><label for="contact-phone-home" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.phoneHome">Telefon domowy</label>
+            <input id="contact-phone-home" type="tel" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          <div><label for="contact-phone-mobile" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.phoneMobile">Telefon komórkowy</label>
+            <input id="contact-phone-mobile" type="tel" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <div><label for="contact-company" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.company">Firma</label>
+            <input id="contact-company" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          <div><label for="contact-title" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.jobTitle">Stanowisko</label>
+            <input id="contact-title" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          </div>
+          <div><label for="contact-street" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.street">Ulica i numer</label>
+            <input id="contact-street" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-2.5">
+          <div><label for="contact-postal" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.postal">Kod pocztowy</label>
+            <input id="contact-postal" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          <div><label for="contact-city" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.city">Miejscowość</label>
+            <input id="contact-city" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          <div><label for="contact-region" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.region">Województwo / region</label>
+            <input id="contact-region" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          <div><label for="contact-country" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.country">Kraj</label>
+            <input id="contact-country" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <div><label for="contact-website" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.website">Strona WWW</label>
+            <input id="contact-website" type="url" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          <div><label for="contact-birthday" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.birthday">Data urodzenia</label>
+            <input id="contact-birthday" type="date" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+          </div>
+          <div><span class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.groups">Grupy</span>
+            <div id="contact-groups" class="mt-1 flex flex-wrap gap-x-3 gap-y-1"></div></div>
           <div><label for="contact-note" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.note">Notatka</label>
             <textarea id="contact-note" rows="3" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5"></textarea></div>
           <div class="flex items-center gap-2 pt-1">
             <button id="btn-contact-save" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" data-i18n="ct.save">Zapisz</button>
+            <button id="btn-contact-write" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium hidden" data-i18n="ct.write">Napisz</button>
             <button id="btn-contact-delete" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-red-50 text-red-700 font-medium hidden" data-i18n="ct.delete">Usuń</button>
             <span id="contact-status" class="text-[11px] text-slate-500" role="status"></span>
           </div>
         </div>
-        <p class="text-[11px] text-slate-400 mt-5" data-i18n="ct.help">Podpowiedzi w polu „Do” łączą kontakty z tej księgi z adresami z poczty. Zapisane kontakty są pierwsze i ich nazwa ma pierwszeństwo.</p>
+        <p class="text-[11px] text-slate-400 mt-5" data-i18n="ct.help">Podpowiedzi w polu „Do” łączą kontakty z tej księgi z adresami z poczty. Zapisane kontakty są pierwsze i ich nazwa ma pierwszeństwo. Wpisz nazwę grupy w polu „Do”, aby dodać wszystkich jej członków (grupa z ukrytymi adresatami trafia do UDW).</p>
+        </div>
       </section>
     </main>
 

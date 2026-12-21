@@ -2,7 +2,8 @@ import "./styles.css";
 import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
 import { withSignature } from "./lib/compose";
-import { backend, backups, gmail, mailAccounts, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
+import { backend, backups, exchange, gmail, mailAccounts, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
+import { applyGroup, contactLabel, emptyDetails, groupAddresses, initials as contactInitials, matchingGroups, parseExtraEmails } from "./lib/contacts";
 import { aliasId, domainOf, parsePort, portForSecurity, summarize, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
 import { applySettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountFilterEditor, newFilter } from "./filter-editor";
@@ -21,7 +22,7 @@ import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
   AccountInfo, AttachmentInfo, AttachmentList, DeliveryResult,
-  ComposeAction, Contact, FilterDef, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage,
+  ComposeAction, Contact, ContactDetails, ContactFormat, ContactGroup, ContactInput, ExportScope, FilterDef, MessageFormat, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage,
 } from "./lib/types";
 
 type Tab = "mail" | "contacts" | "rules" | "mime" | "sqlite" | "accounts";
@@ -70,6 +71,8 @@ const input = (id: string) => $<HTMLInputElement>(id);
 
 const ownEmails = () => new Set(Object.values(config.aliases).map((a) => a.email.toLowerCase()));
 const emailOnly = (addr: string) => (addr.match(/<([^>]+)>/)?.[1] ?? addr).trim();
+/** To, Cc and Bcc together, for signature rules. */
+const allRecipients = () => ["comp-to", "comp-cc", "comp-bcc"].flatMap((id) => splitRecipients(input(id).value));
 
 const SYSTEM_LABELS = new Set(["INBOX", "SENT", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "DRAFT", "SPAM", "TRASH"]);
 const labelName = (l: string) => (SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
@@ -100,7 +103,7 @@ async function updateComposerPreview(): Promise<void> {
     const res = await resolveSignature(config, {
       alias_id: input("comp-from").value,
       action: state.action,
-      recipients: splitRecipients(input("comp-to").value),
+      recipients: allRecipients(),
     });
     if (seq !== resolveSeq) return; // a newer request already answered
     state.resolved = res;
@@ -189,6 +192,8 @@ function startNew(): void {
   renderComposeAttachments();
   state.parent = null;
   input("comp-to").value = "";
+  input("comp-cc").value = "";
+  input("comp-bcc").value = "";
   input("comp-subject").value = "";
   void applyTemplate("compose", null);
 }
@@ -209,6 +214,8 @@ function startReply(all: boolean): void {
     }
   }
   input("comp-to").value = recipients.join(", ");
+  input("comp-cc").value = "";
+  input("comp-bcc").value = "";
   input("comp-subject").value = withPrefix("Re", parent.subject);
   void applyTemplate(all ? "reply_all" : "reply", parent);
 }
@@ -222,6 +229,8 @@ function startForward(): void {
     renderComposeAttachments();
     state.parent = parent;
     input("comp-to").value = "";
+    input("comp-cc").value = "";
+    input("comp-bcc").value = "";
     input("comp-subject").value = withPrefix("Fwd", parent.subject);
     void applyTemplate("forward", parent);
   });
@@ -243,7 +252,8 @@ function currentMime(): string {
   return buildMime({
     fromName: alias?.name ?? "",
     fromEmail: alias?.email ?? "nieznany@localhost",
-    to: input("comp-to").value.trim() || "odbiorca@example.com",
+    to: input("comp-to").value.trim() || (input("comp-bcc").value.trim() ? alias?.email ?? "" : "odbiorca@example.com"),
+    cc: input("comp-cc").value.trim() || undefined,
     subject: input("comp-subject").value.trim() || t("comp.noSubject"),
     bodyText: text,
     bodyHtml,
@@ -285,6 +295,8 @@ async function sendMessage(): Promise<void> {
     const snapshot = captureSendSnapshot({
       config, aliasId, action: state.action,
       recipients: splitRecipients(input("comp-to").value),
+      cc: splitRecipients(input("comp-cc").value),
+      bcc: splitRecipients(input("comp-bcc").value),
       subject: input("comp-subject").value.trim() || t("comp.noSubject"),
       body: input("comp-body").value, parent, files: state.composeAttachments,
     });
@@ -855,7 +867,7 @@ document.addEventListener("keydown", (e) => {
 
 document.querySelectorAll<HTMLElement>(".action-pill").forEach((p) => p.addEventListener("click", () => setAction(p.dataset.action as ComposeAction)));
 input("search-input").addEventListener("input", () => void refreshList());
-["comp-from", "comp-to", "comp-subject", "comp-body"].forEach((id) => $(id).addEventListener("input", () => void updateComposerPreview()));
+["comp-from", "comp-to", "comp-cc", "comp-bcc", "comp-subject", "comp-body"].forEach((id) => $(id).addEventListener("input", () => void updateComposerPreview()));
 $("sidebar-alias").addEventListener("change", (e) => {
   input("comp-from").value = (e.target as HTMLSelectElement).value;
   void updateComposerPreview();
@@ -969,37 +981,146 @@ $("btn-apply-rules").addEventListener("click", () => {
 // ----- address book -----
 
 let editingContact: number | null = null;
+let editingPhoto = "";
+/** Group chosen in the filter (0: all contacts). */
+let groupFilter = 0;
+let groupsCache: ContactGroup[] = [];
+
+const CONTACT_FIELDS: [string, keyof ContactDetails][] = [
+  ["contact-first", "first_name"], ["contact-last", "last_name"], ["contact-nickname", "nickname"],
+  ["contact-phone-work", "phone_work"], ["contact-phone-home", "phone_home"], ["contact-phone-mobile", "phone_mobile"],
+  ["contact-company", "company"], ["contact-title", "job_title"], ["contact-street", "street"], ["contact-city", "city"],
+  ["contact-postal", "postal_code"], ["contact-region", "region"], ["contact-country", "country"], ["contact-website", "website"],
+];
+
+function renderPhoto(_c?: SavedContact | null): void {
+  const box = $("contact-photo");
+  box.textContent = "";
+  if (editingPhoto.startsWith("data:image/")) {
+    const img = document.createElement("img");
+    img.src = editingPhoto;
+    img.alt = "";
+    img.className = "w-full h-full object-cover";
+    box.appendChild(img);
+  } else {
+    const email = input("contact-email").value.trim();
+    box.textContent = email || input("contact-name").value.trim()
+      ? contactInitials({ ...contactFromForm(undefined), id: 0, name: input("contact-name").value.trim(), email }) : "?";
+  }
+  $("btn-photo-clear").classList.toggle("hidden", !editingPhoto);
+}
+
+function renderContactGroupChecks(selected: number[]): void {
+  $("contact-groups").innerHTML = groupsCache.length ? groupsCache.map((g) => html`
+    <label class="flex items-center gap-1"><input type="checkbox" data-group-check="${g.id}" ${selected.includes(g.id) ? "checked" : ""} /> ${g.name}</label>`.value).join("")
+    : html`<span class="text-slate-400">${t("gr.none")}</span>`.value;
+}
 
 function fillContactForm(c: SavedContact | null): void {
   editingContact = c?.id ?? null;
+  editingPhoto = c?.photo ?? "";
   input("contact-name").value = c?.name ?? "";
   input("contact-email").value = c?.email ?? "";
+  $<HTMLTextAreaElement>("contact-emails").value = (c?.details.emails ?? []).join("\n");
+  for (const [id, key] of CONTACT_FIELDS) input(id).value = (c?.details[key] as string | undefined) ?? "";
+  // A date input takes only YYYY-MM-DD; a birthday without a year stays out of it.
+  input("contact-birthday").value = /^\d{4}-\d{2}-\d{2}$/.test(c?.details.birthday ?? "") ? c!.details.birthday : "";
   $<HTMLTextAreaElement>("contact-note").value = c?.note ?? "";
   $("contact-form-title").textContent = c ? t("ct.formEdit") : t("ct.formNew");
   $("btn-contact-delete").classList.toggle("hidden", !c);
+  $("btn-contact-write").classList.toggle("hidden", !c);
+  renderContactGroupChecks(c?.groups ?? (groupFilter ? [groupFilter] : []));
+  renderPhoto(c);
+}
+
+function contactFromForm(previous: SavedContact | undefined): ContactInput {
+  const details = { ...emptyDetails(), ...(previous?.details ?? {}) };
+  for (const [id, key] of CONTACT_FIELDS) (details[key] as string) = input(id).value.trim();
+  details.emails = parseExtraEmails($<HTMLTextAreaElement>("contact-emails").value);
+  const birthday = input("contact-birthday").value;
+  // Keep an imported "--MM-DD" (no year) unless the user typed a full date.
+  details.birthday = birthday || (previous?.details.birthday.startsWith("--") ? previous.details.birthday : "");
+  return {
+    name: input("contact-name").value, email: input("contact-email").value, note: $<HTMLTextAreaElement>("contact-note").value,
+    details, photo: editingPhoto,
+    groups: [...document.querySelectorAll<HTMLInputElement>("[data-group-check]")].filter((x) => x.checked).map((x) => Number(x.dataset.groupCheck)),
+  };
+}
+
+function renderGroupEditor(): void {
+  const g = groupsCache.find((x) => x.id === groupFilter);
+  input("group-name").value = g?.name ?? "";
+  input("group-hidden").checked = g?.hidden ?? true;
+  $("btn-group-save").textContent = g ? t("gr.save") : t("gr.create");
+  $("group-actions").classList.toggle("hidden", !g);
 }
 
 async function renderContacts(): Promise<void> {
+  groupsCache = await backend.listGroups();
+  if (groupFilter && !groupsCache.some((g) => g.id === groupFilter)) groupFilter = 0;
+  const sel = $<HTMLSelectElement>("contact-group-filter");
+  sel.innerHTML = html`<option value="0">${t("gr.all")}</option>`.value + groupsCache.map((g) => html`
+    <option value="${g.id}">${g.name} (${g.members.length})${g.hidden ? " · " + t("gr.hiddenShort") : ""}</option>`.value).join("");
+  sel.value = String(groupFilter);
+  renderGroupEditor();
   const q = input("contact-filter").value.trim().toLowerCase();
   const all = await backend.listContacts();
-  const list = all.filter((c) => !q || `${c.name} ${c.email}`.toLowerCase().includes(q));
+  const inGroup = all.filter((c) => !groupFilter || c.groups.includes(groupFilter));
+  const list = inGroup.filter((c) => !q || [c.name, c.email, ...c.details.emails, c.details.company, c.details.first_name, c.details.last_name, c.details.phone_mobile]
+    .join(" ").toLowerCase().includes(q));
   $("contact-list").innerHTML = list.length ? list.map((c) => html`
-    <li data-contact="${c.id}" class="px-3 py-2 cursor-pointer hover:bg-slate-50 ${c.id === editingContact ? "bg-blue-50" : ""}">
-      <div class="font-medium text-slate-800 truncate">${c.name || c.email}</div>
-      <div class="text-slate-500 truncate">${c.name ? c.email : ""}${c.note ? ` · ${c.note}` : ""}</div>
+    <li data-contact="${c.id}" class="px-3 py-2 cursor-pointer hover:bg-slate-50 flex items-center gap-2 ${c.id === editingContact ? "bg-blue-50" : ""}">
+      ${c.photo.startsWith("data:image/") ? html`<img src="${c.photo}" alt="" class="w-7 h-7 rounded-full object-cover shrink-0" />` : html`<span class="w-7 h-7 rounded-full bg-slate-200 text-slate-600 text-[10px] font-semibold flex items-center justify-center shrink-0">${contactInitials(c)}</span>`}
+      <div class="min-w-0">
+        <div class="font-medium text-slate-800 truncate">${contactLabel(c)}</div>
+        <div class="text-slate-500 truncate">${c.name ? c.email : ""}${c.details.company ? ` · ${c.details.company}` : ""}${c.note ? ` · ${c.note}` : ""}</div>
+      </div>
     </li>`.value).join("") : `<li class="p-4 text-center text-slate-400">${all.length ? t("ct.noResults") : t("ct.emptyBook")}</li>`;
+  if (editingContact === null) renderContactGroupChecks(contactFromForm(undefined).groups);
+  else renderContactGroupChecks(all.find((c) => c.id === editingContact)?.groups ?? []);
 }
 
 async function saveContactFromForm(): Promise<void> {
   const status = $("contact-status");
   try {
-    const c = await backend.saveContact(editingContact, input("contact-name").value, input("contact-email").value, $<HTMLTextAreaElement>("contact-note").value);
+    const previous = editingContact === null ? undefined : (await backend.listContacts()).find((c) => c.id === editingContact);
+    const c = await backend.saveContact(editingContact, contactFromForm(previous));
     fillContactForm(c);
     status.textContent = t("ct.saved");
     await renderContacts();
   } catch (e) {
     status.textContent = String(e instanceof Error ? e.message : e);
   }
+}
+
+/** Opens the composer to the given addresses (a hidden group goes to Bcc). */
+function composeTo(to: string[], bcc: string[] = []): void {
+  switchTab("mail");
+  startNew();
+  input("comp-to").value = to.join(", ");
+  input("comp-bcc").value = bcc.join(", ");
+  void updateComposerPreview();
+}
+
+/** Scales a picked picture down to 128 px (JPEG), so it fits the address book and vCard export. */
+function shrinkPhoto(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const size = 128;
+      const scale = Math.max(size / img.width, size / img.height);
+      const canvas = document.createElement("canvas");
+      canvas.width = size; canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) { URL.revokeObjectURL(url); reject(new Error("canvas")); return; }
+      ctx.drawImage(img, (size - img.width * scale) / 2, (size - img.height * scale) / 2, img.width * scale, img.height * scale);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error(t("ct.photoBad"))); };
+    img.src = url;
+  });
 }
 
 $("contact-filter").addEventListener("input", () => void renderContacts());
@@ -1014,6 +1135,10 @@ $("btn-contact-delete").addEventListener("click", () => {
     await renderContacts();
   })();
 });
+$("btn-contact-write").addEventListener("click", () => {
+  const email = input("contact-email").value.trim();
+  if (email) composeTo([email]);
+});
 $("contact-list").addEventListener("click", (e) => {
   void (async () => {
     const id = Number((e.target as HTMLElement).closest<HTMLElement>("[data-contact]")?.dataset.contact);
@@ -1021,6 +1146,22 @@ $("contact-list").addEventListener("click", (e) => {
     if (c) { fillContactForm(c); $("contact-status").textContent = ""; await renderContacts(); }
   })();
 });
+$("btn-photo-pick").addEventListener("click", () => input("contact-photo-file").click());
+input("contact-photo-file").addEventListener("change", () => {
+  void (async () => {
+    const f = input("contact-photo-file").files?.[0];
+    input("contact-photo-file").value = "";
+    if (!f) return;
+    try {
+      editingPhoto = await shrinkPhoto(f);
+      renderPhoto(null);
+      $("contact-status").textContent = t("ct.photoSaveHint");
+    } catch (e) {
+      $("contact-status").textContent = String(e instanceof Error ? e.message : e);
+    }
+  })();
+});
+$("btn-photo-clear").addEventListener("click", () => { editingPhoto = ""; renderPhoto(null); $("contact-status").textContent = t("ct.photoSaveHint"); });
 $("btn-add-contact").addEventListener("click", () => {
   const m = state.current;
   if (!m) return;
@@ -1030,6 +1171,86 @@ $("btn-add-contact").addEventListener("click", () => {
   input("contact-email").value = m.from_email;
   $("contact-status").textContent = t("ct.fillIn");
 });
+
+// Groups (mailing lists): the filter above the list also selects the group being edited.
+$("contact-group-filter").addEventListener("change", () => {
+  groupFilter = Number($<HTMLSelectElement>("contact-group-filter").value);
+  $("group-status").textContent = "";
+  void renderContacts();
+});
+$("btn-group-save").addEventListener("click", () => {
+  void (async () => {
+    const status = $("group-status");
+    try {
+      const g = await backend.saveGroup(groupFilter || null, input("group-name").value, groupsCache.find((x) => x.id === groupFilter)?.note ?? "", input("group-hidden").checked, null);
+      groupFilter = g.id;
+      status.textContent = t("gr.saved");
+      await renderContacts();
+    } catch (e) {
+      status.textContent = String(e instanceof Error ? e.message : e);
+    }
+  })();
+});
+$("btn-group-delete").addEventListener("click", () => {
+  void (async () => {
+    const g = groupsCache.find((x) => x.id === groupFilter);
+    if (!g || !window.confirm(t("gr.confirmDelete", { name: g.name }))) return;
+    await backend.deleteGroup(g.id);
+    groupFilter = 0;
+    $("group-status").textContent = t("gr.deleted");
+    await renderContacts();
+  })();
+});
+$("btn-group-write").addEventListener("click", () => {
+  void (async () => {
+    const g = groupsCache.find((x) => x.id === groupFilter);
+    if (!g) return;
+    const emails = groupAddresses(g, await backend.listContacts());
+    if (!emails.length) { $("group-status").textContent = t("gr.empty"); return; }
+    if (g.hidden) composeTo([], emails); else composeTo(emails);
+  })();
+});
+
+// Import and export of the address book (vCard, CSV, LDIF).
+$("btn-contacts-import").addEventListener("click", () => {
+  void (async () => {
+    const status = $("contacts-io-status");
+    try {
+      const r = await exchange.importContacts();
+      if (!r) return;
+      status.textContent = t("ct.imported", { found: r.found, added: r.added, updated: r.updated, skipped: r.skipped, groups: r.groups });
+      await renderContacts();
+    } catch (e) {
+      status.textContent = String(e instanceof Error ? e.message : e);
+    }
+  })();
+});
+$("btn-contacts-export").addEventListener("click", () => {
+  void (async () => {
+    const status = $("contacts-io-status");
+    const format = $<HTMLSelectElement>("contacts-export-format").value as ContactFormat;
+    const g = groupsCache.find((x) => x.id === groupFilter);
+    try {
+      const r = await exchange.exportContacts(format, g?.id ?? null, g ? g.name : t("ct.exportFileName"));
+      if (r) status.textContent = t("ct.exported", { count: r.count, path: r.path });
+    } catch (e) {
+      status.textContent = String(e instanceof Error ? e.message : e);
+    }
+  })();
+});
+
+// ----- export of messages (Message, Folder and Tools menus) -----
+
+async function exportMessages(scope: ExportScope, format: MessageFormat, fileName: string): Promise<void> {
+  const status = $("import-status");
+  try {
+    status.textContent = t("ex.working");
+    const r = await exchange.exportMessages(scope, format, lang(), fileName);
+    status.textContent = r ? t("ex.done", { count: r.count, path: r.path }) : "";
+  } catch (e) {
+    status.textContent = t("ex.failed", { e: String(e instanceof Error ? e.message : e) });
+  }
+}
 
 // ----- Sorting Office list -----
 
@@ -1079,19 +1300,39 @@ async function showSuggestions(): Promise<void> {
   const field = input("comp-to");
   const token = field.value.split(/[,;]/).pop()?.trim() ?? "";
   if (token.length < 2) return hideSuggestions();
-  const found: Contact[] = await backend.suggestContacts(token, [...ownEmails()]);
+  const [found, groups]: [Contact[], ContactGroup[]] = await Promise.all([backend.suggestContacts(token, [...ownEmails()]), backend.listGroups()]);
   if (seq !== suggestSeq) return;
   const box = $("to-suggestions");
-  box.innerHTML = found.map((c) => html`
+  const groupHits = matchingGroups(groups, token).slice(0, 3);
+  box.innerHTML = groupHits.map((g) => html`
+    <button type="button" role="option" data-group="${g.id}" class="w-full text-left px-2 py-1 text-xs hover:bg-blue-50 flex justify-between gap-2">
+      <span class="truncate">👥 ${g.name}</span><span class="text-slate-400 truncate">${t(g.hidden ? "gr.suggestHidden" : "gr.suggestOpen", { count: g.members.length })}</span>
+    </button>`.value).join("") + found.map((c) => html`
     <button type="button" role="option" data-email="${c.email}" class="w-full text-left px-2 py-1 text-xs hover:bg-blue-50 flex justify-between gap-2">
       <span class="truncate">${c.saved ? "★ " : ""}${c.name || c.email}</span><span class="text-slate-400 truncate">${c.name ? c.email : ""}</span>
     </button>`.value).join("");
-  box.classList.toggle("hidden", found.length === 0);
+  box.classList.toggle("hidden", found.length + groupHits.length === 0);
 }
 input("comp-to").addEventListener("input", () => void showSuggestions());
 input("comp-to").addEventListener("blur", () => setTimeout(hideSuggestions, 150));
 // mousedown fires before the field's blur, so the click is not lost.
 $("to-suggestions").addEventListener("mousedown", (e) => {
+  const groupId = Number((e.target as HTMLElement).closest<HTMLElement>("[data-group]")?.dataset.group);
+  if (groupId) {
+    e.preventDefault();
+    hideSuggestions();
+    void (async () => {
+      const [groups, contacts] = await Promise.all([backend.listGroups(), backend.listContacts()]);
+      const g = groups.find((x) => x.id === groupId);
+      if (!g) return;
+      const r = applyGroup({ to: input("comp-to").value, bcc: input("comp-bcc").value }, g, contacts, ownEmails());
+      input("comp-to").value = r.to;
+      input("comp-bcc").value = r.bcc;
+      $("comp-status").textContent = t(g.hidden ? "gr.addedHidden" : "gr.addedOpen", { name: g.name, count: g.members.length });
+      void updateComposerPreview();
+    })();
+    return;
+  }
   const email = (e.target as HTMLElement).closest<HTMLElement>("[data-email]")?.dataset.email;
   if (!email) return;
   e.preventDefault();
@@ -1145,6 +1386,9 @@ mountMenus($("menubar"), {
     { label: t("m.forward"), hint: "⌘J", run: startForward, disabled: !cur() },
     { label: t("msg.delete"), run: () => void removeCurrentMessage(), disabled: !cur() || deletingMessage },
     { sep: true, label: "" },
+    { label: t("m.exportEml"), disabled: !cur(), run: () => { const m = cur(); if (m) void exportMessages({ kind: "messages", ids: [m.id] }, "eml", m.subject); } },
+    { label: t("m.exportMsgMbox"), disabled: !cur(), run: () => { const m = cur(); if (m) void exportMessages({ kind: "messages", ids: [m.id] }, "mbox", m.subject || "wiadomosc"); } },
+    { sep: true, label: "" },
     { label: cur()?.starred ? t("m.unstar") : t("m.star"), disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
     { label: state.rows.find((r) => r.id === cur()?.id)?.parked ? t("m.unpark") : t("m.park"), disabled: !cur(), run: () => { const r = state.rows.find((x) => x.id === cur()?.id); if (r) void backend.setMessageParked(r.id, !r.parked).then(refreshList); } },
     { label: cur()?.seen ? t("m.markUnread") : t("m.markRead"), disabled: !cur(), run: () => { const m = cur(); if (!m) return; const next = !m.seen; void backend.setMessageSeen(m.id, next).then(async () => { const row = state.rows.find((r) => r.id === m.id); if (row) row.seen = next; m.seen = next; renderTable(); await renderFolders(); }); } },
@@ -1157,6 +1401,11 @@ mountMenus($("menubar"), {
   folder: () => [
     ...Object.entries(FOLDER_COLORS).map(([id, [name]]): MenuItem => ({ label: t("m.folderColor", { name: t(name) }), run: () => setFolderColor(state.activeLabel, id) })),
     { label: t("m.folderColorNone"), run: () => setFolderColor(state.activeLabel, null) },
+    { sep: true, label: "" },
+    ...(["mbox", "eml", "csv"] as MessageFormat[]).map((f): MenuItem => ({
+      label: t(`m.exportFolder.${f}` as Key, { name: labelName(state.activeLabel) }),
+      run: () => void exportMessages({ kind: "label", label: state.activeLabel }, f, labelName(state.activeLabel)),
+    })),
   ],
   account: () => [
     { label: t("m.newAccount"), run: () => void openAccountWizard() },
@@ -1175,6 +1424,11 @@ mountMenus($("menubar"), {
     { label: t("tab.rules"), run: () => switchTab("rules") },
     { label: t("tab.mime"), run: () => switchTab("mime") },
     { label: t("m.sqlite"), run: () => switchTab("sqlite") },
+    { sep: true, label: "" },
+    { label: t("m.exportAll"), run: () => void exportMessages({ kind: "all" }, "mbox", t("ex.allFileName")) },
+    { label: t("m.exportAllCsv"), run: () => void exportMessages({ kind: "all" }, "csv", t("ex.allFileName")) },
+    { label: t("m.contactsImport"), run: () => { switchTab("contacts"); $("btn-contacts-import").click(); } },
+    { label: t("m.contactsExport"), run: () => { switchTab("contacts"); $("btn-contacts-export").click(); } },
     { sep: true, label: "" },
     { label: t("m.backup"), run: () => void makeBackup() },
     { label: t("m.restore"), run: () => void restoreBackup() },

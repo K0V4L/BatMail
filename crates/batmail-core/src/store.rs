@@ -2,6 +2,7 @@
 //! (identified by `X-GM-MSGID`), labels in `message_labels`, threads from `X-GM-THRID`.
 
 use crate::{
+    addressbook::ContactDetails,
     filters::{evaluate, norm, Filter, MessageFacts},
     parse::ParsedMessage,
     Result,
@@ -80,6 +81,20 @@ CREATE TABLE IF NOT EXISTS contacts (
     note TEXT NOT NULL DEFAULT '',
     UNIQUE (account_id, email)
 );
+-- v8: groups of contacts (mailing lists in The Bat!). `hidden`: members go to Bcc when used.
+CREATE TABLE IF NOT EXISTS contact_groups (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    note TEXT NOT NULL DEFAULT '',
+    hidden INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (account_id, name)
+);
+CREATE TABLE IF NOT EXISTS contact_group_members (
+    group_id INTEGER NOT NULL REFERENCES contact_groups(id) ON DELETE CASCADE,
+    contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+    PRIMARY KEY (group_id, contact_id)
+);
 CREATE TABLE IF NOT EXISTS outbox_mutations (
     id INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -99,7 +114,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 7;
+pub(crate) const SCHEMA_VERSION: i64 = 8;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -431,6 +446,18 @@ impl Store {
                 "BEGIN IMMEDIATE;
                  ALTER TABLE messages ADD COLUMN remote_seen INTEGER;
                  UPDATE messages SET remote_seen = seen;
+                 COMMIT;",
+            )?;
+        }
+        // v8: extended contact fields (JSON of `ContactDetails`) and a photo (`data:` URL).
+        let has_details = conn
+            .prepare("SELECT 1 FROM pragma_table_info('contacts') WHERE name = 'details_json'")?
+            .exists([])?;
+        if !has_details {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE contacts ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}';
+                 ALTER TABLE contacts ADD COLUMN photo TEXT NOT NULL DEFAULT '';
                  COMMIT;",
             )?;
         }
@@ -1319,6 +1346,26 @@ pub struct SavedContact {
     pub name: String,
     pub email: String,
     pub note: String,
+    #[serde(default)]
+    pub details: ContactDetails,
+    /// `data:image/…;base64,…` or empty.
+    #[serde(default)]
+    pub photo: String,
+    /// Ids of the groups the contact belongs to.
+    #[serde(default)]
+    pub groups: Vec<i64>,
+}
+
+/// What the contact form sends when saving.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ContactInput {
+    pub name: String,
+    pub email: String,
+    pub note: String,
+    pub details: ContactDetails,
+    pub photo: String,
+    pub groups: Vec<i64>,
 }
 
 impl Store {
@@ -1349,20 +1396,26 @@ impl Store {
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         // Saved contacts win over what mail says (their name is the user's choice) and rank first.
-        for c in self.list_contacts(account_id)? {
+        // Every address of a saved contact (primary and extra ones) is suggested.
+        let saved = self.list_contacts(account_id)?.into_iter().flat_map(|c| {
+            let mut emails = vec![c.email];
+            emails.extend(c.details.emails);
+            emails.into_iter().map(move |e| (c.name.clone(), e))
+        });
+        for (name, email) in saved {
             match all
                 .iter_mut()
-                .find(|m| m.email.eq_ignore_ascii_case(&c.email))
+                .find(|m| m.email.eq_ignore_ascii_case(&email))
             {
                 Some(m) => {
                     m.saved = true;
-                    if !c.name.is_empty() {
-                        m.name = c.name;
+                    if !name.is_empty() {
+                        m.name = name;
                     }
                 }
                 None => all.push(Contact {
-                    name: c.name,
-                    email: c.email,
+                    name,
+                    email,
                     count: 0,
                     saved: true,
                 }),
@@ -1395,23 +1448,44 @@ impl Store {
 
 impl Store {
     pub fn list_contacts(&self, account_id: i64) -> Result<Vec<SavedContact>> {
+        let mut members: std::collections::HashMap<i64, Vec<i64>> =
+            std::collections::HashMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT gm.contact_id, gm.group_id FROM contact_group_members gm
+                 JOIN contact_groups g ON g.id = gm.group_id WHERE g.account_id = ?1 ORDER BY g.name COLLATE NOCASE",
+            )?;
+            let rows = stmt.query_map([account_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (c, g) = row?;
+                members.entry(c).or_default().push(g);
+            }
+        }
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, email, note FROM contacts WHERE account_id = ?1 ORDER BY name COLLATE NOCASE, email",
+            "SELECT id, name, email, note, details_json, photo FROM contacts WHERE account_id = ?1
+             ORDER BY name COLLATE NOCASE, email",
         )?;
         let v = stmt
             .query_map([account_id], |r| {
+                let id: i64 = r.get(0)?;
+                let details: String = r.get(4)?;
                 Ok(SavedContact {
-                    id: r.get(0)?,
+                    id,
                     name: r.get(1)?,
                     email: r.get(2)?,
                     note: r.get(3)?,
+                    details: serde_json::from_str(&details).unwrap_or_default(),
+                    photo: r.get(5)?,
+                    groups: members.get(&id).cloned().unwrap_or_default(),
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(v)
     }
 
-    /// Adds a contact (`id` None) or edits one. The address must look like one and be unique.
+    /// Adds a contact (`id` None) or edits name, address and note only, keeping other fields.
     pub fn save_contact(
         &self,
         account_id: i64,
@@ -1420,14 +1494,79 @@ impl Store {
         email: &str,
         note: &str,
     ) -> Result<SavedContact> {
-        let email = email.trim();
-        let valid = email.split_once('@').is_some_and(|(l, d)| {
-            !l.is_empty() && d.contains('.') && !email.contains(char::is_whitespace)
-        });
-        if !valid {
+        let existing = match id {
+            Some(id) => self
+                .list_contacts(account_id)?
+                .into_iter()
+                .find(|c| c.id == id),
+            None => None,
+        };
+        let input = ContactInput {
+            name: name.into(),
+            email: email.into(),
+            note: note.into(),
+            details: existing
+                .as_ref()
+                .map(|c| c.details.clone())
+                .unwrap_or_default(),
+            photo: existing
+                .as_ref()
+                .map(|c| c.photo.clone())
+                .unwrap_or_default(),
+            groups: existing.map(|c| c.groups).unwrap_or_default(),
+        };
+        self.save_contact_full(account_id, id, &input)
+    }
+
+    /// Runs `f` in a transaction, or inside the caller's one when already in a transaction.
+    pub(crate) fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            return f();
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let value = f()?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    /// Adds a contact (`id` None) or replaces all of its fields and group memberships.
+    /// The address must look like one and be unique in the account.
+    pub fn save_contact_full(
+        &self,
+        account_id: i64,
+        id: Option<i64>,
+        input: &ContactInput,
+    ) -> Result<SavedContact> {
+        self.atomic(|| self.save_contact_inner(account_id, id, input))
+    }
+
+    fn save_contact_inner(
+        &self,
+        account_id: i64,
+        id: Option<i64>,
+        input: &ContactInput,
+    ) -> Result<SavedContact> {
+        let email = input.email.trim();
+        if !valid_email(email) {
             return Err(crate::Error::Invalid(format!(
                 "niepoprawny adres e-mail: „{email}”"
             )));
+        }
+        let mut details = input.details.clone();
+        details.normalize(email);
+        if let Some(bad) = details.emails.iter().find(|e| !valid_email(e)) {
+            return Err(crate::Error::Invalid(format!(
+                "niepoprawny adres e-mail: „{bad}”"
+            )));
+        }
+        let photo = input.photo.trim();
+        if !photo.is_empty()
+            && (!photo.starts_with("data:image/")
+                || photo.len() > crate::addressbook::MAX_PHOTO_BYTES * 4 / 3 + 64)
+        {
+            return Err(crate::Error::Invalid(
+                "zdjęcie jest zbyt duże lub ma zły format".into(),
+            ));
         }
         let dup: Option<i64> = self
             .conn
@@ -1442,11 +1581,15 @@ impl Store {
                 "kontakt {email} już istnieje"
             )));
         }
+        let details_json =
+            serde_json::to_string(&details).map_err(|e| crate::Error::Invalid(e.to_string()))?;
+        let (name, note) = (input.name.trim(), input.note.trim());
         let id = match id {
             Some(id) => {
                 let n = self.conn.execute(
-                    "UPDATE contacts SET name = ?3, email = ?4, note = ?5 WHERE id = ?1 AND account_id = ?2",
-                    params![id, account_id, name.trim(), email, note.trim()],
+                    "UPDATE contacts SET name = ?3, email = ?4, note = ?5, details_json = ?6, photo = ?7
+                     WHERE id = ?1 AND account_id = ?2",
+                    params![id, account_id, name, email, note, details_json, photo],
                 )?;
                 if n == 0 {
                     return Err(crate::Error::Invalid("nie ma takiego kontaktu".into()));
@@ -1455,17 +1598,37 @@ impl Store {
             }
             None => {
                 self.conn.execute(
-                    "INSERT INTO contacts(account_id, email, name, note) VALUES (?1, ?2, ?3, ?4)",
-                    params![account_id, email, name.trim(), note.trim()],
+                    "INSERT INTO contacts(account_id, email, name, note, details_json, photo)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![account_id, email, name, note, details_json, photo],
                 )?;
                 self.conn.last_insert_rowid()
             }
         };
+        self.conn.execute(
+            "DELETE FROM contact_group_members WHERE contact_id = ?1",
+            [id],
+        )?;
+        let mut groups = Vec::new();
+        for g in &input.groups {
+            // Only groups of the same account.
+            let n = self.conn.execute(
+                "INSERT OR IGNORE INTO contact_group_members(group_id, contact_id)
+                 SELECT id, ?2 FROM contact_groups WHERE id = ?1 AND account_id = ?3",
+                params![g, id, account_id],
+            )?;
+            if n > 0 {
+                groups.push(*g);
+            }
+        }
         Ok(SavedContact {
             id,
-            name: name.trim().to_string(),
+            name: name.to_string(),
             email: email.to_string(),
-            note: note.trim().to_string(),
+            note: note.to_string(),
+            details,
+            photo: photo.to_string(),
+            groups,
         })
     }
 
@@ -1476,4 +1639,10 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+pub(crate) fn valid_email(email: &str) -> bool {
+    email.split_once('@').is_some_and(|(l, d)| {
+        !l.is_empty() && d.contains('.') && !email.contains(char::is_whitespace)
+    })
 }

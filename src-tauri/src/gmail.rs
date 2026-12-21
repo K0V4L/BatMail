@@ -617,6 +617,7 @@ mod tests {
             in_reply_to: None,
             references: Vec::new(),
             attachments: Vec::new(),
+            ..Default::default()
         };
         assert!(send(&d, other, draft()).err().unwrap().contains("Wybierz"));
         assert!(send(&d, owner, draft()).err().unwrap().contains("nadawcy"));

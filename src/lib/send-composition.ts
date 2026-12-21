@@ -7,6 +7,9 @@ type SnapshotInput = {
   aliasId: string;
   action: ComposeAction;
   recipients: string[];
+  cc?: string[];
+  /** Hidden recipients (Bcc). */
+  bcc?: string[];
   subject: string;
   body: string;
   parent: Parent | null;
@@ -23,6 +26,8 @@ export function captureSendSnapshot(input: SnapshotInput): Snapshot {
     config,
     alias: { name: alias.name, email: alias.email },
     recipients: [...input.recipients],
+    cc: [...(input.cc ?? [])],
+    bcc: [...(input.bcc ?? [])],
     parent: input.parent ? { rfc_message_id: input.parent.rfc_message_id, references: [...input.parent.references] } : null,
     files: [...input.files],
   };
@@ -43,7 +48,8 @@ export class ComposeSender {
 
   async send(snapshot: Snapshot): Promise<DeliveryResult> {
     const signature = await this.dependencies.resolve(snapshot.config, {
-      alias_id: snapshot.aliasId, action: snapshot.action, recipients: snapshot.recipients,
+      // Every recipient counts for signature rules (an internal-only signature must not reach Bcc outsiders).
+      alias_id: snapshot.aliasId, action: snapshot.action, recipients: [...snapshot.recipients, ...(snapshot.cc ?? []), ...(snapshot.bcc ?? [])],
     });
     const body = withSignature(snapshot.body, signature.text, signature.html, signature.signature_id, signature.placement);
     const attachments = await Promise.all(snapshot.files.map((file) => this.dependencies.encode(file)));
@@ -51,6 +57,8 @@ export class ComposeSender {
       from_name: snapshot.alias.name,
       from_email: snapshot.alias.email,
       to: snapshot.recipients,
+      cc: snapshot.cc ?? [],
+      bcc: snapshot.bcc ?? [],
       subject: snapshot.subject,
       body_text: body.text,
       body_html: body.html,
