@@ -1,0 +1,47 @@
+name: Version from PR
+
+# After a pull request is merged into main, the app version becomes 0.<PR number>.0
+# (package.json, package-lock.json, Cargo.toml, Cargo.lock, tauri.conf.json), committed to main.
+# A release is still started by hand with the tag of that version (see README).
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+concurrency:
+  group: version-from-pr
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+      - name: Set version from PR number
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          version=$(node scripts/bump-version.mjs --pr "$PR")
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Commit to main
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if git diff --quiet; then
+            echo "Version already $VERSION"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Wersja $VERSION (PR #$PR)"
+          for i in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git pull --rebase origin main
+          done
+          exit 1
