@@ -1,7 +1,8 @@
 // In-memory stand-in for the Rust store, used only when the UI runs in a plain browser (`npm run dev`).
 // Same data as crates/batmail-core/src/demo.rs.
 import { t } from "../i18n";
-import type { AttachmentInfo, SavedContact, Contact, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
+import type { AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
+import { emptyDetails } from "./contacts";
 
 interface MockMessage extends StoredMessage { labels: string[] }
 
@@ -66,6 +67,9 @@ messages[5].has_attachments = true;
 const outboxRows: OutboxEntry[] = [];
 const contacts: SavedContact[] = [];
 let contactSeq = 0;
+const groups: ContactGroup[] = [];
+let groupSeq = 0;
+const validEmail = (e: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
 let demoDeleted = false;
 const fold = (s: string) => s.replace(/[łŁ]/g, "l").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
@@ -137,6 +141,7 @@ export const mockBackend = {
       demoDeleted = true;
       messages.length = 0;
       contacts.length = 0;
+      groups.length = 0;
       outboxRows.length = 0;
       parked.clear();
     }
@@ -164,12 +169,14 @@ export const mockBackend = {
       }
     }
     for (const c of contacts) {
-      const key = c.email.toLowerCase();
-      if (skip.has(key)) continue;
-      const m = byEmail.get(key) ?? { name: "", email: c.email, count: 0, saved: false };
-      m.saved = true;
-      if (c.name) m.name = c.name;
-      byEmail.set(key, m);
+      for (const email of [c.email, ...c.details.emails]) {
+        const key = email.toLowerCase();
+        if (skip.has(key)) continue;
+        const m = byEmail.get(key) ?? { name: "", email, count: 0, saved: false };
+        m.saved = true;
+        if (c.name) m.name = c.name;
+        byEmail.set(key, m);
+      }
     }
     const q = fold(prefix.trim());
     return [...byEmail.values()]
@@ -177,26 +184,65 @@ export const mockBackend = {
       .sort((a, b) => Number(b.saved) - Number(a.saved) || b.count - a.count || a.email.localeCompare(b.email)).slice(0, 6);
   },
   async listContacts(): Promise<SavedContact[]> {
-    return [...contacts].sort((a, b) => a.name.localeCompare(b.name, "pl") || a.email.localeCompare(b.email));
+    return structuredClone([...contacts].sort((a, b) => a.name.localeCompare(b.name, "pl") || a.email.localeCompare(b.email)));
   },
-  async saveContact(id: number | null, name: string, email: string, note: string): Promise<SavedContact> {
-    email = email.trim();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error(`niepoprawny adres e-mail: „${email}”`);
-    const dup = contacts.find((c) => c.email.toLowerCase() === email.toLowerCase());
-    if (dup && dup.id !== id) throw new Error(`kontakt ${email} już istnieje`);
+  async saveContact(id: number | null, input: ContactInput): Promise<SavedContact> {
+    const email = input.email.trim();
+    if (!validEmail(email)) throw new Error(`niepoprawny adres e-mail: „${email}”`);
+    const owner = (e: string) => contacts.find((c) => c.id !== id && [c.email, ...c.details.emails].some((x) => x.toLowerCase() === e.toLowerCase()));
+    const seen = new Set([email.toLowerCase()]);
+    const emails = input.details.emails.map((e) => e.trim()).filter((e) => e && !seen.has(e.toLowerCase()) && seen.add(e.toLowerCase()));
+    const bad = emails.find((e) => !validEmail(e));
+    if (bad) throw new Error(`niepoprawny adres e-mail: „${bad}”`);
+    const taken = [email, ...emails].find((e) => owner(e));
+    if (taken) throw new Error(`adres ${taken} ma już inny kontakt`);
+    const value = {
+      name: input.name.trim(), email, note: input.note.trim(), details: { ...emptyDetails(), ...input.details, emails },
+      photo: input.photo, groups: input.groups.filter((g) => groups.some((x) => x.id === g)),
+    };
+    let c: SavedContact | undefined;
     if (id === null) {
-      const c = { id: ++contactSeq, name: name.trim(), email, note: note.trim() };
+      c = { id: ++contactSeq, ...value };
       contacts.push(c);
-      return c;
+    } else {
+      c = contacts.find((x) => x.id === id);
+      if (!c) throw new Error("nie ma takiego kontaktu");
+      Object.assign(c, value);
     }
-    const c = contacts.find((x) => x.id === id);
-    if (!c) throw new Error("nie ma takiego kontaktu");
-    Object.assign(c, { name: name.trim(), email, note: note.trim() });
-    return c;
+    for (const g of groups) {
+      g.members = g.members.filter((m) => m !== c.id);
+      if (c.groups.includes(g.id)) g.members.push(c.id);
+    }
+    return structuredClone(c);
+  },
+  async listGroups(): Promise<ContactGroup[]> {
+    return structuredClone([...groups].sort((a, b) => a.name.localeCompare(b.name, "pl")));
+  },
+  async saveGroup(id: number | null, name: string, note: string, hidden: boolean, members: number[] | null): Promise<ContactGroup> {
+    name = name.trim();
+    if (!name) throw new Error("podaj nazwę grupy");
+    const dup = groups.find((g) => g.name.toLowerCase() === name.toLowerCase());
+    if (dup && dup.id !== id) throw new Error(`grupa „${name}” już istnieje`);
+    let g = id === null ? undefined : groups.find((x) => x.id === id);
+    if (id !== null && !g) throw new Error("nie ma takiej grupy");
+    if (!g) { g = { id: ++groupSeq, name, note: "", hidden, members: [] }; groups.push(g); }
+    Object.assign(g, { name, note: note.trim(), hidden });
+    if (members) g.members = members.filter((m) => contacts.some((c) => c.id === m));
+    for (const c of contacts) {
+      c.groups = c.groups.filter((x) => x !== g.id);
+      if (g.members.includes(c.id)) c.groups.push(g.id);
+    }
+    return structuredClone(g);
+  },
+  async deleteGroup(id: number): Promise<void> {
+    const i = groups.findIndex((g) => g.id === id);
+    if (i >= 0) groups.splice(i, 1);
+    for (const c of contacts) c.groups = c.groups.filter((g) => g !== id);
   },
   async deleteContact(id: number): Promise<void> {
     const i = contacts.findIndex((c) => c.id === id);
     if (i >= 0) contacts.splice(i, 1);
+    for (const g of groups) g.members = g.members.filter((m) => m !== id);
   },
   async importMail(): Promise<never> { throw new Error(t("be.onlyAppImport")); },
   async runFilters(): Promise<never> { throw new Error(t("be.onlyAppFilters")); },

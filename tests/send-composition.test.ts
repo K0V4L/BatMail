@@ -118,3 +118,17 @@ describe("forwarding attachments", () => {
     expect(confirm).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("Cc and Bcc", () => {
+  it("are sent as separate lists and count for signature rules", async () => {
+    const resolve = vi.fn(async (_c: SignatureConfig, _ctx: ComposeContext) => signature);
+    const send = vi.fn(async (_draft: SendDraft) => ({ id: 1, status: "sent", error: "" }));
+    const sender = new ComposeSender({ resolve, encode: async () => ({ filename: "", content_type: "", content_base64: "" }), send });
+    const input = { ...draftInput(), files: [], recipients: [], cc: ["c@example.org"], bcc: ["h1@example.org", "h2@example.org"] };
+    const snapshot = captureSendSnapshot(input);
+    input.bcc.push("late@example.org");
+    await sender.send(snapshot);
+    expect(send.mock.calls[0][0]).toMatchObject({ to: [], cc: ["c@example.org"], bcc: ["h1@example.org", "h2@example.org"] });
+    expect(resolve.mock.calls[0][1].recipients).toEqual(["c@example.org", "h1@example.org", "h2@example.org"]);
+  });
+});

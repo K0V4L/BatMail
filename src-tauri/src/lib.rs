@@ -13,6 +13,7 @@ use batmail_core::{
 };
 mod accounts;
 mod dbkey;
+mod exchange;
 mod gmail;
 mod security;
 mod sorting_office;
@@ -126,22 +127,6 @@ fn list_contacts(state: State<AppState>) -> CmdResult<Vec<SavedContact>> {
         .lock()
         .map_err(err)?
         .list_contacts(acc(&state)?)
-        .map_err(err)
-}
-
-#[tauri::command]
-fn save_contact(
-    state: State<AppState>,
-    id: Option<i64>,
-    name: String,
-    email: String,
-    note: String,
-) -> CmdResult<SavedContact> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .save_contact(acc(&state)?, id, &name, &email, &note)
         .map_err(err)
 }
 
@@ -1100,7 +1085,13 @@ pub fn run() {
             import_mail,
             suggest_contacts,
             list_contacts,
-            save_contact,
+            exchange::save_contact,
+            exchange::list_contact_groups,
+            exchange::save_contact_group,
+            exchange::delete_contact_group,
+            exchange::import_contacts,
+            exchange::export_contacts,
+            exchange::export_messages,
             delete_contact,
             list_messages,
             list_labels,

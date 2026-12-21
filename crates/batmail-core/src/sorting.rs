@@ -279,7 +279,14 @@ fn capture(conn: &Connection, account_id: i64, msg: &Msg, category: Category) ->
         let valid = email
             .split_once('@')
             .is_some_and(|(l, d)| !l.is_empty() && d.contains('.'));
-        if valid && !email.contains(char::is_whitespace) {
+        // One address belongs to one contact: an extra address of someone else is not added again.
+        let owned_as_extra = conn
+            .prepare(
+                "SELECT 1 FROM contacts c, json_each(c.details_json, '$.emails') e
+                 WHERE c.account_id = ?1 AND lower(e.value) = lower(?2)",
+            )?
+            .exists(params![account_id, email])?;
+        if valid && !owned_as_extra && !email.contains(char::is_whitespace) {
             added += conn.execute(
                 "INSERT OR IGNORE INTO contacts(account_id, email, name) VALUES (?1, ?2, ?3)",
                 params![account_id, email, name],
@@ -939,6 +946,41 @@ mod tests {
         let again =
             apply_event(&mut store, acc, &filters, Category::Incoming, &[], &[], NOW).unwrap();
         assert_eq!(again.processed, 0, "a message arrives only once");
+    }
+
+    #[test]
+    fn capture_does_not_duplicate_an_extra_address_of_a_contact() {
+        let (mut store, acc) = setup();
+        let details = crate::addressbook::ContactDetails {
+            emails: vec!["Anna@Klient.pl".into()],
+            ..Default::default()
+        };
+        store
+            .save_contact_full(
+                acc,
+                None,
+                &crate::store::ContactInput {
+                    name: "Anna".into(),
+                    email: "anna@dom.pl".into(),
+                    note: String::new(),
+                    details,
+                    photo: String::new(),
+                    groups: vec![],
+                },
+            )
+            .unwrap();
+        add(
+            &mut store,
+            acc,
+            "INBOX",
+            &raw("Anna <anna@klient.pl>", "oferta", ""),
+            1,
+        );
+        let filters = [filter(Category::Incoming, vec![Action::CaptureAddress])];
+        let run =
+            apply_event(&mut store, acc, &filters, Category::Incoming, &[], &[], NOW).unwrap();
+        assert_eq!(run.captured, 0);
+        assert_eq!(store.list_contacts(acc).unwrap().len(), 1);
     }
 
     #[test]
