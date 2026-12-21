@@ -94,7 +94,9 @@ export interface StoredMessage {
 }
 export interface OutboxEntry { id: number; kind: string; payload: unknown; status: string; error: string }
 export interface SendDraft {
-  from_name: string; from_email: string; to: string[]; subject: string;
+  from_name: string; from_email: string; to: string[]; cc: string[];
+  /** Hidden recipients: on the envelope only, never in the headers. */
+  bcc: string[]; subject: string;
   body_text: string; body_html: string; in_reply_to: string | null; references: string[];
   attachments: { filename: string; content_type: string; content_base64: string }[];
   /** OpenPGP or S/MIME signing/encryption (done in Rust when sending). */
@@ -105,7 +107,34 @@ export interface AttachmentInfo { id: number; filename: string; content_type: st
 export interface AttachmentList { state: string; items: AttachmentInfo[] }
 export interface ImportReport { found: number; added: number; duplicates: number; skipped: number }
 export interface Contact { name: string; email: string; count: number; saved: boolean }
-export interface SavedContact { id: number; name: string; email: string; note: string }
+/** Contact fields beyond name, primary address and note (crates/batmail-core/src/addressbook.rs). */
+export interface ContactDetails {
+  first_name: string; last_name: string; nickname: string;
+  /** Additional addresses; the primary one is `email` of the contact. */
+  emails: string[];
+  phone_work: string; phone_home: string; phone_mobile: string;
+  company: string; job_title: string;
+  street: string; city: string; postal_code: string; region: string; country: string;
+  website: string;
+  /** YYYY-MM-DD */
+  birthday: string;
+}
+export interface SavedContact {
+  id: number; name: string; email: string; note: string;
+  details: ContactDetails;
+  /** data:image/…;base64,… or empty */
+  photo: string;
+  /** Ids of the groups the contact belongs to. */
+  groups: number[];
+}
+export type ContactInput = Omit<SavedContact, "id">;
+/** A group of contacts (mailing list). `hidden`: members go to Bcc when writing to the group. */
+export interface ContactGroup { id: number; name: string; note: string; hidden: boolean; members: number[] }
+export interface ContactImportReport { found: number; added: number; updated: number; unchanged: number; skipped: number; groups: number }
+export type ContactFormat = "vcf" | "csv" | "ldif";
+export type MessageFormat = "eml" | "mbox" | "csv";
+export type ExportScope = { kind: "messages"; ids: number[] } | { kind: "label"; label: string } | { kind: "all" };
+export interface Exported { count: number; path: string }
 
 // Sorting Office filter definitions, mirroring crates/batmail-core/src/filters.rs.
 export type FilterField = "from" | "recipients" | "subject" | "body";

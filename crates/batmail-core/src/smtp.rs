@@ -22,6 +22,12 @@ pub struct Draft {
     pub from_name: String,
     pub from_email: String,
     pub to: Vec<String>,
+    #[serde(default)]
+    pub cc: Vec<String>,
+    /// Hidden recipients: on the envelope only, never in the message headers. With Bcc alone
+    /// (writing to a hidden group), the sender's own address goes to `To`.
+    #[serde(default)]
+    pub bcc: Vec<String>,
     pub subject: String,
     pub body_text: String,
     pub body_html: String,
@@ -56,7 +62,7 @@ impl lettre::message::header::Header for AutoSubmitted {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct OutgoingAttachment {
     pub filename: String,
     pub content_type: String,
@@ -70,6 +76,9 @@ pub struct Delivery {
     #[serde(default)]
     pub subject: String,
     pub mime_base64: String,
+    /// Bcc addresses: not in the sent bytes, but kept for the sender's own copy in Sent.
+    #[serde(default)]
+    pub bcc: Vec<String>,
 }
 
 fn invalid(message: impl std::fmt::Display) -> Error {
@@ -93,7 +102,12 @@ pub fn prepare_with(
     if ![&draft.from_name, &draft.from_email, &draft.subject]
         .iter()
         .all(|v| header_safe(v))
-        || draft.to.iter().any(|v| !header_safe(v))
+        || draft
+            .to
+            .iter()
+            .chain(&draft.cc)
+            .chain(&draft.bcc)
+            .any(|v| !header_safe(v))
         || draft.in_reply_to.iter().any(|v| !header_safe(v))
         || draft.references.iter().any(|v| !header_safe(v))
         || draft.reply_to.iter().any(|v| !header_safe(v))
@@ -104,19 +118,59 @@ pub fn prepare_with(
     {
         return Err(invalid("nagłówek zawiera niedozwolone znaki"));
     }
-    if draft.to.is_empty() {
+    if draft.to.is_empty() && draft.cc.is_empty() && draft.bcc.is_empty() {
         return Err(invalid("podaj odbiorcę"));
     }
     let from: lettre::Address = draft.from_email.parse().map_err(invalid)?;
+    let sender = Mailbox::new(Some(draft.from_name), from.clone());
     let mut builder = Message::builder()
-        .from(Mailbox::new(Some(draft.from_name), from.clone()))
+        .from(sender.clone())
         .subject(&draft.subject)
         .message_id(None);
-    let mut to = Vec::new();
+    // Encryption must cover everyone who gets the message: To, Cc and Bcc.
+    let everyone: Vec<String> = draft
+        .to
+        .iter()
+        .chain(&draft.cc)
+        .chain(&draft.bcc)
+        .cloned()
+        .collect();
+    // Envelope recipients: everyone, each address once.
+    let mut to: Vec<String> = Vec::new();
+    let mut add = |mailbox: &Mailbox| {
+        let email = mailbox.email.to_string();
+        if !to.iter().any(|e| e.eq_ignore_ascii_case(&email)) {
+            to.push(email);
+        }
+    };
     for recipient in &draft.to {
         let mailbox: Mailbox = recipient.parse().map_err(invalid)?;
-        to.push(mailbox.email.to_string());
+        add(&mailbox);
         builder = builder.to(mailbox);
+    }
+    for recipient in &draft.cc {
+        let mailbox: Mailbox = recipient.parse().map_err(invalid)?;
+        add(&mailbox);
+        builder = builder.cc(mailbox);
+    }
+    if draft.to.is_empty() && draft.cc.is_empty() {
+        builder = builder.to(sender);
+    }
+    let mut bcc = Vec::new();
+    for recipient in &draft.bcc {
+        let mailbox: Mailbox = recipient.parse().map_err(invalid)?;
+        let email = mailbox.email.to_string();
+        // Someone in To or Cc as well is not listed again as a hidden recipient.
+        if !draft.to.iter().chain(&draft.cc).any(|r| {
+            r.parse::<Mailbox>()
+                .is_ok_and(|m| m.email.to_string().eq_ignore_ascii_case(&email))
+        }) && !bcc.iter().any(|b: &String| b.eq_ignore_ascii_case(&email))
+        {
+            bcc.push(email);
+        }
+        add(&mailbox);
+        // lettre removes the Bcc header when formatting; the address stays on the envelope.
+        builder = builder.bcc(mailbox);
     }
     if let Some(reply_to) = draft.reply_to.filter(|s| !s.trim().is_empty()) {
         builder = builder.reply_to(reply_to.parse().map_err(invalid)?);
@@ -170,7 +224,7 @@ pub fn prepare_with(
                 &body.formatted(),
                 &request,
                 from.as_ref(),
-                &draft.to,
+                &everyone,
                 keyring,
                 passphrases,
             )?;
@@ -187,6 +241,7 @@ pub fn prepare_with(
         to,
         subject: draft.subject,
         mime_base64: STANDARD.encode(formatted),
+        bcc,
     })
 }
 
@@ -236,9 +291,21 @@ pub fn test_transport(transport: &SmtpTransport) -> Result<()> {
     }
 }
 
-/// The raw message of a prepared delivery (for the copy in the Sent folder).
+/// The raw message of a prepared delivery, as it was sent.
 pub fn raw_message(delivery: &Delivery) -> Result<Vec<u8>> {
     STANDARD.decode(&delivery.mime_base64).map_err(invalid)
+}
+
+/// The sender's own copy for the Sent folder: the sent message plus a `Bcc` header, so the
+/// sender still sees who got a hidden copy (recipients never see it).
+pub fn sent_copy(delivery: &Delivery) -> Result<Vec<u8>> {
+    let raw = raw_message(delivery)?;
+    if delivery.bcc.is_empty() {
+        return Ok(raw);
+    }
+    let mut out = format!("Bcc: {}\r\n", delivery.bcc.join(",\r\n ")).into_bytes();
+    out.extend_from_slice(&raw);
+    Ok(out)
 }
 
 pub fn gmail_transport(email: &str, access_token: &str) -> Result<SmtpTransport> {
@@ -312,6 +379,61 @@ mod tests {
             security: None,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn bcc_recipients_are_on_the_envelope_only() {
+        let mut d = draft();
+        d.cc = vec!["Cc Person <cc@example.org>".into()];
+        d.bcc = vec![
+            "hidden1@example.org".into(),
+            "RECIPIENT@example.org".into(),
+            "hidden2@example.org".into(),
+        ];
+        let delivery = prepare(d).unwrap();
+        assert_eq!(
+            delivery.to,
+            [
+                "recipient@example.org",
+                "cc@example.org",
+                "hidden1@example.org",
+                "hidden2@example.org"
+            ]
+        );
+        let raw = String::from_utf8(STANDARD.decode(&delivery.mime_base64).unwrap()).unwrap();
+        assert!(
+            raw.contains("Cc: \"Cc Person\" <cc@example.org>")
+                || raw.contains("Cc: Cc Person <cc@example.org>")
+        );
+        assert!(!raw.contains("hidden1"), "Bcc never in the headers");
+        assert!(!raw.to_ascii_lowercase().contains("\r\nbcc:"));
+        let copy = String::from_utf8(sent_copy(&delivery).unwrap()).unwrap();
+        assert!(
+            copy.starts_with("Bcc: hidden1@example.org,\r\n hidden2@example.org\r\n"),
+            "{copy}"
+        );
+        assert!(mail_parser::MessageParser::default()
+            .parse(copy.as_bytes())
+            .unwrap()
+            .bcc()
+            .is_some());
+
+        // Writing to a hidden group: only Bcc, so To is the sender.
+        let mut group = draft();
+        group.to.clear();
+        group.bcc = vec!["a@example.org".into(), "b@example.org".into()];
+        let delivery = prepare(group).unwrap();
+        assert_eq!(delivery.to, ["a@example.org", "b@example.org"]);
+        let raw = String::from_utf8(STANDARD.decode(&delivery.mime_base64).unwrap()).unwrap();
+        assert!(
+            raw.contains("To: =?utf-8?b?xbthbmV0YQ==?= <sender@example.com>")
+                || raw.contains("<sender@example.com>\r\n"),
+            "{raw}"
+        );
+        assert!(!raw.contains("a@example.org"));
+        let mut bad = draft();
+        bad.bcc = vec!["x@y.pl\r\nSubject: evil".into()];
+        assert!(prepare(bad).is_err());
     }
 
     #[test]

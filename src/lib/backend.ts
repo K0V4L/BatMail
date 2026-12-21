@@ -6,7 +6,7 @@ import { expandTemplateLocal, type Expanded, type MacroContext } from "./templat
 import type { AccountSync, MailAccount, MailAccountView, Preset, TestResult } from "./accounts";
 import type {
   Approved, EventReport, FilterCategory,
-  AccountInfo, AttachmentList, ServerDelete, ComposeContext, Contact, DeliveryResult, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
+  AccountInfo, AttachmentList, ServerDelete, ComposeContext, Contact, ContactFormat, ContactGroup, ContactImportReport, ContactInput, DeliveryResult, ExportScope, Exported, MessageFormat, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
 
 export interface Backend {
@@ -37,8 +37,13 @@ export interface Backend {
   importMail(data: Uint8Array, label: string): Promise<ImportReport>;
   suggestContacts(prefix: string, exclude: string[]): Promise<Contact[]>;
   listContacts(): Promise<SavedContact[]>;
-  saveContact(id: number | null, name: string, email: string, note: string): Promise<SavedContact>;
+  saveContact(id: number | null, contact: ContactInput): Promise<SavedContact>;
   deleteContact(id: number): Promise<void>;
+  listGroups(): Promise<ContactGroup[]>;
+  /** Adds (`id` null) or edits a group; `members` null keeps the current members. */
+  saveGroup(id: number | null, name: string, note: string, hidden: boolean, members: number[] | null): Promise<ContactGroup>;
+  /** Deletes the group only; its contacts stay. */
+  deleteGroup(id: number): Promise<void>;
   listAccounts(): Promise<AccountInfo[]>;
   activeAccount(): Promise<number>;
   setActiveAccount(id: number): Promise<void>;
@@ -70,8 +75,11 @@ const tauriBackend: Backend = {
   importMail: (data, label) => invoke("import_mail", data, { headers: { label: encodeURIComponent(label) } }),
   suggestContacts: (prefix, exclude) => invoke("suggest_contacts", { prefix, exclude }),
   listContacts: () => invoke("list_contacts"),
-  saveContact: (id, name, email, note) => invoke("save_contact", { id, name, email, note }),
+  saveContact: (id, contact) => invoke("save_contact", { id, contact }),
   deleteContact: (id) => invoke("delete_contact", { id }),
+  listGroups: () => invoke("list_contact_groups"),
+  saveGroup: (id, name, note, hidden, members) => invoke("save_contact_group", { id, name, note, hidden, members }),
+  deleteGroup: (id) => invoke("delete_contact_group", { id }),
   listAccounts: () => invoke("list_accounts"),
   activeAccount: () => invoke("active_account"),
   setActiveAccount: (id) => invoke("set_active_account", { id }),
@@ -126,6 +134,17 @@ export const backups = {
     isTauri() ? invoke("create_backup", { fileName, uiSettings }) : noBackup(),
   pick: (): Promise<PickedBackup | null> => (isTauri() ? invoke("pick_backup") : noBackup()),
   restore: (path: string): Promise<RestoredBackup> => (isTauri() ? invoke("restore_backup", { path }) : noBackup()),
+};
+
+/** Export and contact import write and read files through system dialogs, so they exist only in the app. */
+const noExchange = (): never => { throw new Error(t("be.onlyAppExport")); };
+export const exchange = {
+  /** `null` when the user cancels the dialog. */
+  exportMessages: (scope: ExportScope, format: MessageFormat, lang: string, fileName: string): Promise<Exported | null> =>
+    isTauri() ? invoke("export_messages", { scope, format, lang, fileName }) : noExchange(),
+  importContacts: (): Promise<ContactImportReport | null> => (isTauri() ? invoke("import_contacts") : noExchange()),
+  exportContacts: (format: ContactFormat, groupId: number | null, fileName: string): Promise<Exported | null> =>
+    isTauri() ? invoke("export_contacts", { format, groupId, fileName }) : noExchange(),
 };
 
 export const backend: Backend = isTauri() ? tauriBackend : mockBackend;

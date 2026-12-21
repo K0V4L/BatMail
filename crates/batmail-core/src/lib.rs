@@ -1,10 +1,12 @@
 //! BatMail core. Kept free of any Tauri/GUI dependency so it builds and tests on every platform.
 
+pub mod addressbook;
 pub mod attachments;
 pub mod backup;
 pub mod changes;
 pub mod crypto;
 pub mod demo;
+pub mod export;
 pub mod filters;
 pub mod imap;
 pub mod import;

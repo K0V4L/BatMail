@@ -32,6 +32,8 @@ export interface MimeInput {
   fromName: string;
   fromEmail: string;
   to: string;
+  /** Cc header; Bcc never appears in the message. */
+  cc?: string;
   subject: string;
   bodyText: string;
   bodyHtml: string;
@@ -53,6 +55,7 @@ export function buildMime(m: MimeInput): string {
     `Message-ID: ${m.messageId ?? `<${randomToken()}@${domain}>`}`,
     `From: ${formatAddress(m.fromName, m.fromEmail)}`,
     `To: ${m.to}`,
+    ...(m.cc ? [`Cc: ${m.cc}`] : []),
     `Subject: ${encodeHeaderWord(m.subject)}`,
   ];
   if (m.inReplyTo) {

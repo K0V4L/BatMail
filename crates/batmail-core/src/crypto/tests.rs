@@ -39,6 +39,37 @@ fn draft(security: SecurityRequest) -> Draft {
     }
 }
 
+#[test]
+fn encryption_covers_bcc_recipients() {
+    let mut store = pgp_store();
+    let mut pass = Passphrases::new();
+    pass.insert(fingerprint_of(&store, ALICE, "pgp"), PASS_A.into());
+    let mut d = draft(SecurityRequest {
+        scheme: Scheme::Pgp,
+        sign: false,
+        encrypt: true,
+    });
+    // Writing to a hidden group: the only real recipient is in Bcc.
+    d.to.clear();
+    d.bcc = vec![BOB.into()];
+    let keyring = Keyring::load(&store).unwrap();
+    let delivery = prepare_with(d, Some((&keyring, &pass))).unwrap();
+    assert_eq!(delivery.to, [BOB]);
+    let raw = STANDARD.decode(delivery.mime_base64).unwrap();
+    assert!(
+        !String::from_utf8_lossy(&raw).contains(BOB),
+        "Bcc not in headers"
+    );
+    let (_, kind, kept) = receive(&mut store, &raw);
+    let mut bob = Passphrases::new();
+    bob.insert(fingerprint_of(&store, BOB, "pgp"), PASS_B.into());
+    let keyring = Keyring::load(&store).unwrap();
+    assert!(
+        open(&kept, &kind, ALICE, &keyring, &bob).decrypted,
+        "Bcc recipient can decrypt"
+    );
+}
+
 fn pgp_store() -> Store {
     let store = Store::open_in_memory().unwrap();
     generate_pgp_key(&store, "Alicja", ALICE, PASS_A, pgp::Algorithm::Ed25519).unwrap();
