@@ -9,7 +9,7 @@ const KEY = "batmail.lang";
 const pl = {
   // menu bar
   "menu.message": "Wiadomość", "menu.specials": "Specjalne", "menu.folder": "Folder", "menu.account": "Konto",
-  "menu.tools": "Narzędzia", "menu.view": "Widok", "menu.workspace": "Obszar roboczy", "menu.options": "Opcje", "menu.help": "Pomoc",
+  "menu.tools": "Narzędzia", "menu.view": "Widok", "menu.options": "Opcje", "menu.help": "Pomoc",
   "tab.mail": "Poczta", "tab.contacts": "Książka adresowa", "tab.rules": "Stopki i reguły", "tab.mime": "Inspektor MIME",
   "tab.accounts": "Konta", "tab.sqlite": "SQLite",
   // toolbar
@@ -343,7 +343,7 @@ export type Key = keyof typeof pl;
 
 const en: Record<Key, string> = {
   "menu.message": "Message", "menu.specials": "Specials", "menu.folder": "Folder", "menu.account": "Account",
-  "menu.tools": "Tools", "menu.view": "View", "menu.workspace": "Workspace", "menu.options": "Options", "menu.help": "Help",
+  "menu.tools": "Tools", "menu.view": "View", "menu.options": "Options", "menu.help": "Help",
   "tab.mail": "Mail", "tab.contacts": "Address Book", "tab.rules": "Signatures & Rules", "tab.mime": "MIME Inspector",
   "tab.accounts": "Accounts", "tab.sqlite": "SQLite",
   "tb.getMail": "Get mail", "tb.getMail.title": "Get new mail from all accounts (F2, ⇧⌘N)",

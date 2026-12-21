@@ -2001,7 +2001,6 @@ mountMenus($("menubar"), {
     { sep: true, label: "" },
     { label: t("tab.mail"), run: () => switchTab("mail") },
   ],
-  workspace: () => [{ label: t("tab.mail"), run: () => switchTab("mail") }, { label: t("tab.contacts"), run: () => switchTab("contacts") }],
   options: () => [
     { label: t("m.configEditor"), run: () => switchTab("rules") },
     { sep: true, label: "" },
