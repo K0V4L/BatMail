@@ -187,15 +187,16 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
   openComposer();
 }
 
-function startNew(): void {
+/** New message, optionally already addressed (set before the template, so %To macros see it). */
+function startNew(to = "", bcc = ""): void {
   state.forwardAttachmentsConfirmedFor = null;
   state.composeAttachments = [];
   renderComposeAttachments();
   state.parent = null;
   setComposerSecurity(null);
-  input("comp-to").value = "";
+  input("comp-to").value = to;
   input("comp-cc").value = "";
-  input("comp-bcc").value = "";
+  input("comp-bcc").value = bcc;
   input("comp-subject").value = "";
   void applyTemplate("compose", null);
 }
@@ -899,7 +900,7 @@ $("sidebar-alias").addEventListener("change", (e) => {
   void updateComposerPreview();
 });
 
-$("btn-compose-new").addEventListener("click", startNew);
+$("btn-compose-new").addEventListener("click", () => startNew());
 $("btn-close-composer").addEventListener("click", closeComposer);
 $("btn-reply").addEventListener("click", () => startReply(false));
 $("btn-reply-all").addEventListener("click", () => startReply(true));
@@ -1124,10 +1125,7 @@ async function saveContactFromForm(): Promise<void> {
 /** Opens the composer to the given addresses (a hidden group goes to Bcc). */
 function composeTo(to: string[], bcc: string[] = []): void {
   switchTab("mail");
-  startNew();
-  input("comp-to").value = to.join(", ");
-  input("comp-bcc").value = bcc.join(", ");
-  void updateComposerPreview();
+  startNew(to.join(", "), bcc.join(", "));
 }
 
 /** Scales a picked picture down to 128 px (JPEG), so it fits the address book and vCard export. */
@@ -1142,6 +1140,9 @@ function shrinkPhoto(file: File): Promise<string> {
       canvas.width = size; canvas.height = size;
       const ctx = canvas.getContext("2d");
       if (!ctx) { URL.revokeObjectURL(url); reject(new Error("canvas")); return; }
+      // JPEG has no transparency: a transparent PNG would turn black.
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, size, size);
       ctx.drawImage(img, (size - img.width * scale) / 2, (size - img.height * scale) / 2, img.width * scale, img.height * scale);
       URL.revokeObjectURL(url);
       resolve(canvas.toDataURL("image/jpeg", 0.85));
@@ -1205,6 +1206,12 @@ $("contact-group-filter").addEventListener("change", () => {
   groupFilter = Number($<HTMLSelectElement>("contact-group-filter").value);
   $("group-status").textContent = "";
   void renderContacts();
+});
+$("btn-group-new").addEventListener("click", () => {
+  // Back to all contacts: the editor below then creates a new group instead of renaming one.
+  groupFilter = 0;
+  $("group-status").textContent = "";
+  void renderContacts().then(() => input("group-name").focus());
 });
 $("btn-group-save").addEventListener("click", () => {
   void (async () => {
@@ -1414,7 +1421,7 @@ initSecurity({
 });
 mountMenus($("menubar"), {
   message: () => [
-    { label: t("m.newMessage"), hint: "⌘N", run: startNew },
+    { label: t("m.newMessage"), hint: "⌘N", run: () => startNew() },
     { sep: true, label: "" },
     { label: t("m.reply"), hint: "⌘R", run: () => startReply(false), disabled: !cur() },
     { label: t("m.replyAll"), hint: "⇧⌘R", run: () => startReply(true), disabled: !cur() },

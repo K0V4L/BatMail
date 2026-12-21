@@ -114,7 +114,6 @@ pub async fn export_messages(
                 let Some(m) = load(id).map_err(err)? else {
                     continue;
                 };
-                let name = unique_name(&export::eml_file_name(&m), &mut taken);
                 let mut options = std::fs::OpenOptions::new();
                 options.write(true).create_new(true);
                 #[cfg(unix)]
@@ -122,7 +121,17 @@ pub async fn export_messages(
                     use std::os::unix::fs::OpenOptionsExt;
                     options.mode(0o600);
                 }
-                let mut f = options.open(folder.join(name)).map_err(err)?;
+                // Never overwrite: a name taken in the meantime (or differing only in Unicode
+                // form on macOS) moves on to the next free one.
+                let base = export::eml_file_name(&m);
+                let mut f = loop {
+                    let name = unique_name(&base, &mut taken);
+                    match options.open(folder.join(&name)) {
+                        Ok(f) => break f,
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(e.to_string()),
+                    }
+                };
                 f.write_all(&export::to_eml(&m)).map_err(err)?;
                 count += 1;
             }

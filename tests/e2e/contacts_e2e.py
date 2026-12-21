@@ -74,6 +74,31 @@ try:
     assert val("#contact-phone-mobile") == "+48 600 100 200"
     assert val("#contact-birthday") == "1990-01-15"
 
+    # An address already used by another contact is refused.
+    click("#btn-contact-new")
+    time.sleep(0.3)
+    typ("#contact-name", "Duplikat")
+    typ("#contact-email", "nowy@example.com")
+    typ("#contact-emails", "ANNA.prywatna@example.com")
+    click("#btn-contact-save")
+    wait(lambda: "inny kontakt" in text("#contact-status"), "duplicate address refused")
+    print("duplicate:", text("#contact-status"))
+
+    # "New group" switches the editor to creating a second group (not renaming the first).
+    click("#btn-group-new")
+    time.sleep(0.5)
+    assert val("#group-name") == ""
+    typ("#group-name", "Rodzina")
+    js("document.getElementById('group-hidden').checked = false")
+    click("#btn-group-save")
+    wait(lambda: "Rodzina" in text("#contact-group-filter") and "Klub książki" in text("#contact-group-filter"), "two groups")
+
+    # Back to the first group for the rest.
+    js("const s = document.getElementById('contact-group-filter'); s.value = [...s.options].find(o => o.text.startsWith('Klub')).value; s.dispatchEvent(new Event('change'))")
+    wait(lambda: val("#group-name") == "Klub książki", "first group selected")
+    js("document.querySelector('[data-contact]').click()")
+    wait(lambda: val("#contact-email") == "anna@klient.pl", "Anna opened again")
+
     # Write to the hidden group: members in Bcc, nobody in To.
     click("#btn-group-write")
     wait(lambda: val("#comp-bcc") != "", "composer has Bcc")

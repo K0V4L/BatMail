@@ -169,12 +169,13 @@ export const mockBackend = {
   async saveContact(id: number | null, input: ContactInput): Promise<SavedContact> {
     const email = input.email.trim();
     if (!validEmail(email)) throw new Error(`niepoprawny adres e-mail: „${email}”`);
-    const dup = contacts.find((c) => c.email.toLowerCase() === email.toLowerCase());
-    if (dup && dup.id !== id) throw new Error(`kontakt ${email} już istnieje`);
+    const owner = (e: string) => contacts.find((c) => c.id !== id && [c.email, ...c.details.emails].some((x) => x.toLowerCase() === e.toLowerCase()));
     const seen = new Set([email.toLowerCase()]);
     const emails = input.details.emails.map((e) => e.trim()).filter((e) => e && !seen.has(e.toLowerCase()) && seen.add(e.toLowerCase()));
     const bad = emails.find((e) => !validEmail(e));
     if (bad) throw new Error(`niepoprawny adres e-mail: „${bad}”`);
+    const taken = [email, ...emails].find((e) => owner(e));
+    if (taken) throw new Error(`adres ${taken} ma już inny kontakt`);
     const value = {
       name: input.name.trim(), email, note: input.note.trim(), details: { ...emptyDetails(), ...input.details, emails },
       photo: input.photo, groups: input.groups.filter((g) => groups.some((x) => x.id === g)),

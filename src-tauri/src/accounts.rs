@@ -539,7 +539,7 @@ fn deliver(
 }
 
 fn save_sent_copy(a: &MailAccount, pw: &str, delivery: &smtp::Delivery) -> Result<(), String> {
-    let raw = smtp::raw_message(delivery).map_err(|e| e.to_string())?;
+    let raw = smtp::sent_copy(delivery).map_err(|e| e.to_string())?;
     let mut c = imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, pw)
         .map_err(|e| e.to_string())?;
     let folders = c.list_folders().map_err(|e| e.to_string())?;

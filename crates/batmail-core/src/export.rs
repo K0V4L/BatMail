@@ -7,7 +7,7 @@
 
 use crate::{addressbook::csv_cell, attachments::safe_filename, store::Store, Error, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 
@@ -62,6 +62,9 @@ pub struct ExportedMessage {
     pub seen: bool,
     pub starred: bool,
     pub attachments: Vec<ExportedAttachment>,
+    /// The original bytes, kept for signed or encrypted messages: written out unchanged, so the
+    /// signature can still be checked and the content decrypted elsewhere.
+    pub raw: Option<Vec<u8>>,
 }
 
 impl Store {
@@ -163,6 +166,14 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare("SELECT label FROM message_labels WHERE message_id = ?1 ORDER BY label")?;
+        m.raw = self
+            .conn
+            .query_row(
+                "SELECT raw FROM message_security WHERE message_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
         m.labels = stmt
             .query_map([id], |r| r.get(0))?
             .collect::<std::result::Result<Vec<String>, _>>()?;
@@ -422,6 +433,25 @@ fn boundary(m: &ExportedMessage, part: &str) -> String {
 
 /// One message as RFC 5322 bytes with CRLF line ends.
 pub fn to_eml(m: &ExportedMessage) -> Vec<u8> {
+    if let Some(raw) = &m.raw {
+        // Signed/encrypted: the original, with labels and flags as extra top-level headers
+        // (they are outside what a PGP/MIME or S/MIME signature covers).
+        let mut out = Vec::with_capacity(raw.len() + 128);
+        let labels = header_text(&m.labels.join(","));
+        if !labels.is_empty() {
+            out.extend_from_slice(format!("X-Gmail-Labels: {labels}\r\n").as_bytes());
+        }
+        out.extend_from_slice(if m.seen {
+            b"Status: RO\r\n"
+        } else {
+            b"Status: O\r\n"
+        });
+        if m.starred {
+            out.extend_from_slice(b"X-Status: F\r\n");
+        }
+        out.extend_from_slice(raw);
+        return out;
+    }
     let mut h = String::new();
     let mut header = |name: &str, value: String| {
         if !value.is_empty() {
@@ -515,15 +545,23 @@ pub fn write_mbox_entry(out: &mut impl Write, m: &ExportedMessage) -> std::io::R
     };
     writeln!(out, "From {sender} {}", asctime(m.date_ts))?;
     let eml = to_eml(m);
-    let text = String::from_utf8_lossy(&eml);
-    for line in text.split("\r\n") {
-        let gt = line.bytes().take_while(|b| *b == b'>').count();
-        if line[gt..].starts_with("From ") {
+    // Bytes, not text: an original (signed/encrypted) message may hold 8-bit data in any
+    // charset, and may end its lines with LF only.
+    let body = eml
+        .strip_suffix(b"\r\n")
+        .or_else(|| eml.strip_suffix(b"\n"))
+        .unwrap_or(&eml);
+    for line in body.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let gt = line.iter().take_while(|b| **b == b'>').count();
+        if line[gt..].starts_with(b"From ") {
             out.write_all(b">")?;
         }
-        out.write_all(line.as_bytes())?;
+        out.write_all(line)?;
         out.write_all(b"\n")?;
     }
+    // A blank line ends the entry, so the next `From ` line is recognised.
+    out.write_all(b"\n")?;
     Ok(())
 }
 
@@ -695,6 +733,7 @@ mod tests {
                 ExportedAttachment { filename: "faktura ł.pdf".into(), content_type: "application/pdf".into(), content: Some(b"%PDF-1.4 dane".to_vec()) },
                 ExportedAttachment { filename: "usunięty.zip".into(), content_type: "application/zip".into(), content: None },
             ],
+            raw: None,
         }
     }
 
@@ -811,6 +850,33 @@ mod tests {
             "quoting undone on import"
         );
         assert_eq!(back.attachments.len(), 1);
+    }
+
+    #[test]
+    fn signed_or_encrypted_messages_are_exported_byte_for_byte() {
+        let raw = b"From: a@x.pl\nSubject: tajne\nContent-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=b\n\n--b\nFrom here on: \xff binary\n--b--\n".to_vec();
+        let m = ExportedMessage {
+            raw: Some(raw.clone()),
+            labels: vec!["INBOX".into()],
+            seen: true,
+            body_text: "🔒 Wiadomość zaszyfrowana".into(),
+            ..Default::default()
+        };
+        let eml = to_eml(&m);
+        assert!(eml.starts_with(b"X-Gmail-Labels: INBOX\r\nStatus: RO\r\n"));
+        assert!(
+            eml.ends_with(&raw),
+            "original kept, not the placeholder text"
+        );
+        let mut mbox = Vec::new();
+        write_mbox_entry(&mut mbox, &m).unwrap();
+        assert!(
+            mbox.windows(18).any(|w| w == b"\n>From here on: \xff "),
+            "LF-only lines quoted, 8-bit kept"
+        );
+        let back = crate::import::split_messages(&mbox);
+        assert_eq!(back.len(), 1);
+        assert!(back[0].windows(13).any(|w| w == b"From here on:"));
     }
 
     #[test]

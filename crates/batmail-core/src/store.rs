@@ -1464,11 +1464,10 @@ impl Store {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         // Saved contacts win over what mail says (their name is the user's choice) and rank first.
         // Every address of a saved contact (primary and extra ones) is suggested.
-        let saved = self.list_contacts(account_id)?.into_iter().flat_map(|c| {
-            let mut emails = vec![c.email];
-            emails.extend(c.details.emails);
-            emails.into_iter().map(move |e| (c.name.clone(), e))
-        });
+        let saved = self
+            .contact_addresses(account_id)?
+            .into_iter()
+            .flat_map(|(_, name, emails)| emails.into_iter().map(move |e| (name.clone(), e)));
         for (name, email) in saved {
             match all
                 .iter_mut()
@@ -1627,26 +1626,21 @@ impl Store {
             )));
         }
         let photo = input.photo.trim();
-        if !photo.is_empty()
-            && (!photo.starts_with("data:image/")
-                || photo.len() > crate::addressbook::MAX_PHOTO_BYTES * 4 / 3 + 64)
-        {
+        if !photo.is_empty() && !crate::addressbook::valid_photo(photo) {
             return Err(crate::Error::Invalid(
                 "zdjęcie jest zbyt duże lub ma zły format".into(),
             ));
         }
-        let dup: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT id FROM contacts WHERE account_id = ?1 AND email = ?2",
-                params![account_id, email],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if dup.is_some_and(|d| Some(d) != id) {
-            return Err(crate::Error::Invalid(format!(
-                "kontakt {email} już istnieje"
-            )));
+        // Every address belongs to one contact only, or suggestions and imports would not know
+        // whose it is.
+        for e in std::iter::once(email).chain(details.emails.iter().map(String::as_str)) {
+            if let Some(other) = self.contact_owning(account_id, e)? {
+                if Some(other) != id {
+                    return Err(crate::Error::Invalid(format!(
+                        "adres {e} ma już inny kontakt"
+                    )));
+                }
+            }
         }
         let details_json =
             serde_json::to_string(&details).map_err(|e| crate::Error::Invalid(e.to_string()))?;
@@ -1705,6 +1699,48 @@ impl Store {
             params![id, account_id],
         )?;
         Ok(())
+    }
+}
+
+impl Store {
+    /// Id of the contact that has `email` as its primary or extra address.
+    pub(crate) fn contact_owning(&self, account_id: i64, email: &str) -> Result<Option<i64>> {
+        let primary: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM contacts WHERE account_id = ?1 AND email = ?2",
+                params![account_id, email],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if primary.is_some() {
+            return Ok(primary);
+        }
+        Ok(self
+            .contact_addresses(account_id)?
+            .into_iter()
+            .find(|(_, _, emails)| emails.iter().any(|e| e.eq_ignore_ascii_case(email)))
+            .map(|(id, _, _)| id))
+    }
+
+    /// `(id, name, every address)` of each contact, without photos (cheap enough per keystroke).
+    pub(crate) fn contact_addresses(
+        &self,
+        account_id: i64,
+    ) -> Result<Vec<(i64, String, Vec<String>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, email, details_json FROM contacts WHERE account_id = ?1 ORDER BY name COLLATE NOCASE, email",
+        )?;
+        let rows = stmt
+            .query_map([account_id], |r| {
+                let details: String = r.get(3)?;
+                let details: ContactDetails = serde_json::from_str(&details).unwrap_or_default();
+                let mut emails = vec![r.get::<_, String>(2)?];
+                emails.extend(details.emails);
+                Ok((r.get(0)?, r.get(1)?, emails))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 }
 

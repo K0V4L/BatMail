@@ -54,6 +54,9 @@ pub struct Delivery {
     #[serde(default)]
     pub subject: String,
     pub mime_base64: String,
+    /// Bcc addresses: not in the sent bytes, but kept for the sender's own copy in Sent.
+    #[serde(default)]
+    pub bcc: Vec<String>,
 }
 
 fn invalid(message: impl std::fmt::Display) -> Error {
@@ -126,8 +129,18 @@ pub fn prepare_with(
     if draft.to.is_empty() && draft.cc.is_empty() {
         builder = builder.to(sender);
     }
+    let mut bcc = Vec::new();
     for recipient in &draft.bcc {
         let mailbox: Mailbox = recipient.parse().map_err(invalid)?;
+        let email = mailbox.email.to_string();
+        // Someone in To or Cc as well is not listed again as a hidden recipient.
+        if !draft.to.iter().chain(&draft.cc).any(|r| {
+            r.parse::<Mailbox>()
+                .is_ok_and(|m| m.email.to_string().eq_ignore_ascii_case(&email))
+        }) && !bcc.iter().any(|b: &String| b.eq_ignore_ascii_case(&email))
+        {
+            bcc.push(email);
+        }
         add(&mailbox);
         // lettre removes the Bcc header when formatting; the address stays on the envelope.
         builder = builder.bcc(mailbox);
@@ -195,6 +208,7 @@ pub fn prepare_with(
         to,
         subject: draft.subject,
         mime_base64: STANDARD.encode(formatted),
+        bcc,
     })
 }
 
@@ -244,9 +258,21 @@ pub fn test_transport(transport: &SmtpTransport) -> Result<()> {
     }
 }
 
-/// The raw message of a prepared delivery (for the copy in the Sent folder).
+/// The raw message of a prepared delivery, as it was sent.
 pub fn raw_message(delivery: &Delivery) -> Result<Vec<u8>> {
     STANDARD.decode(&delivery.mime_base64).map_err(invalid)
+}
+
+/// The sender's own copy for the Sent folder: the sent message plus a `Bcc` header, so the
+/// sender still sees who got a hidden copy (recipients never see it).
+pub fn sent_copy(delivery: &Delivery) -> Result<Vec<u8>> {
+    let raw = raw_message(delivery)?;
+    if delivery.bcc.is_empty() {
+        return Ok(raw);
+    }
+    let mut out = format!("Bcc: {}\r\n", delivery.bcc.join(",\r\n ")).into_bytes();
+    out.extend_from_slice(&raw);
+    Ok(out)
 }
 
 pub fn gmail_transport(email: &str, access_token: &str) -> Result<SmtpTransport> {
@@ -348,6 +374,16 @@ mod tests {
         );
         assert!(!raw.contains("hidden1"), "Bcc never in the headers");
         assert!(!raw.to_ascii_lowercase().contains("\r\nbcc:"));
+        let copy = String::from_utf8(sent_copy(&delivery).unwrap()).unwrap();
+        assert!(
+            copy.starts_with("Bcc: hidden1@example.org,\r\n hidden2@example.org\r\n"),
+            "{copy}"
+        );
+        assert!(mail_parser::MessageParser::default()
+            .parse(copy.as_bytes())
+            .unwrap()
+            .bcc()
+            .is_some());
 
         // Writing to a hidden group: only Bcc, so To is the sender.
         let mut group = draft();

@@ -344,12 +344,22 @@ fn looks_like_email(s: &str) -> bool {
         .is_some_and(|(l, d)| !l.is_empty() && d.contains('.') && !s.contains(char::is_whitespace))
 }
 
-/// Accepts only `data:image/…;base64,` pictures up to the size limit.
+/// A `data:` URL of a JPEG, PNG, GIF or WebP picture (not SVG, which can carry scripts) with
+/// valid base64 content, within the size limit.
+pub fn valid_photo(data_url: &str) -> bool {
+    let Some(rest) = data_url.strip_prefix("data:image/") else {
+        return false;
+    };
+    let Some((kind, b64)) = rest.split_once(";base64,") else {
+        return false;
+    };
+    ["jpeg", "jpg", "png", "gif", "webp"].contains(&kind.to_ascii_lowercase().as_str())
+        && b64.len() <= MAX_PHOTO_BYTES.div_ceil(3) * 4
+        && STANDARD.decode(b64).is_ok()
+}
+
 fn accept_photo(data_url: String) -> String {
-    let ok = data_url.starts_with("data:image/")
-        && data_url.contains(";base64,")
-        && data_url.len() <= MAX_PHOTO_BYTES * 4 / 3 + 64;
-    if ok {
+    if valid_photo(&data_url) {
         data_url
     } else {
         String::new()
@@ -1424,7 +1434,11 @@ pub fn parse_ldif(data: &str) -> Book {
     let mut book = Book::default();
     let mut dn_email: Vec<(String, String)> = Vec::new();
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-    for rec in records {
+    // A record without a DN is not an entry (e.g. the `version: 1` line at the top).
+    for rec in records
+        .into_iter()
+        .filter(|r| r.iter().any(|(k, _)| k == "dn"))
+    {
         let get = |k: &str| {
             rec.iter()
                 .find(|(key, _)| key == k)
@@ -1695,7 +1709,13 @@ impl Store {
             .into_iter()
             .filter(|c| group.is_none_or(|g| c.groups.contains(&g)))
             .map(|c| Card {
-                groups: c.groups.iter().filter_map(name_of).collect(),
+                // Exporting one group exports that list only, not the members' other groups.
+                groups: c
+                    .groups
+                    .iter()
+                    .filter(|g| group.is_none_or(|only| only == **g))
+                    .filter_map(name_of)
+                    .collect(),
                 name: c.name,
                 email: c.email,
                 note: c.note,
@@ -1741,10 +1761,23 @@ impl Store {
             };
             match find(&contacts, &emails) {
                 Some(i) => {
+                    // An address that another contact already has stays with that contact.
+                    let owned_elsewhere = |e: &String| {
+                        contacts.iter().enumerate().any(|(j, o)| {
+                            j != i
+                                && (o.email.eq_ignore_ascii_case(e)
+                                    || o.details.emails.iter().any(|x| x.eq_ignore_ascii_case(e)))
+                        })
+                    };
+                    let free: Vec<String> = emails
+                        .iter()
+                        .filter(|e| !owned_elsewhere(e))
+                        .cloned()
+                        .collect();
                     let c = &mut contacts[i];
                     let mut changed = false;
                     let mut incoming = card.details.clone();
-                    incoming.emails = emails.clone();
+                    incoming.emails = free;
                     changed |= c.details.fill_from(&incoming, &c.email.clone());
                     for (mine, theirs) in [
                         (&mut c.name, &card.name),
@@ -2008,7 +2041,18 @@ mod tests {
         // Export carries group names; the other account sees nothing.
         let exported = store.export_book(acc, Some(groups[0].id)).unwrap();
         assert_eq!(exported.cards.len(), 1);
-        assert_eq!(exported.cards[0].groups, vec!["Praca, zespół", "Rodzina"]);
+        assert_eq!(
+            exported.cards[0].groups,
+            vec!["Praca, zespół"],
+            "only the exported group"
+        );
+        let everything = store.export_book(acc, None).unwrap();
+        let anna = everything
+            .cards
+            .iter()
+            .find(|c| c.details.phone_mobile.starts_with("+48 600"))
+            .unwrap();
+        assert_eq!(anna.groups, vec!["Praca, zespół", "Rodzina"]);
         assert!(store.export_book(other, None).unwrap().cards.is_empty());
         // A card without an address is skipped.
         let none = Book {
@@ -2019,6 +2063,77 @@ mod tests {
             groups: vec![],
         };
         assert_eq!(store.import_book(acc, &none).unwrap().skipped, 1);
+    }
+
+    #[test]
+    fn an_address_belongs_to_one_contact_only() {
+        let store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account("me@example.com", "Me").unwrap();
+        let a = store
+            .save_contact(acc, None, "A", "a@example.com", "")
+            .unwrap();
+        let b = store
+            .save_contact(acc, None, "B", "b@example.com", "")
+            .unwrap();
+        let mut input = ContactInput {
+            name: "A".into(),
+            email: "a@example.com".into(),
+            ..Default::default()
+        };
+        input.details.emails = vec!["B@example.com".into()];
+        let e = store
+            .save_contact_full(acc, Some(a.id), &input)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("b@example.com") || e.contains("B@example.com"),
+            "{e}"
+        );
+        input.details.emails = vec!["a2@example.com".into()];
+        store.save_contact_full(acc, Some(a.id), &input).unwrap();
+        // B cannot take A's extra address as its primary one.
+        assert!(store
+            .save_contact(acc, Some(b.id), "B", "a2@example.com", "")
+            .is_err());
+        assert!(store
+            .save_contact(acc, None, "X", "A2@example.com", "")
+            .is_err());
+        // A file that puts A's and B's addresses on one card completes A and leaves B's address with B.
+        let card = Card {
+            name: "A z pliku".into(),
+            email: "a@example.com".into(),
+            details: ContactDetails {
+                emails: vec!["b@example.com".into(), "a3@example.com".into()],
+                phone_mobile: "600".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let r = store
+            .import_book(
+                acc,
+                &Book {
+                    cards: vec![card],
+                    groups: vec![],
+                },
+            )
+            .unwrap();
+        assert_eq!((r.updated, r.added), (1, 0));
+        let list = store.list_contacts(acc).unwrap();
+        let a = list.iter().find(|c| c.id == a.id).unwrap();
+        assert_eq!(a.details.emails, vec!["a2@example.com", "a3@example.com"]);
+        assert_eq!(a.details.phone_mobile, "600");
+    }
+
+    #[test]
+    fn photos_must_be_raster_images() {
+        assert!(valid_photo("data:image/png;base64,iVBORw0KGgo="));
+        assert!(
+            !valid_photo("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="),
+            "SVG can carry scripts"
+        );
+        assert!(!valid_photo("data:image/png;base64,***"));
+        assert!(!valid_photo("https://example.com/a.png"));
     }
 
     #[test]
@@ -2107,6 +2222,16 @@ mod tests {
         let s = store.suggest_contacts(acc, "domowa", &[], 5).unwrap();
         assert_eq!(s[0].email, "ola.domowa@example.org");
         assert_eq!(s[0].name, "Ola");
+    }
+
+    #[test]
+    fn ldif_version_line_is_not_a_contact() {
+        let b = parse(
+            Format::Ldif,
+            "version: 1\n\ndn: cn=A,mail=a@x.pl\nobjectclass: person\ncn: A\nmail: a@x.pl\n",
+        );
+        assert_eq!(b.cards.len(), 1);
+        assert_eq!(b.cards[0].email, "a@x.pl");
     }
 
     #[test]
