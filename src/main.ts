@@ -902,7 +902,7 @@ async function deleteAttachment(id: number): Promise<void> {
 }
 
 /** Right-click menu (same look as the menu bar). */
-function showContextMenu(x: number, y: number, items: MenuItem[]): void {
+function showContextMenu(x: number, y: number, items: MenuItem[]): HTMLElement {
   document.querySelector(".context-pop")?.remove();
   const pop = document.createElement("div");
   pop.setAttribute("role", "menu");
@@ -931,6 +931,7 @@ function showContextMenu(x: number, y: number, items: MenuItem[]): void {
   document.addEventListener("mousedown", close, true);
   document.addEventListener("keydown", close, true);
   pop.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  return pop;
 }
 
 async function selectMessage(id: number): Promise<void> {
@@ -1931,6 +1932,34 @@ initSecurity({
     return { name: alias?.name ?? "", email: alias?.email ?? "" };
   },
 });
+/** Export entries, shared by the menu bar and the toolbar's Export button. */
+const exportMessageItems = (): MenuItem[] => [
+  { label: t("m.exportEml"), disabled: !cur(), run: () => { const m = cur(); if (m) void exportMessages({ kind: "messages", ids: [m.id] }, "eml", m.subject); } },
+  { label: t("m.exportMsgMbox"), disabled: !cur(), run: () => { const m = cur(); if (m) void exportMessages({ kind: "messages", ids: [m.id] }, "mbox", m.subject || "wiadomosc"); } },
+];
+const exportFolderItems = (): MenuItem[] => [
+  ...(["mbox", "eml", "csv"] as MessageFormat[]).map((f): MenuItem => ({
+    label: t(`m.exportFolder.${f}` as Key, { name: labelName(state.activeLabel) }),
+    run: () => void exportMessages({ kind: "label", label: state.activeLabel }, f, labelName(state.activeLabel)),
+  })),
+];
+const exportAllItems = (): MenuItem[] => [
+  { label: t("m.exportAll"), run: () => void exportMessages({ kind: "all" }, "mbox", t("ex.allFileName")) },
+  { label: t("m.exportAllCsv"), run: () => void exportMessages({ kind: "all" }, "csv", t("ex.allFileName")) },
+];
+let exportMenu: HTMLElement | null = null;
+let exportMenuWasOpen = false;
+// The press itself closes an open menu, so remember it: a second click on the button should only close it.
+$("btn-export").addEventListener("pointerdown", () => { exportMenuWasOpen = !!exportMenu?.isConnected; });
+$("btn-export").addEventListener("click", () => {
+  const wasOpen = exportMenuWasOpen;
+  exportMenuWasOpen = false;
+  if (wasOpen) return;
+  const r = $("btn-export").getBoundingClientRect();
+  exportMenu = showContextMenu(r.left, r.bottom, [
+    ...exportMessageItems(), { sep: true, label: "" }, ...exportFolderItems(), { sep: true, label: "" }, ...exportAllItems(),
+  ]);
+});
 mountMenus($("menubar"), {
   message: () => [
     { label: t("m.newMessage"), hint: "⌘N", run: () => startNew() },
@@ -1940,8 +1969,7 @@ mountMenus($("menubar"), {
     { label: t("m.forward"), hint: "⌘J", run: startForward, disabled: !cur() },
     { label: t("msg.deleteServer"), run: () => void removeCurrentMessage(true), disabled: !cur() || deletingMessage },
     { sep: true, label: "" },
-    { label: t("m.exportEml"), disabled: !cur(), run: () => { const m = cur(); if (m) void exportMessages({ kind: "messages", ids: [m.id] }, "eml", m.subject); } },
-    { label: t("m.exportMsgMbox"), disabled: !cur(), run: () => { const m = cur(); if (m) void exportMessages({ kind: "messages", ids: [m.id] }, "mbox", m.subject || "wiadomosc"); } },
+    ...exportMessageItems(),
     { sep: true, label: "" },
     { label: cur()?.starred ? t("m.unstar") : t("m.star"), disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
     { label: state.rows.find((r) => r.id === cur()?.id)?.parked ? t("m.unpark") : t("m.park"), disabled: !cur(), run: () => { const r = state.rows.find((x) => x.id === cur()?.id); if (r) void backend.setMessageParked(r.id, !r.parked).then(refreshList); } },
@@ -1959,10 +1987,7 @@ mountMenus($("menubar"), {
     ...Object.entries(FOLDER_COLORS).map(([id, [name]]): MenuItem => ({ label: t("m.folderColor", { name: t(name) }), run: () => setFolderColor(state.activeLabel, id) })),
     { label: t("m.folderColorNone"), run: () => setFolderColor(state.activeLabel, null) },
     { sep: true, label: "" },
-    ...(["mbox", "eml", "csv"] as MessageFormat[]).map((f): MenuItem => ({
-      label: t(`m.exportFolder.${f}` as Key, { name: labelName(state.activeLabel) }),
-      run: () => void exportMessages({ kind: "label", label: state.activeLabel }, f, labelName(state.activeLabel)),
-    })),
+    ...exportFolderItems(),
   ],
   account: () => [
     { label: t("m.newAccount"), run: () => void openAccountWizard() },
@@ -1982,8 +2007,7 @@ mountMenus($("menubar"), {
     { label: t("tab.mime"), run: () => switchTab("mime") },
     { label: t("m.sqlite"), run: () => switchTab("sqlite") },
     { sep: true, label: "" },
-    { label: t("m.exportAll"), run: () => void exportMessages({ kind: "all" }, "mbox", t("ex.allFileName")) },
-    { label: t("m.exportAllCsv"), run: () => void exportMessages({ kind: "all" }, "csv", t("ex.allFileName")) },
+    ...exportAllItems(),
     { label: t("m.contactsImport"), run: () => { switchTab("contacts"); $("btn-contacts-import").click(); } },
     { label: t("m.contactsExport"), run: () => { switchTab("contacts"); $("btn-contacts-export").click(); } },
     { sep: true, label: "" },
