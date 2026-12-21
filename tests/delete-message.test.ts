@@ -24,3 +24,13 @@ describe("local message deletion", () => {
     expect(remove).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("deleting from the server", () => {
+  it("is refused in the browser preview, which has no server, and keeps the message", async () => {
+    vi.resetModules();
+    const { mockBackend } = await import("../src/lib/mock-db");
+    const id = (await mockBackend.listMessages("INBOX"))[0].id;
+    await expect(deleteLocalMessage(id, () => true, (x) => mockBackend.deleteMessageOnServer(x).then(() => undefined))).rejects.toThrow();
+    expect(await mockBackend.getMessage(id)).not.toBeNull();
+  });
+});

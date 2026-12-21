@@ -393,24 +393,155 @@ async fn recover_attachments(app: tauri::AppHandle, message_id: i64) -> CmdResul
     .map_err(err)?
 }
 
+// ---------- changes that go to the server (two-way sync) ----------
+
+/// Where the active account's mail comes from, for sending changes back.
+enum ServerKind {
+    Gmail { mark_seen_on_server: bool },
+    Other(accounts::MailAccount),
+}
+
+fn server_kind(dir: &std::path::Path, store: &Store, account_id: i64) -> Option<ServerKind> {
+    let email = store
+        .list_accounts()
+        .ok()?
+        .into_iter()
+        .find(|a| a.id == account_id)?
+        .email;
+    let gm = gmail::status(dir);
+    if gm.connected && gm.email.eq_ignore_ascii_case(&email) {
+        return Some(ServerKind::Gmail {
+            mark_seen_on_server: gm.mark_seen_on_server,
+        });
+    }
+    accounts::find(dir, &email).map(ServerKind::Other)
+}
+
+fn push_now(dir: &std::path::Path, kind: &ServerKind) -> Result<u32, String> {
+    match kind {
+        ServerKind::Gmail { .. } => gmail::push(dir),
+        ServerKind::Other(a) => accounts::push(dir, a),
+    }
+}
+
+/// Queues a flag change for the server copy and sends it in the background. A server that
+/// cannot be reached gets it at the next mail check. POP3 keeps no flags, so they stay local.
+fn queue_flag(
+    state: &State<AppState>,
+    store: &mut Store,
+    id: i64,
+    action: batmail_core::changes::ChangeAction,
+) -> CmdResult<()> {
+    use batmail_core::changes::{check_action, ChangeAction};
+    let account_id = acc(state)?;
+    let Some(kind) = server_kind(&state.data_dir, store, account_id) else {
+        return Ok(());
+    };
+    // With "mark downloaded mail read on Gmail" on, Gmail's copy stays read.
+    if action == ChangeAction::Unseen
+        && matches!(
+            kind,
+            ServerKind::Gmail {
+                mark_seen_on_server: true
+            }
+        )
+    {
+        return Ok(());
+    }
+    match store.message_location(account_id, id).map_err(err)? {
+        Some(loc) if check_action(&loc, action).is_ok() => {}
+        _ => return Ok(()),
+    }
+    if store
+        .queue_server_change(account_id, id, action)
+        .map_err(err)?
+    {
+        let dir = state.data_dir.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = push_now(&dir, &kind) {
+                eprintln!("server change queued for the next mail check: {e}");
+            }
+        });
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn set_message_seen(state: State<AppState>, id: i64, seen: bool) -> CmdResult<()> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .set_seen(id, seen)
-        .map_err(err)
+    use batmail_core::changes::ChangeAction;
+    let mut store = state.store.lock().map_err(err)?;
+    store.set_seen(id, seen).map_err(err)?;
+    let action = if seen {
+        ChangeAction::Seen
+    } else {
+        ChangeAction::Unseen
+    };
+    queue_flag(&state, &mut store, id, action)
 }
 
 #[tauri::command]
 fn set_message_starred(state: State<AppState>, id: i64, starred: bool) -> CmdResult<()> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .set_message_starred(id, starred)
-        .map_err(err)
+    use batmail_core::changes::ChangeAction;
+    let mut store = state.store.lock().map_err(err)?;
+    store.set_message_starred(id, starred).map_err(err)?;
+    let action = if starred {
+        ChangeAction::Flag
+    } else {
+        ChangeAction::Unflag
+    };
+    queue_flag(&state, &mut store, id, action)
+}
+
+#[derive(Serialize)]
+struct ServerDelete {
+    /// The server accepted it now; otherwise it is queued for the next mail check.
+    done: bool,
+    /// Gmail and IMAP move the message to Trash; POP3 deletes it.
+    to_trash: bool,
+    /// Why it is still queued.
+    error: String,
+}
+
+/// "Delete from server", only on the user's explicit, confirmed request: the message goes to the
+/// server's Trash (in Trash: deleted for good; POP3: DELE). The local copy is removed at once.
+#[tauri::command]
+async fn delete_message_on_server(app: tauri::AppHandle, id: i64) -> CmdResult<ServerDelete> {
+    use batmail_core::changes::{ChangeAction, POP3_FOLDER};
+    let account_id = acc(&app.state::<AppState>())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let kind = {
+            let mut store = state.store.lock().map_err(err)?;
+            let kind = server_kind(&state.data_dir, &store, account_id).ok_or(
+                "Ta wiadomość nie pochodzi z serwera pocztowego; możesz usunąć ją tylko lokalnie",
+            )?;
+            let loc = store.message_location(account_id, id).map_err(err)?.ok_or(
+                "Ta wiadomość nie pochodzi z serwera pocztowego; możesz usunąć ją tylko lokalnie",
+            )?;
+            // Already in Trash (or POP3): this deletes for good.
+            let in_trash = store
+                .message_has_label(account_id, id, "TRASH")
+                .map_err(err)?;
+            let action = if loc.folder == POP3_FOLDER {
+                ChangeAction::Delete
+            } else {
+                ChangeAction::Trash
+            };
+            store
+                .queue_server_change(account_id, id, action)
+                .map_err(err)?;
+            store.delete_local_message(account_id, id).map_err(err)?;
+            (kind, action == ChangeAction::Trash && !in_trash)
+        };
+        let result = push_now(&state.data_dir, &kind.0);
+        Ok(ServerDelete {
+            done: result.is_ok(),
+            to_trash: kind.1,
+            error: result.err().unwrap_or_default(),
+        })
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -654,7 +785,9 @@ async fn sync_all_accounts(app: tauri::AppHandle) -> CmdResult<Vec<accounts::Acc
                     refreshed: r.refreshed,
                     skipped: r.skipped,
                     folders: 1,
-                    error: String::new(),
+                    pushed: r.pushed,
+                    removed: r.removed,
+                    error: r.push_error.unwrap_or_default(),
                 },
                 Err(error) => accounts::AccountSync {
                     email: gm.email.clone(),
@@ -814,6 +947,7 @@ pub fn run() {
             list_labels,
             get_message,
             delete_local_message,
+            delete_message_on_server,
             list_attachments,
             save_attachment,
             attachment_bytes,

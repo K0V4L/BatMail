@@ -5,7 +5,7 @@ import { resolveSignatureLocal } from "./signatures";
 import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
 import type { AccountSync, MailAccount, MailAccountView, Preset, TestResult } from "./accounts";
 import type {
-  AccountInfo, AttachmentList, ComposeContext, Contact, DeliveryResult, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
+  AccountInfo, AttachmentList, ServerDelete, ComposeContext, Contact, DeliveryResult, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
 
 export interface Backend {
@@ -14,6 +14,8 @@ export interface Backend {
   getMessage(id: number): Promise<StoredMessage | null>;
   /** Deletes the local copy only, without contacting the mail server. */
   deleteLocalMessage(id: number): Promise<void>;
+  /** Explicit "delete from server": to the server's Trash (POP3: deleted), and removed here. */
+  deleteMessageOnServer(id: number): Promise<ServerDelete>;
   listAttachments(id: number): Promise<AttachmentList | null>;
   saveAttachment(id: number): Promise<boolean>;
   recoverAttachments(id: number): Promise<void>;
@@ -49,6 +51,7 @@ const tauriBackend: Backend = {
   listLabels: () => invoke("list_labels"),
   getMessage: (id) => invoke("get_message", { id }),
   deleteLocalMessage: (id) => invoke("delete_local_message", { id }),
+  deleteMessageOnServer: (id) => invoke("delete_message_on_server", { id }),
   listAttachments: (messageId) => invoke("list_attachments", { messageId }),
   saveAttachment: (id) => invoke("save_attachment", { id }),
   recoverAttachments: (messageId) => invoke("recover_attachments", { messageId }),

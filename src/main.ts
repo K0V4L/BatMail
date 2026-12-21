@@ -3,7 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
 import { withSignature } from "./lib/compose";
 import { backend, backups, gmail, mailAccounts, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
-import { aliasId, domainOf, parsePort, portForSecurity, summarize, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
+import { aliasId, domainOf, parsePort, hostForProtocol, portForSecurity, summarize, type Incoming, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
 import { applySettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountFilterEditor, newFilter } from "./filter-editor";
 import { html } from "./lib/html";
@@ -405,6 +405,7 @@ function renderTable(): void {
     : `<div class="p-6 text-center text-slate-400 text-xs">${t("list.empty")}</div>`;
   for (const id of ["btn-reply", "btn-reply-all", "btn-forward"]) $<HTMLButtonElement>(id).disabled = !state.current;
   $<HTMLButtonElement>("btn-delete-message").disabled = !state.current || state.current.id !== state.selectedId || deletingMessage;
+  $<HTMLButtonElement>("btn-delete-server").disabled = !state.current || state.current.id !== state.selectedId || deletingMessage;
 }
 
 async function refreshList(): Promise<void> {
@@ -657,18 +658,26 @@ async function selectMessage(id: number): Promise<void> {
 }
 
 let deletingMessage = false;
-async function removeCurrentMessage(): Promise<void> {
+/**
+ * Deletes the selected message after confirmation: only the local copy, or (`onServer`, an
+ * explicit choice) also on the server, where it goes to Trash.
+ */
+async function removeCurrentMessage(onServer = false): Promise<void> {
   const message = state.current;
   if (!message || message.id !== state.selectedId || deletingMessage) return;
   deletingMessage = true;
   renderTable();
+  const subject = message.subject || t("comp.noSubject");
+  let done = t("msg.deleted");
   try {
     const removed = await deleteLocalMessage(
       message.id,
-      () => window.confirm(t("msg.confirmDelete", { subject: message.subject || t("comp.noSubject") })),
-      (id) => {
-        $("delete-message-status").textContent = t("msg.deleting");
-        return backend.deleteLocalMessage(id);
+      () => window.confirm(t(onServer ? "msg.confirmDeleteServer" : "msg.confirmDelete", { subject })),
+      async (id) => {
+        $("delete-message-status").textContent = t(onServer ? "msg.deletingServer" : "msg.deleting");
+        if (!onServer) return backend.deleteLocalMessage(id);
+        const r = await backend.deleteMessageOnServer(id);
+        done = !r.done ? t("msg.deleteServerQueued", { e: r.error }) : t(r.to_trash ? "msg.deletedServerTrash" : "msg.deletedServerGone");
       },
     );
     if (!removed) return;
@@ -679,14 +688,14 @@ async function removeCurrentMessage(): Promise<void> {
       closeAttachmentPreview();
       renderReader();
     }
-    $("delete-message-status").textContent = t("msg.deleted");
+    $("delete-message-status").textContent = done;
     try {
       await Promise.all([renderFolders(), refreshList()]);
     } catch (e) {
       $("delete-message-status").textContent = t("msg.refreshFailed", { e: errorText(e) });
     }
   } catch (e) {
-    $("delete-message-status").textContent = t("msg.deleteFailed", { e: errorText(e) });
+    $("delete-message-status").textContent = t(onServer ? "msg.deleteServerFailed" : "msg.deleteFailed", { e: errorText(e) });
   } finally {
     deletingMessage = false;
     renderTable();
@@ -867,6 +876,7 @@ $("btn-reply").addEventListener("click", () => startReply(false));
 $("btn-reply-all").addEventListener("click", () => startReply(true));
 $("btn-forward").addEventListener("click", startForward);
 $("btn-delete-message").addEventListener("click", () => void removeCurrentMessage());
+$("btn-delete-server").addEventListener("click", () => void removeCurrentMessage(true));
 
 $("btn-inspect-mime").addEventListener("click", () => switchTab("mime"));
 $<HTMLInputElement>("comp-files").addEventListener("change", (event) => {
@@ -1144,6 +1154,7 @@ mountMenus($("menubar"), {
     { label: t("m.replyAll"), hint: "⇧⌘R", run: () => startReply(true), disabled: !cur() },
     { label: t("m.forward"), hint: "⌘J", run: startForward, disabled: !cur() },
     { label: t("msg.delete"), run: () => void removeCurrentMessage(), disabled: !cur() || deletingMessage },
+    { label: t("msg.deleteServer"), run: () => void removeCurrentMessage(true), disabled: !cur() || deletingMessage },
     { sep: true, label: "" },
     { label: cur()?.starred ? t("m.unstar") : t("m.star"), disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
     { label: state.rows.find((r) => r.id === cur()?.id)?.parked ? t("m.unpark") : t("m.park"), disabled: !cur(), run: () => { const r = state.rows.find((x) => x.id === cur()?.id); if (r) void backend.setMessageParked(r.id, !r.parked).then(refreshList); } },
@@ -1430,7 +1441,13 @@ function readWizard(): MailAccount {
     smtp_host: input("ma-smtp-host").value.trim(),
     smtp_port: port("ma-smtp-port"),
     smtp_security: sel("ma-smtp-security").value as Security,
+    incoming: sel("ma-incoming").value as Incoming,
   };
+}
+
+/** Shows which incoming protocol is chosen (POP3 note under the selector). */
+function showIncoming(): void {
+  $("ma-pop3-note").classList.toggle("hidden", sel("ma-incoming").value !== "pop3");
 }
 
 function fillServers(a: Pick<MailAccount, "imap_host" | "imap_port" | "imap_security" | "smtp_host" | "smtp_port" | "smtp_security">): void {
@@ -1440,6 +1457,8 @@ function fillServers(a: Pick<MailAccount, "imap_host" | "imap_port" | "imap_secu
   input("ma-smtp-host").value = a.smtp_host;
   input("ma-smtp-port").value = String(a.smtp_port);
   sel("ma-smtp-security").value = a.smtp_security;
+  sel("ma-incoming").value = "imap";
+  showIncoming();
 }
 
 /** Fills the servers from the address, like The Bat!'s wizard, whenever the domain changes. */
@@ -1470,6 +1489,8 @@ async function openAccountWizard(email?: string): Promise<void> {
     input("ma-name").value = existing.name;
     input("ma-username").value = existing.username === existing.email ? "" : existing.username;
     fillServers(existing);
+    sel("ma-incoming").value = existing.incoming ?? "imap";
+    showIncoming();
   } else {
     fillServers({ imap_host: "", imap_port: 993, imap_security: "tls", smtp_host: "", smtp_port: 465, smtp_security: "tls" });
   }
@@ -1503,9 +1524,17 @@ input("ma-email").addEventListener("change", () => void applyPreset());
 for (const kind of ["imap", "smtp"] as const) {
   sel(`ma-${kind}-security`).addEventListener("change", () => {
     const port = input(`ma-${kind}-port`);
-    port.value = String(portForSecurity(kind, sel(`ma-${kind}-security`).value as Security, port.value));
+    const proto = kind === "imap" ? (sel("ma-incoming").value as Incoming) : kind;
+    port.value = String(portForSecurity(proto, sel(`ma-${kind}-security`).value as Security, port.value));
   });
 }
+sel("ma-incoming").addEventListener("change", () => {
+  const incoming = sel("ma-incoming").value as Incoming;
+  const port = input("ma-imap-port");
+  port.value = String(portForSecurity(incoming, sel("ma-imap-security").value as Security, port.value));
+  input("ma-imap-host").value = hostForProtocol(incoming, input("ma-imap-host").value);
+  showIncoming();
+});
 $("ma-cancel").addEventListener("click", closeAccountWizard);
 $("ma-dialog").addEventListener("keydown", (e) => { if (e.key === "Escape") closeAccountWizard(); });
 $("ma-new").addEventListener("click", () => void openAccountWizard());
@@ -1513,7 +1542,9 @@ $("ma-new").addEventListener("click", () => void openAccountWizard());
 $("ma-test").addEventListener("click", () => void wizardAction(t("ma.testing"), async () => {
   const r = await mailAccounts.test(readWizard(), input("ma-password").value);
   const lines = [
-    r.imap_ok ? t("ma.imapOk", { n: r.imap }) : t("ma.imapBad", { e: r.imap }),
+    sel("ma-incoming").value === "pop3"
+      ? (r.imap_ok ? t("ma.pop3Ok", { n: r.imap }) : t("ma.pop3Bad", { e: r.imap }))
+      : (r.imap_ok ? t("ma.imapOk", { n: r.imap }) : t("ma.imapBad", { e: r.imap })),
     r.smtp_ok ? t("ma.smtpOk") : t("ma.smtpBad", { e: r.smtp }),
   ];
   wizardStatus(lines.join("\n"), !(r.imap_ok && r.smtp_ok));
