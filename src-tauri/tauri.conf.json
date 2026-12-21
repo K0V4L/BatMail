@@ -32,6 +32,8 @@
       "dmg"
     ],
     "category": "public.app-category.productivity",
+    "publisher": "Storm32@Robert Magdziarz",
+    "copyright": "© 2026 Storm32@Robert Magdziarz",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

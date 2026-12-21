@@ -6,6 +6,7 @@ members = ["crates/batmail-core", "src-tauri"]
 version = "0.1.0"
 edition = "2021"
 license = "UNLICENSED"
+authors = ["Storm32@Robert Magdziarz"]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
