@@ -114,6 +114,8 @@
             <div class="flex items-center gap-2 text-xs">
               <span class="font-semibold text-slate-700" data-i18n="comp.title">Kompozytor</span>
               <span id="matched-rule-badge" class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-medium text-[11px]" data-i18n="comp.ruleNone">Reguła: brak</span>
+              <span id="comp-template-source" class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[11px]"></span>
+              <select id="comp-quick" class="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px]" data-i18n-aria="qt.insertAria" aria-label="Wstaw szybki szablon"></select>
             </div>
             <div class="flex items-center gap-1.5 text-[11px]">
               <button data-action="compose" class="action-pill px-2 py-0.5 rounded bg-slate-800 text-white" data-i18n="comp.new">Nowa</button>
@@ -224,6 +226,14 @@
           <button id="btn-filter-new" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100" data-i18n="rules.newFilter">＋ Nowy filtr</button>
         </div>
         <ul id="filter-list" class="space-y-2 text-xs max-h-[45vh] overflow-y-auto"></ul>
+      </section>
+      <section class="mb-3 bg-white border border-slate-200 rounded-lg p-3" data-i18n-aria="qt.title" aria-label="Szybkie szablony">
+        <div class="flex items-center justify-between mb-1">
+          <h3 class="text-xs font-semibold text-slate-800" data-i18n="qt.title">Szybkie szablony</h3>
+          <button id="btn-quick-new" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100" data-i18n="qt.new">＋ Szybki szablon</button>
+        </div>
+        <p class="text-[11px] text-slate-500 mb-2" data-i18n="qt.desc">Wpisz nazwę w treści i naciśnij ⌃Spacja albo wybierz z listy w kompozytorze.</p>
+        <ul id="quick-list" class="space-y-2 text-xs max-h-[30vh] overflow-y-auto"></ul>
       </section>
       <textarea id="rules-editor" spellcheck="false"
         class="flex-1 w-full mono text-xs bg-slate-900 text-emerald-300 p-4 rounded-lg border border-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"></textarea>

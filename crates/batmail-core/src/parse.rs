@@ -37,6 +37,8 @@ pub struct ParsedMessage {
     pub has_attachments: bool,
     pub attachments_state: String,
     pub attachments: Vec<ParsedAttachment>,
+    /// Sent by a machine (auto-reply, mailing list, bulk mail): Sorting Office never answers it.
+    pub automated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -150,7 +152,34 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
         has_attachments,
         attachments_state,
         attachments,
+        automated: is_automated(&msg),
     })
+}
+
+/// RFC 3834 `Auto-Submitted`, `Precedence: bulk/list/junk`, mailing-list and auto-reply headers.
+fn is_automated(msg: &mail_parser::Message<'_>) -> bool {
+    let headers = msg.headers();
+    let raw = |name: &str| {
+        headers
+            .value(name)
+            .and_then(|v| v.as_text().map(|t| t.trim().to_ascii_lowercase()))
+    };
+    if raw("Auto-Submitted").is_some_and(|v| !v.starts_with("no")) {
+        return true;
+    }
+    if raw("Precedence").is_some_and(|v| ["bulk", "list", "junk"].iter().any(|p| v.starts_with(p)))
+    {
+        return true;
+    }
+    [
+        "List-Id",
+        "List-Unsubscribe",
+        "X-Autoreply",
+        "X-Autorespond",
+        "X-Auto-Response-Suppress",
+    ]
+    .iter()
+    .any(|h| headers.contains(*h))
 }
 
 #[cfg(test)]
@@ -173,6 +202,21 @@ mod tests {
         assert_eq!(m.date_ts, 1_797_681_600);
         assert!(m.body_text.contains("Wycena w załączeniu."));
         assert_eq!(m.snippet(), "Dzień dobry, Wycena w załączeniu.");
+    }
+
+    #[test]
+    fn recognises_automated_mail() {
+        assert!(!parse_message(RAW.as_bytes()).unwrap().automated);
+        for h in [
+            "Auto-Submitted: auto-replied",
+            "Precedence: bulk",
+            "List-Id: <l.example.org>",
+        ] {
+            let raw = format!("{h}\r\n{RAW}");
+            assert!(parse_message(raw.as_bytes()).unwrap().automated, "{h}");
+        }
+        let raw = format!("Auto-Submitted: no\r\n{RAW}");
+        assert!(!parse_message(raw.as_bytes()).unwrap().automated);
     }
 
     #[test]

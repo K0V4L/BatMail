@@ -2,7 +2,8 @@ import "./styles.css";
 import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
 import { withSignature } from "./lib/compose";
-import { backend, backups, gmail, mailAccounts, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
+import { backend, backups, gmail, mailAccounts, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
+import { chooseTemplate, quickTemplateAt, quickTemplateMap, type TemplateSource } from "./lib/template-choice";
 import { aliasId, domainOf, parsePort, portForSecurity, summarize, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
 import { applySettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountFilterEditor, newFilter } from "./filter-editor";
@@ -20,7 +21,7 @@ import { deleteLocalMessage } from "./lib/delete-message";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
-  AccountInfo, AttachmentInfo, AttachmentList, DeliveryResult,
+  AccountInfo, Approved, AttachmentInfo, AttachmentList, DeliveryResult, EventReport, FilterCategory, QuickTemplate,
   ComposeAction, Contact, FilterDef, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage,
 } from "./lib/types";
 
@@ -151,12 +152,12 @@ const nowParts = () => {
   };
 };
 
-/** Fills the body from the template of `action`, puts the caret at %Cursor and refreshes the signature. */
-async function applyTemplate(action: ComposeAction, parent: StoredMessage | null): Promise<void> {
+/** Values for %Macros in the composer: the message being written and the one it answers. */
+function composeContext(parent: StoredMessage | null): MacroContext {
   const alias = config.aliases[input("comp-from").value];
   const to = splitRecipients(input("comp-to").value)[0] ?? "";
   const toAddr = emailOnly(to);
-  const ctx: MacroContext = {
+  return {
     original: parent && {
       from_name: parent.from_name || parent.from_email,
       from_addr: parent.from_email,
@@ -165,6 +166,8 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
       time: new Date(parent.date_ts * 1000).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }),
       message_id: parent.rfc_message_id,
       body: parent.body_text,
+      to: parent.to.join(", "),
+      cc: parent.cc.join(", "),
     },
     from_name: alias?.name ?? "",
     from_addr: alias?.email ?? "",
@@ -172,9 +175,29 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
     to_addr: toAddr,
     subject: input("comp-subject").value,
     ...nowParts(),
+    quick_templates: quickTemplateMap(config.quick_templates),
   };
-  const template =
-    config.alias_templates?.[input("comp-from").value]?.[action] ?? config.templates?.[action] ?? `%Cursor\n\n${SIGNATURE_MARKER}`;
+}
+
+function templateSourceLabel(source: TemplateSource): string {
+  switch (source.kind) {
+    case "contact": return t("tpl.src.contact", { key: source.key ?? "" });
+    case "folder": return t("tpl.src.folder", { key: labelName(source.key ?? "") });
+    case "alias": return t("tpl.src.alias");
+    default: return t("tpl.src.global");
+  }
+}
+
+/** Fills the body from the template of `action`, puts the caret at %Cursor and refreshes the signature. */
+async function applyTemplate(action: ComposeAction, parent: StoredMessage | null): Promise<void> {
+  const ctx = composeContext(parent);
+  // Like The Bat!: the contact's template, then the folder's, the account's and the global one.
+  const { template, source } = chooseTemplate(config, action, {
+    aliasId: input("comp-from").value,
+    folder: state.activeLabel,
+    recipients: splitRecipients(input("comp-to").value),
+  });
+  $("comp-template-source").textContent = t("comp.templateFrom", { source: templateSourceLabel(source) });
   const { text, cursor } = await expandTemplate(template, ctx);
   const body = $<HTMLTextAreaElement>("comp-body");
   body.value = text;
@@ -290,6 +313,7 @@ async function sendMessage(): Promise<void> {
     });
     const result = await composeSender.send(snapshot);
     $("comp-status").textContent = deliveryStatus(result);
+    if (result.status === "sent" && parent) void sortingEvent("replied", [parent.id]);
   } catch (e) {
     const message = e instanceof DuplicateDeliveryError ? t("comp.duplicate") : String(e instanceof Error ? e.message : e);
     $("comp-status").textContent = t("comp.error", { e: message });
@@ -633,6 +657,7 @@ async function selectMessage(id: number): Promise<void> {
   state.current = selected;
   if (state.current && !state.current.seen) {
     await backend.setMessageSeen(id, true);
+    void sortingEvent("read", [id]);
     if (state.selectedId !== id) return;
     state.current.seen = true;
     const row = state.rows.find((r) => r.id === id);
@@ -794,6 +819,8 @@ $("folder-tree").addEventListener("click", (e) => {
   if (account) {
     void (async () => {
       await backend.setActiveAccount(Number(account));
+      // Mail fetched for this account while another one was shown has not been filtered yet.
+      void sortingEvent("incoming");
       await followAccount(Number(account));
       await selectLabel("INBOX");
     })();
@@ -1033,11 +1060,125 @@ $("btn-add-contact").addEventListener("click", () => {
 
 // ----- Sorting Office list -----
 
+let approvedPaths: Approved = { folders: [], programs: [] };
+const refreshApproved = async () => { approvedPaths = await sortingOffice.approved().catch(() => approvedPaths); };
 const filterEditor = mountFilterEditor($("filter-list"), () => (config.filters ??= []) as FilterDef[], () => {
   saveConfig();
   $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
+}, {
+  approved: () => approvedPaths,
+  pickFolder: async () => { const p = await sortingOffice.pickFolder(); await refreshApproved(); return p; },
+  pickProgram: async () => { const p = await sortingOffice.pickProgram(); await refreshApproved(); return p; },
 });
-const renderFilterList = () => filterEditor.render();
+const renderFilterList = () => { filterEditor.render(); renderQuickList(); renderQuickSelect(); };
+void refreshApproved().then(() => { if (state.activeTab === "rules") filterEditor.render(); });
+
+// ----- Sorting Office events (new mail, read, replied) -----
+
+/** Events run one after another, so a message is never handled by two runs at once. */
+let sortingChain: Promise<unknown> = Promise.resolve();
+function sortingSeq(event: FilterCategory, ids: number[]): Promise<EventReport | null> {
+  const run = sortingChain.catch(() => undefined).then(() =>
+    sortingOffice.event(config.filters ?? [], event, ids, [...ownEmails()], config.templates?.forward ?? ""));
+  sortingChain = run;
+  return run;
+}
+
+function describeEvent(r: EventReport): string {
+  return r.errors.length ? t("so.errors", { errors: r.errors.join("; ") }) : t("so.report", { changed: r.changed, sent: r.sent, files: r.files, programs: r.programs, captured: r.captured, skipped: r.skipped });
+}
+
+/** Runs the filters of `event`; says what happened only when something did. */
+async function sortingEvent(event: FilterCategory, ids: number[] = []): Promise<EventReport | null> {
+  try {
+    const r = await sortingSeq(event, ids);
+    if (!r) return null;
+    const acted = r.changed + r.sent + r.files + r.programs + r.captured + r.skipped > 0;
+    if (r.errors.length || acted) mailStatus(describeEvent(r), r.errors.length > 0);
+    if (r.changed > 0) await Promise.all([renderFolders(), refreshList()]);
+    return r;
+  } catch (e) {
+    mailStatus(t("so.errors", { errors: String(e instanceof Error ? e.message : e) }), true);
+    return null;
+  }
+}
+
+// ----- Quick Templates -----
+
+const quickList = (): QuickTemplate[] => (config.quick_templates ??= []);
+function quickChanged(rerender: boolean): void {
+  saveConfig();
+  $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
+  renderQuickSelect();
+  if (rerender) renderQuickList();
+}
+function renderQuickList(): void {
+  const list = config.quick_templates ?? [];
+  $("quick-list").innerHTML = list.map((q, i) => html`<li class="border border-slate-200 rounded-lg p-2 space-y-1">
+    <div class="flex items-center gap-2">
+      <input type="text" value="${q.name}" placeholder="${t("qt.name")}" aria-label="${t("qt.name")}" data-q="${i}" data-qk="name" class="w-40 font-semibold bg-white border border-slate-300 rounded px-2 py-1" />
+      <span class="flex-1"></span>
+      <button type="button" data-q-del="${i}" aria-label="${t("qt.delete")}" class="px-1.5 text-slate-400 hover:text-red-600">🗑</button>
+    </div>
+    <textarea rows="2" placeholder="${t("qt.text")}" aria-label="${t("qt.text")}" data-q="${i}" data-qk="text" class="w-full mono bg-white border border-slate-300 rounded px-2 py-1">${q.text}</textarea>
+  </li>`.value).join("") || `<li class="text-slate-400">${t("qt.none")}</li>`;
+}
+function renderQuickSelect(): void {
+  const names = (config.quick_templates ?? []).map((q) => q.name.trim()).filter((n) => n);
+  const sel = $<HTMLSelectElement>("comp-quick");
+  sel.innerHTML = html`<option value="">${t("qt.insert")}</option>${names.map((n) => html`<option value="${n}">${n}</option>`)}`.value;
+  sel.classList.toggle("hidden", names.length === 0);
+}
+$("quick-list").addEventListener("input", (e) => {
+  const el = e.target as HTMLInputElement | HTMLTextAreaElement;
+  const q = quickList()[Number(el.dataset.q)];
+  if (!q || !el.dataset.qk) return;
+  if (el.dataset.qk === "name") q.name = el.value; else q.text = el.value;
+  quickChanged(false);
+});
+$("quick-list").addEventListener("click", (e) => {
+  const del = (e.target as HTMLElement).closest<HTMLElement>("[data-q-del]");
+  if (!del) return;
+  quickList().splice(Number(del.dataset.qDel), 1);
+  quickChanged(true);
+});
+$("btn-quick-new").addEventListener("click", () => {
+  const list = quickList();
+  let n = list.length + 1;
+  while (list.some((q) => q.name === `${t("qt.newName")}${n}`)) n++;
+  list.push({ name: `${t("qt.newName")}${n}`, text: "" });
+  quickChanged(true);
+});
+
+/** Replaces `[start, end)` of the body with the expanded Quick Template and puts the caret at its %Cursor. */
+async function insertQuickTemplate(q: QuickTemplate, start: number, end: number): Promise<void> {
+  const body = $<HTMLTextAreaElement>("comp-body");
+  const { text, cursor } = await expandTemplate(q.text, composeContext(state.parent));
+  const clean = text.split(SIGNATURE_MARKER).join("");
+  body.setRangeText(clean, start, end, "end");
+  if (cursor !== null) {
+    const at = start + [...clean].slice(0, cursor).join("").length;
+    body.setSelectionRange(at, at);
+  }
+  body.focus();
+}
+$<HTMLSelectElement>("comp-quick").addEventListener("change", (e) => {
+  const sel = e.target as HTMLSelectElement;
+  const q = (config.quick_templates ?? []).find((x) => x.name.trim() === sel.value);
+  sel.value = "";
+  if (!q) return;
+  const body = $<HTMLTextAreaElement>("comp-body");
+  void insertQuickTemplate(q, body.selectionStart, body.selectionEnd);
+});
+// ⌃Space after a Quick Template's name expands it in place, as in The Bat!.
+$("comp-body").addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey && (e.code === "Space" || e.key === " "))) return;
+  const body = e.target as HTMLTextAreaElement;
+  const found = quickTemplateAt(body.value, body.selectionStart, config.quick_templates);
+  if (!found) return;
+  e.preventDefault();
+  void insertQuickTemplate(found.template, found.start, body.selectionStart);
+});
 $("btn-filter-new").addEventListener("click", () => {
   const list = (config.filters ??= []) as FilterDef[];
   list.push(newFilter(list));
@@ -1059,9 +1200,10 @@ input("import-file").addEventListener("change", () => {
         const r = await backend.importMail(new Uint8Array(await f.arrayBuffer()), "Import");
         added += r.added; dup += r.duplicates; skipped += r.skipped;
       }
-      // "On receive": freshly imported mail goes through Sorting Office right away.
-      const fr = await backend.runFilters(config.filters ?? []);
-      status.textContent = t("import.done", { added, dup, skipped, changed: fr.changed });
+      // "On receive": freshly imported mail goes through the incoming filters right away
+      // (local actions only: imported mail is never forwarded or answered).
+      const fr = await sortingEvent("incoming");
+      status.textContent = t("import.done", { added, dup, skipped, changed: fr?.changed ?? 0 });
       await selectLabel("Import");
     } catch (e) {
       status.textContent = String(e instanceof Error ? e.message : e);
@@ -1108,7 +1250,9 @@ $("btn-run-filters").addEventListener("click", () => {
     const out = $("filters-result");
     try {
       const r = await backend.runFilters(config.filters ?? []);
-      out.textContent = t("rules.result", { processed: r.processed, changed: r.changed });
+      out.textContent = r.skipped_effects
+        ? t("rules.resultSkipped", { processed: r.processed, changed: r.changed, skipped: r.skipped_effects })
+        : t("rules.result", { processed: r.processed, changed: r.changed });
       await Promise.all([renderFolders(), refreshList()]);
     } catch (e) {
       out.textContent = String(e instanceof Error ? e.message : e);
@@ -1339,6 +1483,7 @@ const syncMail = singleFlight(async () => {
   const r = await gmail.sync();
   await renderFolders();
   await refreshList();
+  if (r.added > 0) await sortingEvent("incoming");
   return r;
 });
 
@@ -1372,6 +1517,8 @@ async function getNewMail(quiet = false): Promise<void> {
     if (errors.length) mailStatus(t("mc.error", { msg: errors.join("; ") }), true);
     else if (added > 0) mailStatus(t("mc.new", { n: added, time: clock() }));
     else if (!quiet) mailStatus(t("mc.none", { time: clock() }));
+    // New mail goes through the incoming and outgoing filters (each message once).
+    if (added > 0) await sortingEvent("incoming");
   } catch (e) {
     mailStatus(t("mc.error", { msg: String(e instanceof Error ? e.message : e) }), true);
   } finally {

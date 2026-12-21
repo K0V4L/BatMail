@@ -5,6 +5,7 @@ import { resolveSignatureLocal } from "./signatures";
 import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
 import type { AccountSync, MailAccount, MailAccountView, Preset, TestResult } from "./accounts";
 import type {
+  Approved, EventReport, FilterCategory,
   AccountInfo, AttachmentList, ComposeContext, Contact, DeliveryResult, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
 
@@ -98,6 +99,17 @@ export const mailAccounts = {
     isTauri() ? invoke("mail_account_test", { account, password }) : noGmail(),
   /** Gmail (when connected) and every other account; one result per account. */
   syncAll: (): Promise<AccountSync[]> => (isTauri() ? invoke("sync_all_accounts") : Promise.resolve([])),
+};
+
+/** Sorting Office events and the folders/programs its filters may use (app only; in a browser nothing runs). */
+export const sortingOffice = {
+  event: (filters: unknown[], event: FilterCategory, ids: number[], own: string[], forwardTemplate: string): Promise<EventReport | null> =>
+    isTauri()
+      ? invoke("filter_event", { filters, event, ids, own, forwardTemplate, tzOffsetMinutes: -new Date().getTimezoneOffset() })
+      : Promise.resolve(null),
+  approved: (): Promise<Approved> => (isTauri() ? invoke("sorting_approved") : Promise.resolve({ folders: [], programs: [] })),
+  pickFolder: (): Promise<string | null> => (isTauri() ? invoke("sorting_pick_folder") : Promise.reject(new Error(t("be.onlyAppFilters")))),
+  pickProgram: (): Promise<string | null> => (isTauri() ? invoke("sorting_pick_program") : Promise.reject(new Error(t("be.onlyAppFilters")))),
 };
 
 export interface BackupInfo { created_at: number; app_version: string; accounts: number; messages: number; contacts: number }

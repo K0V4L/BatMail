@@ -453,6 +453,7 @@ mod tests {
                 Action::MarkRead,
             ],
             stop: false,
+            category: Default::default(),
         };
         let r = store
             .run_filters(acc, std::slice::from_ref(&clients))

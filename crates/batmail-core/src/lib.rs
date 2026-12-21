@@ -11,6 +11,7 @@ pub mod parse;
 pub mod providers;
 pub mod signatures;
 pub mod smtp;
+pub mod sorting;
 pub mod store;
 pub mod sync;
 pub mod templates;

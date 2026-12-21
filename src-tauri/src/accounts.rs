@@ -517,6 +517,7 @@ mod tests {
             in_reply_to: None,
             references: Vec::new(),
             attachments: Vec::new(),
+            ..Default::default()
         };
         assert!(send(&d, id, draft).err().unwrap().contains("nadawcy"));
         assert!(store.delivery_states(id).unwrap().is_empty());

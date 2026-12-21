@@ -17,7 +17,7 @@ use lettre::{
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Draft {
     pub from_name: String,
     pub from_email: String,
@@ -29,6 +29,28 @@ pub struct Draft {
     pub references: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<OutgoingAttachment>,
+    /// Reply-To (a Sorting Office redirect points replies at the original sender).
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    /// RFC 3834 `Auto-Submitted` value, e.g. `auto-replied` for Sorting Office auto-replies.
+    #[serde(default)]
+    pub auto_submitted: Option<String>,
+}
+
+/// `Auto-Submitted` header (RFC 3834), so other robots do not answer our automatic mail.
+#[derive(Clone)]
+struct AutoSubmitted(String);
+
+impl lettre::message::header::Header for AutoSubmitted {
+    fn name() -> lettre::message::header::HeaderName {
+        lettre::message::header::HeaderName::new_from_ascii_str("Auto-Submitted")
+    }
+    fn parse(s: &str) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(Self(s.to_string()))
+    }
+    fn display(&self) -> lettre::message::header::HeaderValue {
+        lettre::message::header::HeaderValue::new(Self::name(), self.0.clone())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,6 +84,11 @@ pub fn prepare(draft: Draft) -> Result<Delivery> {
         || draft.to.iter().any(|v| !header_safe(v))
         || draft.in_reply_to.iter().any(|v| !header_safe(v))
         || draft.references.iter().any(|v| !header_safe(v))
+        || draft.reply_to.iter().any(|v| !header_safe(v))
+        || draft
+            .auto_submitted
+            .iter()
+            .any(|v| !header_safe(v) || !v.is_ascii())
     {
         return Err(invalid("nagłówek zawiera niedozwolone znaki"));
     }
@@ -78,6 +105,12 @@ pub fn prepare(draft: Draft) -> Result<Delivery> {
         let mailbox: Mailbox = recipient.parse().map_err(invalid)?;
         to.push(mailbox.email.to_string());
         builder = builder.to(mailbox);
+    }
+    if let Some(reply_to) = draft.reply_to.filter(|s| !s.trim().is_empty()) {
+        builder = builder.reply_to(reply_to.parse().map_err(invalid)?);
+    }
+    if let Some(value) = draft.auto_submitted.filter(|s| !s.is_empty()) {
+        builder = builder.header(AutoSubmitted(value));
     }
     if let Some(id) = draft.in_reply_to.filter(|s| !s.is_empty()) {
         let mut refs: Vec<_> = draft.references.into_iter().filter(|r| r != &id).collect();
@@ -243,6 +276,7 @@ mod tests {
             in_reply_to: Some("<parent@example.org>".into()),
             references: vec!["<old@example.org>".into(), "<parent@example.org>".into()],
             attachments: vec![],
+            ..Default::default()
         }
     }
 
