@@ -127,7 +127,7 @@ pub struct GmailStatus {
     has_secret: bool,
     pub(crate) email: String,
     pub(crate) connected: bool,
-    mark_seen_on_server: bool,
+    pub(crate) mark_seen_on_server: bool,
 }
 
 pub fn status(dir: &Path) -> GmailStatus {
@@ -276,6 +276,12 @@ pub struct SyncSummary {
     pub(crate) refreshed: u32,
     pub(crate) skipped: u32,
     pub(crate) marked_seen: u32,
+    /// Changes made here (read, star, deleting) that reached Gmail.
+    pub(crate) pushed: u32,
+    /// Local copies removed because the message was deleted or trashed on Gmail.
+    pub(crate) removed: u32,
+    /// Changes Gmail did not accept; they stay queued for the next sync.
+    pub(crate) push_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -497,7 +503,46 @@ pub fn sync(dir: &Path) -> Result<SyncSummary, String> {
         refreshed: report.refreshed,
         skipped: report.skipped_unparsable,
         marked_seen: report.marked_seen,
+        pushed: report.pushed,
+        removed: report.removed,
+        push_error: report.push_error,
     })
+}
+
+/// Sends the changes made here (read, star, moving to Trash) to Gmail right away, without
+/// downloading. What cannot be sent stays queued for the next sync.
+pub fn push(dir: &Path) -> Result<u32, String> {
+    let _guard = lock_sync()?;
+    let s = load(dir);
+    if s.email.is_empty() {
+        return Err("Konto Gmail nie jest połączone".into());
+    }
+    let mut store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
+    let account = store
+        .ensure_account(&s.email, "")
+        .map_err(|e| e.to_string())?;
+    if store
+        .folders_with_changes(account)
+        .map_err(|e| e.to_string())?
+        .is_empty()
+    {
+        return Ok(0);
+    }
+    let refresh =
+        secret::load(dir, &s.email).ok_or("Brak tokenu w Pęku kluczy; połącz konto ponownie")?;
+    let tokens =
+        oauth::refresh(&UreqHttp, &client_config(&s), &refresh).map_err(|e| e.to_string())?;
+    let mut client =
+        imap::connect_gmail(&s.email, &tokens.access_token).map_err(|e| e.to_string())?;
+    let folder = client.find_all_mail_folder().map_err(|e| e.to_string())?;
+    let (pushed, error) =
+        batmail_core::sync::push_folder(&mut store, &mut client, account, &folder)
+            .map_err(|e| e.to_string())?;
+    let _ = client.logout();
+    match error {
+        Some(e) => Err(e),
+        None => Ok(pushed),
+    }
 }
 
 #[cfg(test)]
