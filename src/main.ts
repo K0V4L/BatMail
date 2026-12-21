@@ -1,7 +1,9 @@
 import "./styles.css";
+import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
 import { withSignature } from "./lib/compose";
-import { backend, backups, gmail, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
+import { backend, backups, gmail, mailAccounts, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
+import { aliasId, domainOf, parsePort, portForSecurity, summarize, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
 import { applySettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountFilterEditor, newFilter } from "./filter-editor";
 import { html } from "./lib/html";
@@ -69,7 +71,7 @@ const input = (id: string) => $<HTMLInputElement>(id);
 const ownEmails = () => new Set(Object.values(config.aliases).map((a) => a.email.toLowerCase()));
 const emailOnly = (addr: string) => (addr.match(/<([^>]+)>/)?.[1] ?? addr).trim();
 
-const SYSTEM_LABELS = new Set(["INBOX", "SENT", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS"]);
+const SYSTEM_LABELS = new Set(["INBOX", "SENT", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "DRAFT", "SPAM", "TRASH"]);
 const labelName = (l: string) => (SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
 /** System folders first, user labels after, like the folder tree of The Bat!. */
 const LABEL_ORDER = ["INBOX", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "SENT"];
@@ -298,6 +300,24 @@ async function sendMessage(): Promise<void> {
 
 // ---------- folder tree, message table, preview ----------
 
+/** Adds (or renames) an account's identity in the sidebar list and the composer's From. */
+function addIdentity(id: string, email: string, name: string): void {
+  config.aliases[id] = { email, name };
+  for (const selectId of ["sidebar-alias", "comp-from"]) {
+    const select = $<HTMLSelectElement>(selectId);
+    let option = Array.from(select.options).find((o) => o.value === id);
+    if (!option) { option = new Option("", id); select.add(option); }
+    option.textContent = email;
+  }
+}
+
+function removeIdentity(id: string): void {
+  delete config.aliases[id];
+  for (const selectId of ["sidebar-alias", "comp-from"]) {
+    Array.from($<HTMLSelectElement>(selectId).options).find((o) => o.value === id)?.remove();
+  }
+}
+
 async function renderFolders(): Promise<void> {
   const labels = await backend.listLabels();
   const rank = (l: LabelInfo) => { const i = LABEL_ORDER.indexOf(l.label); return i < 0 ? LABEL_ORDER.length : i; };
@@ -319,7 +339,8 @@ async function renderFolders(): Promise<void> {
       option.textContent = gmailStatus.email;
     }
   }
-  const icon = (l: string) => (l === "INBOX" ? "📥" : l === "SENT" ? "📤" : l === "STARRED" ? "⭐" : l === "UNREAD" ? "✉️" : l === "PARKED" ? "🅿️" : l === "ATTACHMENTS" ? "📎" : "📁");
+  for (const a of await mailAccounts.list().catch((): MailAccountView[] => [])) addIdentity(aliasId(a.email), a.email, a.name);
+  const icon = (l: string) => (l === "INBOX" ? "📥" : l === "SENT" ? "📤" : l === "STARRED" ? "⭐" : l === "UNREAD" ? "✉️" : l === "PARKED" ? "🅿️" : l === "ATTACHMENTS" ? "📎" : l === "DRAFT" ? "📝" : l === "SPAM" ? "🚫" : l === "TRASH" ? "🗑️" : "📁");
   const accountRow = (a: AccountInfo) => a.id === activeId
     ? html`<button data-account="${a.id}" class="w-full flex items-center px-2 py-1 font-semibold text-slate-900"><span class="flex-1 truncate text-left">▾ ${a.email}</span><span class="w-14 text-right">${sum.unread}</span><span class="w-14 text-right">${sum.total}</span></button>`.value
     : html`<button data-account="${a.id}" class="w-full flex items-center px-2 py-1 text-slate-500 hover:bg-slate-200/60"><span class="flex-1 truncate text-left">▸ ${a.email}</span></button>`.value;
@@ -728,12 +749,14 @@ async function followAccount(id: number): Promise<void> {
   const selected = (await backend.listAccounts()).find((a) => a.id === id);
   if (!selected) return;
   const connected = await gmail.status();
-  const aliasId = connected.connected && selected.email.toLowerCase() === connected.email.toLowerCase()
+  const own = aliasId(selected.email);
+  const identity = connected.connected && selected.email.toLowerCase() === connected.email.toLowerCase()
     ? "__gmail_account"
+    : config.aliases[own] ? own
     : Object.entries(config.aliases).find(([, a]) => a.email.toLowerCase() === selected.email.toLowerCase())?.[0];
-  if (!aliasId) return;
-  input("sidebar-alias").value = aliasId;
-  input("comp-from").value = aliasId;
+  if (!identity) return;
+  input("sidebar-alias").value = identity;
+  input("comp-from").value = identity;
   await updateComposerPreview();
 }
 
@@ -746,17 +769,13 @@ async function deleteAccount(id: number): Promise<void> {
   if (!account) return;
   const st = await gmail.status();
   const isGmail = !!st.email && st.email.toLowerCase() === account.email.toLowerCase();
-  const extra = account.email === DEMO_EMAIL ? t("acc.deleteDemo") : isGmail ? t("acc.deleteGmail") : "";
+  const isImap = (await mailAccounts.list()).some((a) => a.email.toLowerCase() === account.email.toLowerCase());
+  const extra = account.email === DEMO_EMAIL ? t("acc.deleteDemo") : isGmail ? t("acc.deleteGmail") : isImap ? t("acc.deleteImap") : "";
   if (!window.confirm(t("acc.deleteConfirm", { email: account.email, extra }))) return;
   try {
     const active = await backend.deleteAccount(id);
-    if (isGmail) {
-      delete config.aliases["__gmail_account"];
-      for (const selectId of ["sidebar-alias", "comp-from"]) {
-        const select = $<HTMLSelectElement>(selectId);
-        Array.from(select.options).find((o) => o.value === "__gmail_account")?.remove();
-      }
-    }
+    if (isGmail) removeIdentity("__gmail_account");
+    if (isImap) removeIdentity(aliasId(account.email));
     await followAccount(active);
     await selectLabel("INBOX");
     if (state.activeTab === "accounts") await renderAccounts();
@@ -1140,6 +1159,8 @@ mountMenus($("menubar"), {
     { label: t("m.folderColorNone"), run: () => setFolderColor(state.activeLabel, null) },
   ],
   account: () => [
+    { label: t("m.newAccount"), run: () => void openAccountWizard() },
+    { label: t("m.accountProps"), run: () => void activeImapEmail().then((e) => (e ? openAccountWizard(e) : switchTab("accounts"))) },
     { label: t("m.getMail"), hint: "F2", run: () => void getNewMail() },
     { label: t("m.deleteAccount"), run: () => void backend.activeAccount().then(deleteAccount) },
     { sep: true, label: "" },
@@ -1249,10 +1270,12 @@ async function renderAccounts(): Promise<void> {
   input("gm-mark-seen").checked = st.mark_seen_on_server;
   gmStatus(st.connected ? t("acc.connectedAs", { email: st.email }) : t("acc.notConnected"));
   const accounts = await backend.listAccounts();
+  const imap = new Set((await mailAccounts.list()).map((a) => a.email.toLowerCase()));
   $("acc-list").innerHTML = accounts.length
     ? accounts.map((a) => html`<li class="flex items-center gap-2 bg-white border border-slate-200 rounded px-2 py-1.5">
         <span class="flex-1 truncate mono">${a.email}</span>
         ${a.email === DEMO_EMAIL ? html`<span class="text-slate-400">${t("acc.demo")}</span>` : ""}
+        ${imap.has(a.email.toLowerCase()) ? html`<span class="text-slate-400">IMAP</span><button data-edit-account="${a.email}" class="px-2 py-0.5 rounded border border-slate-300 hover:bg-slate-100">${t("ma.edit")}</button>` : ""}
         <button data-delete-account="${a.id}" class="px-2 py-0.5 rounded border border-red-300 text-red-700 hover:bg-red-50">${t("acc.delete")}</button>
       </li>`.value).join("")
     : html`<li class="text-slate-500">${t("acc.none")}</li>`.value;
@@ -1261,6 +1284,8 @@ async function renderAccounts(): Promise<void> {
 $("acc-list").addEventListener("click", (e) => {
   const id = (e.target as HTMLElement).closest<HTMLElement>("[data-delete-account]")?.dataset.deleteAccount;
   if (id) void deleteAccount(Number(id));
+  const edit = (e.target as HTMLElement).closest<HTMLElement>("[data-edit-account]")?.dataset.editAccount;
+  if (edit) void openAccountWizard(edit);
 });
 
 /** Runs a slow Gmail action with the buttons disabled and any error shown in the status line. */
@@ -1324,19 +1349,28 @@ function mailStatus(text: string, bad = false): void {
   el.className = `text-[11px] truncate ml-2 ${bad ? "text-red-400" : "text-slate-500"}`;
 }
 
+/** Every account at once (Gmail and IMAP), one run at a time; the tree and list are redrawn. */
+const syncAllMail = singleFlight(async () => {
+  const r = await mailAccounts.syncAll();
+  await renderFolders();
+  await refreshList();
+  return r;
+});
+
 /** `quiet`: the periodic check says nothing when there is no account and shows only new mail or errors. */
 async function getNewMail(quiet = false): Promise<void> {
-  const st = await gmail.status().catch(() => null);
-  if (!st?.connected) {
-    if (!quiet) mailStatus(t("mc.notConnected"), true);
-    return;
-  }
   const btn = $<HTMLButtonElement>("btn-get-mail");
   btn.disabled = true;
   if (!quiet) mailStatus(t("mc.checking"));
   try {
-    const r = await syncMail();
-    if (r.added > 0) mailStatus(t("mc.new", { n: r.added, time: clock() }));
+    const results = await syncAllMail();
+    if (!results.length) {
+      if (!quiet) mailStatus(t("mc.notConnected"), true);
+      return;
+    }
+    const { added, errors } = summarize(results);
+    if (errors.length) mailStatus(t("mc.error", { msg: errors.join("; ") }), true);
+    else if (added > 0) mailStatus(t("mc.new", { n: added, time: clock() }));
     else if (!quiet) mailStatus(t("mc.none", { time: clock() }));
   } catch (e) {
     mailStatus(t("mc.error", { msg: String(e instanceof Error ? e.message : e) }), true);
@@ -1361,6 +1395,153 @@ renderIntervalSelect();
 mailTimer.restart(checkInterval());
 // Like The Bat!'s "check mail at startup": a quiet check shortly after the window opens.
 setTimeout(() => void getNewMail(true), 3000);
+
+// ---------- Account > New… (IMAP/SMTP accounts with a password) ----------
+
+/** Address of the account shown in the tree when it is an IMAP account, else null. */
+async function activeImapEmail(): Promise<string | null> {
+  const id = await backend.activeAccount();
+  const email = (await backend.listAccounts()).find((a) => a.id === id)?.email.toLowerCase();
+  return (await mailAccounts.list()).find((a) => a.email.toLowerCase() === email)?.email ?? null;
+}
+
+const wizard = { editing: null as string | null, lastDomain: "", busy: false };
+const sel = (id: string) => $<HTMLSelectElement>(id);
+
+function wizardStatus(text: string, bad = false): void {
+  const el = $("ma-status");
+  el.textContent = text;
+  el.className = `whitespace-pre-line ${bad ? "text-red-600" : "text-slate-500"}`;
+}
+
+function readWizard(): MailAccount {
+  const port = (id: string) => {
+    const p = parsePort(input(id).value);
+    if (!p) throw new Error(t("ma.badPort"));
+    return p;
+  };
+  return {
+    email: input("ma-email").value.trim(),
+    name: input("ma-name").value.trim(),
+    username: input("ma-username").value.trim(),
+    imap_host: input("ma-imap-host").value.trim(),
+    imap_port: port("ma-imap-port"),
+    imap_security: sel("ma-imap-security").value as Security,
+    smtp_host: input("ma-smtp-host").value.trim(),
+    smtp_port: port("ma-smtp-port"),
+    smtp_security: sel("ma-smtp-security").value as Security,
+  };
+}
+
+function fillServers(a: Pick<MailAccount, "imap_host" | "imap_port" | "imap_security" | "smtp_host" | "smtp_port" | "smtp_security">): void {
+  input("ma-imap-host").value = a.imap_host;
+  input("ma-imap-port").value = String(a.imap_port);
+  sel("ma-imap-security").value = a.imap_security;
+  input("ma-smtp-host").value = a.smtp_host;
+  input("ma-smtp-port").value = String(a.smtp_port);
+  sel("ma-smtp-security").value = a.smtp_security;
+}
+
+/** Fills the servers from the address, like The Bat!'s wizard, whenever the domain changes. */
+async function applyPreset(): Promise<void> {
+  const email = input("ma-email").value;
+  const domain = domainOf(email);
+  if (wizard.editing || !domain || domain === wizard.lastDomain) return;
+  wizard.lastDomain = domain;
+  const p = await mailAccounts.preset(email);
+  if (!p || domainOf(input("ma-email").value) !== domain) return;
+  fillServers(p);
+  const notes = [p.provider ? t("ma.provider", { name: p.provider }) : "", p.note ? t(`ma.note.${p.note}` as Key) : ""].filter(Boolean);
+  $("ma-note").textContent = notes.join(" ");
+}
+
+async function openAccountWizard(email?: string): Promise<void> {
+  const existing = email ? (await mailAccounts.list()).find((a) => a.email.toLowerCase() === email.toLowerCase()) : undefined;
+  wizard.editing = existing?.email ?? null;
+  wizard.lastDomain = "";
+  $<HTMLFormElement>("ma-form").reset();
+  $("ma-title").textContent = existing ? t("ma.titleEdit", { email: existing.email }) : t("ma.titleNew");
+  $("ma-note").textContent = isTauri() ? "" : t("ma.onlyApp");
+  wizardStatus("");
+  input("ma-email").readOnly = !!existing;
+  input("ma-password").placeholder = existing?.has_password ? t("ma.passwordKeep") : "";
+  if (existing) {
+    input("ma-email").value = existing.email;
+    input("ma-name").value = existing.name;
+    input("ma-username").value = existing.username === existing.email ? "" : existing.username;
+    fillServers(existing);
+  } else {
+    fillServers({ imap_host: "", imap_port: 993, imap_security: "tls", smtp_host: "", smtp_port: 465, smtp_security: "tls" });
+  }
+  $("ma-dialog").classList.remove("hidden");
+  (existing ? input("ma-password") : input("ma-email")).focus();
+}
+
+function closeAccountWizard(): void {
+  if (wizard.busy) return;
+  $("ma-dialog").classList.add("hidden");
+}
+
+/** Runs a slow wizard step with its buttons disabled. */
+async function wizardAction(busy: string, run: () => Promise<void>): Promise<void> {
+  const buttons = ["ma-test", "ma-save", "ma-cancel"].map((id) => $<HTMLButtonElement>(id));
+  buttons.forEach((b) => (b.disabled = true));
+  wizard.busy = true;
+  wizardStatus(busy);
+  try {
+    await run();
+  } catch (e) {
+    wizardStatus(String(e instanceof Error ? e.message : e), true);
+  } finally {
+    wizard.busy = false;
+    buttons.forEach((b) => (b.disabled = false));
+  }
+}
+
+input("ma-email").addEventListener("input", () => void applyPreset());
+input("ma-email").addEventListener("change", () => void applyPreset());
+for (const kind of ["imap", "smtp"] as const) {
+  sel(`ma-${kind}-security`).addEventListener("change", () => {
+    const port = input(`ma-${kind}-port`);
+    port.value = String(portForSecurity(kind, sel(`ma-${kind}-security`).value as Security, port.value));
+  });
+}
+$("ma-cancel").addEventListener("click", closeAccountWizard);
+$("ma-dialog").addEventListener("keydown", (e) => { if (e.key === "Escape") closeAccountWizard(); });
+$("ma-new").addEventListener("click", () => void openAccountWizard());
+
+$("ma-test").addEventListener("click", () => void wizardAction(t("ma.testing"), async () => {
+  const r = await mailAccounts.test(readWizard(), input("ma-password").value);
+  const lines = [
+    r.imap_ok ? t("ma.imapOk", { n: r.imap }) : t("ma.imapBad", { e: r.imap }),
+    r.smtp_ok ? t("ma.smtpOk") : t("ma.smtpBad", { e: r.smtp }),
+  ];
+  wizardStatus(lines.join("\n"), !(r.imap_ok && r.smtp_ok));
+}));
+
+$("ma-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  void wizardAction(t("ma.saving"), async () => {
+    const account = readWizard();
+    const wasNew = !wizard.editing;
+    const id = await mailAccounts.save(account, input("ma-password").value);
+    const saved = (await mailAccounts.list()).find((a) => a.email.toLowerCase() === account.email.toLowerCase());
+    if (saved) addIdentity(aliasId(saved.email), saved.email, saved.name);
+    wizard.busy = false;
+    closeAccountWizard();
+    if (state.activeTab === "accounts") await renderAccounts();
+    if (wasNew) {
+      await backend.setActiveAccount(id);
+      await followAccount(id);
+      await selectLabel("INBOX");
+      mailStatus(t("ma.saved", { email: account.email }));
+      await getNewMail();
+    } else {
+      await renderFolders();
+      mailStatus(t("ma.updated", { email: account.email }));
+    }
+  });
+});
 
 // ---------- interface language ----------
 

@@ -57,6 +57,30 @@ pub struct SyncReport {
 
 pub const BATCH: u32 = 200;
 
+/// Thread of a message from a server without thread ids (plain IMAP): the first entry of
+/// `References` (the thread's root), else `In-Reply-To`, else the message's own Message-ID.
+/// Replies filed in other folders (Sent) land in the same thread. Always positive as i64.
+pub fn header_thread_id(msg: &crate::parse::ParsedMessage, fallback: u64) -> u64 {
+    let root = msg
+        .references
+        .iter()
+        .find(|r| !r.trim().is_empty())
+        .or(Some(&msg.in_reply_to).filter(|r| !r.trim().is_empty()))
+        .or(Some(&msg.message_id).filter(|r| !r.trim().is_empty()));
+    let Some(root) = root else { return fallback };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in root
+        .trim()
+        .trim_matches(['<', '>'])
+        .to_ascii_lowercase()
+        .bytes()
+    {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    (h & 0x7fff_ffff_ffff_ffff).max(1)
+}
+
 /// Incremental sync of one folder (Gmail: `[Gmail]/All Mail`, which holds every message once).
 /// Read-only on the server.
 pub fn sync_folder(
@@ -116,11 +140,15 @@ pub fn sync_folder_with(
             last_uid = f.meta.uid;
             match parse_message(&f.raw) {
                 Ok(parsed) => {
-                    match store.upsert_message(account_id, folder_id, &f.meta, &parsed)? {
+                    let mut meta = f.meta;
+                    if meta.gm_thrid == 0 {
+                        meta.gm_thrid = header_thread_id(&parsed, meta.gm_msgid);
+                    }
+                    match store.upsert_message(account_id, folder_id, &meta, &parsed)? {
                         Upserted::Inserted(_) => {
                             report.added += 1;
-                            if opts.mark_seen_on_server && !first_download && !f.meta.seen {
-                                to_mark.push((f.meta.uid, f.meta.gm_msgid));
+                            if opts.mark_seen_on_server && !first_download && !meta.seen {
+                                to_mark.push((meta.uid, meta.gm_msgid));
                             }
                         }
                         Upserted::Updated(_) => report.refreshed += 1,

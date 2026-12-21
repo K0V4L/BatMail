@@ -1,4 +1,5 @@
-//! Minimal IMAP client with Gmail extensions (X-GM-MSGID, X-GM-THRID, X-GM-LABELS).
+//! Minimal IMAP client with Gmail extensions (X-GM-MSGID, X-GM-THRID, X-GM-LABELS), and a plain
+//! mode for any other IMAP server (login and password, one local folder per server folder).
 //!
 //! Generic over any `Read + Write` stream: production wraps a TLS socket, tests use a scripted
 //! in-memory stream. Implements `MailServer`, so `sync_folder` works unchanged.
@@ -9,6 +10,7 @@ use crate::{
     Error, Result,
 };
 use base64::Engine;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 
 fn err(msg: impl Into<String>) -> Error {
@@ -284,6 +286,55 @@ fn map_label(l: &str) -> Option<String> {
     }
 }
 
+/// Stable id of a message in a plain IMAP account: the folder name's hash in the high bits and
+/// the UID in the low ones, so each (folder, UID) is one local message. Always positive as i64.
+pub fn synthetic_msgid(folder: &str, uid: u32) -> u64 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in folder.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    (((h & 0x7fff_ffff) as u64) << 32) | uid as u64
+}
+
+/// Plain IMAP: the local label of a server folder from its LIST attributes (RFC 6154 special use).
+fn special_label(name: &str, attrs: &[String]) -> String {
+    let has = |a: &str| attrs.iter().any(|x| x.eq_ignore_ascii_case(a));
+    if name.eq_ignore_ascii_case("INBOX") {
+        "INBOX".into()
+    } else if has("\\Sent") {
+        "SENT".into()
+    } else if has("\\Drafts") {
+        "DRAFT".into()
+    } else if has("\\Junk") {
+        "SPAM".into()
+    } else if has("\\Trash") {
+        "TRASH".into()
+    } else {
+        name.to_string()
+    }
+}
+
+/// A selectable folder on the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerFolder {
+    /// Decoded name as the server lists it (`INBOX`, `Sent Items`, `Archiwum/2026`…).
+    pub name: String,
+    /// Name used locally: `INBOX`, `SENT`, `DRAFT`, `SPAM`, `TRASH` or the folder name.
+    pub label: String,
+}
+
+fn plain_meta(folder: &str, label: &str, i: &FetchItem) -> GmailMeta {
+    GmailMeta {
+        uid: i.uid,
+        gm_msgid: synthetic_msgid(folder, i.uid),
+        gm_thrid: 0, // derived from the headers by the sync engine
+        labels: vec![label.to_string()],
+        seen: i.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Seen")),
+        starred: i.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Flagged")),
+    }
+}
+
 fn to_meta(i: &FetchItem) -> GmailMeta {
     GmailMeta {
         uid: i.uid,
@@ -301,6 +352,8 @@ pub struct ImapClient<S: Read + Write> {
     stream: S,
     tag: u32,
     selected: Option<(String, FolderStatus)>,
+    /// `None`: Gmail (X-GM-* attributes). `Some`: plain IMAP, server folder name -> local label.
+    plain: Option<HashMap<String, String>>,
     conditional_store: bool,
     standard_selected: bool,
 }
@@ -384,13 +437,7 @@ pub enum StoreResult {
 impl<S: Read + Write> ImapClient<S> {
     /// Reads the server greeting.
     pub fn new(stream: S) -> Result<Self> {
-        let mut c = Self {
-            stream,
-            tag: 0,
-            selected: None,
-            conditional_store: false,
-            standard_selected: false,
-        };
+        let mut c = Self::without_greeting(stream);
         let greeting = c.read_line()?;
         if !greeting.starts_with(b"* OK") && !greeting.starts_with(b"* PREAUTH") {
             return Err(err(format!(
@@ -399,6 +446,23 @@ impl<S: Read + Write> ImapClient<S> {
             )));
         }
         Ok(c)
+    }
+
+    /// A client over a stream whose greeting was already read (after STARTTLS).
+    fn without_greeting(stream: S) -> Self {
+        Self {
+            stream,
+            tag: 0,
+            selected: None,
+            plain: None,
+            conditional_store: false,
+            standard_selected: false,
+        }
+    }
+
+    /// Switches to plain IMAP (no Gmail extensions); `list_folders` fills in the folder labels.
+    pub fn plain_mode(&mut self) {
+        self.plain.get_or_insert_with(HashMap::new);
     }
 
     fn read_byte(&mut self) -> Result<u8> {
@@ -487,6 +551,115 @@ impl<S: Read + Write> ImapClient<S> {
             xoauth2_initial_response(user, access_token)
         ))
         .map(|_| ())
+    }
+
+    /// Every selectable folder (`\Noselect` and `\NonExistent` are left out). In plain mode
+    /// this also records each folder's local label for the fetches that follow.
+    pub fn list_folders(&mut self) -> Result<Vec<ServerFolder>> {
+        let reply = self.command("LIST \"\" \"*\"")?;
+        let mut out = Vec::new();
+        for r in &reply.untagged {
+            if !r.starts_with(b"* LIST ") {
+                continue;
+            }
+            let mut p = Parser {
+                b: &r["* LIST ".len()..],
+                i: 0,
+            };
+            let (Ok(Value::List(attrs)), Ok(_delim), Ok(name)) = (p.value(), p.value(), p.value())
+            else {
+                continue;
+            };
+            let attrs: Vec<String> = attrs.iter().filter_map(Value::text).collect();
+            if attrs.iter().any(|a| {
+                a.eq_ignore_ascii_case("\\Noselect") || a.eq_ignore_ascii_case("\\NonExistent")
+            }) {
+                continue;
+            }
+            let Some(name) = name.text().map(|n| utf7_decode(&n)) else {
+                continue;
+            };
+            let label = special_label(&name, &attrs);
+            out.push(ServerFolder { name, label });
+        }
+        // Two folders flagged \Sent (rare): the second keeps its own name.
+        let mut seen = std::collections::HashSet::new();
+        for f in &mut out {
+            if !seen.insert(f.label.clone()) {
+                f.label = f.name.clone();
+            }
+        }
+        if let Some(map) = &mut self.plain {
+            for f in &out {
+                map.insert(f.name.clone(), f.label.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Stores a copy of a sent message in `folder` (plain IMAP has no automatic Sent copy).
+    pub fn append(&mut self, folder: &str, flags: &str, raw: &[u8]) -> Result<()> {
+        self.tag += 1;
+        let tag = format!("A{}", self.tag);
+        self.stream
+            .write_all(
+                format!(
+                    "{tag} APPEND {} ({flags}) {{{}}}\r\n",
+                    quote(folder),
+                    raw.len()
+                )
+                .as_bytes(),
+            )
+            .and_then(|_| self.stream.flush())
+            .map_err(|e| err(format!("write: {e}")))?;
+        loop {
+            let line = self.read_response()?;
+            if line.starts_with(b"+") {
+                break;
+            }
+            if line.starts_with(tag.as_bytes()) {
+                return Err(err(format!(
+                    "APPEND: {}",
+                    String::from_utf8_lossy(&line[tag.len()..]).trim()
+                )));
+            }
+        }
+        self.stream
+            .write_all(raw)
+            .and_then(|_| self.stream.write_all(b"\r\n"))
+            .and_then(|_| self.stream.flush())
+            .map_err(|e| err(format!("write: {e}")))?;
+        loop {
+            let resp = self.read_response()?;
+            if let Some(rest) = resp
+                .strip_prefix(tag.as_bytes())
+                .and_then(|r| r.strip_prefix(b" "))
+            {
+                let text = String::from_utf8_lossy(rest).trim().to_string();
+                return if text.to_ascii_uppercase().starts_with("OK") {
+                    Ok(())
+                } else {
+                    Err(err(format!("APPEND: {text}")))
+                };
+            }
+        }
+    }
+
+    /// The FETCH items and meta builder for the current mode.
+    fn fetch_items(&self, body: bool) -> &'static str {
+        match (self.plain.is_some(), body) {
+            (false, true) => "UID FLAGS X-GM-MSGID X-GM-THRID X-GM-LABELS BODY.PEEK[]",
+            (false, false) => "UID FLAGS X-GM-MSGID X-GM-THRID X-GM-LABELS",
+            (true, true) => "UID FLAGS BODY.PEEK[]",
+            (true, false) => "UID FLAGS",
+        }
+    }
+
+    fn meta(&self, folder: &str, item: &FetchItem) -> GmailMeta {
+        match &self.plain {
+            None => to_meta(item),
+            Some(map) => plain_meta(folder, map.get(folder).map_or(folder, String::as_str), item),
+        }
     }
 
     /// LOGIN is only suitable after a verified TLS connection has been established.
@@ -725,15 +898,12 @@ impl<S: Read + Write> ImapClient<S> {
             return Err(err("invalid UID"));
         }
         self.ensure_selected(folder)?;
-        let items = self.fetch(
-            &uid.to_string(),
-            "UID FLAGS X-GM-MSGID X-GM-THRID X-GM-LABELS BODY.PEEK[]",
-        )?;
+        let items = self.fetch(&uid.to_string(), self.fetch_items(true))?;
         Ok(items
             .into_iter()
             .find(|item| item.uid == uid && item.body.is_some())
             .map(|item| {
-                let meta = to_meta(&item);
+                let meta = self.meta(folder, &item);
                 FetchedMessage {
                     meta,
                     raw: item.body.unwrap_or_default(),
@@ -786,17 +956,14 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
             let to = from
                 .saturating_add(limit.max(1) - 1)
                 .min(status.uid_next - 1);
-            let mut items = self.fetch(
-                &format!("{from}:{to}"),
-                "UID FLAGS X-GM-MSGID X-GM-THRID X-GM-LABELS BODY.PEEK[]",
-            )?;
+            let mut items = self.fetch(&format!("{from}:{to}"), self.fetch_items(true))?;
             items.retain(|i| i.uid > after_uid && i.body.is_some());
             if !items.is_empty() {
                 items.sort_by_key(|i| i.uid);
                 return Ok(items
                     .into_iter()
                     .map(|i| FetchedMessage {
-                        meta: to_meta(&i),
+                        meta: self.meta(folder, &i),
                         raw: i.body.unwrap_or_default(),
                     })
                     .collect());
@@ -832,14 +999,11 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
             return Ok(Vec::new());
         }
         self.ensure_selected(folder)?;
-        let items = self.fetch(
-            &format!("1:{up_to_uid}"),
-            "UID FLAGS X-GM-MSGID X-GM-THRID X-GM-LABELS",
-        )?;
+        let items = self.fetch(&format!("1:{up_to_uid}"), self.fetch_items(false))?;
         Ok(items
             .iter()
             .filter(|i| i.uid != 0 && i.uid <= up_to_uid)
-            .map(to_meta)
+            .map(|i| self.meta(folder, i))
             .collect())
     }
 }
@@ -856,7 +1020,7 @@ pub const GMAIL_PORT: u16 = 993;
 // The ring provider without post-quantum key exchange is enough for Gmail; the replacement
 // provider lives behind a feature we do not otherwise need.
 #[allow(deprecated)]
-pub fn connect_tls(host: &str, port: u16) -> Result<ImapClient<TlsStream>> {
+fn tls_config() -> Result<std::sync::Arc<rustls::ClientConfig>> {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
@@ -867,17 +1031,116 @@ pub fn connect_tls(host: &str, port: u16) -> Result<ImapClient<TlsStream>> {
     .map_err(|e| err(format!("tls: {e}")))?
     .with_root_certificates(roots)
     .with_no_client_auth();
+    Ok(std::sync::Arc::new(config))
+}
+
+fn tcp_connect(host: &str, port: u16) -> Result<std::net::TcpStream> {
+    use std::net::ToSocketAddrs;
+    let timeout = std::time::Duration::from_secs(20);
+    let addrs = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| err(format!("connect {host}:{port}: {e}")))?;
+    let mut last = None;
+    for addr in addrs {
+        match std::net::TcpStream::connect_timeout(&addr, timeout) {
+            Ok(tcp) => {
+                tcp.set_read_timeout(Some(std::time::Duration::from_secs(60)))
+                    .ok();
+                tcp.set_write_timeout(Some(std::time::Duration::from_secs(60)))
+                    .ok();
+                return Ok(tcp);
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(err(match last {
+        Some(e) => format!("connect {host}:{port}: {e}"),
+        None => format!("connect {host}:{port}: no address"),
+    }))
+}
+
+fn tls_over(host: &str, tcp: std::net::TcpStream) -> Result<TlsStream> {
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|e| err(format!("bad host: {e}")))?;
-    let conn = rustls::ClientConnection::new(std::sync::Arc::new(config), name)
-        .map_err(|e| err(format!("tls: {e}")))?;
-    let tcp = std::net::TcpStream::connect((host, port))
-        .map_err(|e| err(format!("connect {host}:{port}: {e}")))?;
-    tcp.set_read_timeout(Some(std::time::Duration::from_secs(60)))
-        .ok();
-    tcp.set_write_timeout(Some(std::time::Duration::from_secs(60)))
-        .ok();
-    ImapClient::new(rustls::StreamOwned::new(conn, tcp))
+    let conn =
+        rustls::ClientConnection::new(tls_config()?, name).map_err(|e| err(format!("tls: {e}")))?;
+    Ok(rustls::StreamOwned::new(conn, tcp))
+}
+
+pub fn connect_tls(host: &str, port: u16) -> Result<ImapClient<TlsStream>> {
+    ImapClient::new(tls_over(host, tcp_connect(host, port)?)?)
+}
+
+/// Plain connection upgraded with STARTTLS (usually port 143) before anything else is sent.
+pub fn connect_starttls(host: &str, port: u16) -> Result<ImapClient<TlsStream>> {
+    let mut tcp = tcp_connect(host, port)?;
+    starttls_handshake(&mut tcp)?;
+    Ok(ImapClient::without_greeting(tls_over(host, tcp)?))
+}
+
+fn read_plain_line<S: Read>(stream: &mut S) -> Result<String> {
+    let mut line = Vec::new();
+    let mut b = [0u8; 1];
+    while !line.ends_with(b"\r\n") {
+        match stream.read(&mut b) {
+            Ok(0) => return Err(err("connection closed")),
+            Ok(_) => line.push(b[0]),
+            Err(e) => return Err(err(format!("read: {e}"))),
+        }
+        if line.len() > 65536 {
+            return Err(err("line too long"));
+        }
+    }
+    Ok(String::from_utf8_lossy(&line).trim().to_string())
+}
+
+/// Reads the greeting and asks for STARTTLS on an unencrypted stream.
+fn starttls_handshake<S: Read + Write>(stream: &mut S) -> Result<()> {
+    let greeting = read_plain_line(stream)?;
+    if !greeting.starts_with("* OK") {
+        return Err(err(format!("unexpected greeting: {greeting}")));
+    }
+    stream
+        .write_all(b"S0 STARTTLS\r\n")
+        .and_then(|_| stream.flush())
+        .map_err(|e| err(format!("write: {e}")))?;
+    loop {
+        let line = read_plain_line(stream)?;
+        if let Some(rest) = line.strip_prefix("S0 ") {
+            return if rest.to_ascii_uppercase().starts_with("OK") {
+                Ok(())
+            } else {
+                Err(err(format!("STARTTLS: {rest}")))
+            };
+        }
+    }
+}
+
+/// How the connection to a mail server is encrypted. There is deliberately no unencrypted mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Security {
+    /// Implicit TLS from the first byte (IMAP 993, SMTP 465).
+    Tls,
+    /// Plain connection upgraded with STARTTLS (IMAP 143, SMTP 587).
+    Starttls,
+}
+
+/// Plain IMAP account: connects, logs in with the password and switches off Gmail extensions.
+pub fn connect_password(
+    host: &str,
+    port: u16,
+    security: Security,
+    user: &str,
+    password: &str,
+) -> Result<ImapClient<TlsStream>> {
+    let mut c = match security {
+        Security::Tls => connect_tls(host, port)?,
+        Security::Starttls => connect_starttls(host, port)?,
+    };
+    c.plain_mode();
+    c.authenticate_password(user, password)?;
+    Ok(c)
 }
 
 /// Gmail connection authenticated with an OAuth access token.
@@ -1249,5 +1512,117 @@ mod tests {
             ),
             "{out}"
         );
+    }
+
+    #[test]
+    fn plain_account_login_lists_folders_and_syncs_each_into_its_label() {
+        let m1 = mail("p1@klient.pl", "Witaj", "Treść w skrzynce");
+        let m2 = mail("p2@klient.pl", "Re: Witaj", "Wysłana odpowiedź");
+        let f1 = format!(
+            "* 1 FETCH (UID 4 FLAGS (\\Flagged) BODY[] {{{}}}\r\n{m1})\r\n",
+            m1.len()
+        );
+        let f2 = format!(
+            "* 1 FETCH (UID 1 FLAGS (\\Seen) BODY[] {{{}}}\r\n{m2})\r\n",
+            m2.len()
+        );
+        let script = format!(
+            "* OK Dovecot ready\r\n\
+             A1 OK Logged in\r\n\
+             * LIST (\\HasNoChildren) \".\" INBOX\r\n\
+             * LIST (\\HasNoChildren \\Sent) \".\" \"Wys&AUI-ane\"\r\n\
+             * LIST (\\Noselect \\HasChildren) \".\" \"Archiwum\"\r\n\
+             * LIST (\\HasNoChildren) \".\" \"Archiwum.2026\"\r\n\
+             A2 OK List done\r\n\
+             * OK [UIDVALIDITY 9] v\r\n* OK [UIDNEXT 5] n\r\nA3 OK selected\r\n\
+             {f1}A4 OK fetched\r\n\
+             * OK [UIDVALIDITY 3] v\r\n* OK [UIDNEXT 2] n\r\nA5 OK selected\r\n\
+             {f2}A6 OK fetched\r\n",
+        );
+        let mut client = ImapClient::new(scripted(&script)).unwrap();
+        client.plain_mode();
+        client
+            .authenticate_password("jan@firma.pl", "ha\"sło")
+            .unwrap();
+        let folders = client.list_folders().unwrap();
+        assert_eq!(
+            folders,
+            vec![
+                ServerFolder {
+                    name: "INBOX".into(),
+                    label: "INBOX".into()
+                },
+                ServerFolder {
+                    name: "Wysłane".into(),
+                    label: "SENT".into()
+                },
+                ServerFolder {
+                    name: "Archiwum.2026".into(),
+                    label: "Archiwum.2026".into()
+                },
+            ]
+        );
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account("jan@firma.pl", "").unwrap();
+        assert_eq!(
+            sync_folder(&mut store, &mut client, acc, "INBOX")
+                .unwrap()
+                .added,
+            1
+        );
+        assert_eq!(
+            sync_folder(&mut store, &mut client, acc, "Wysłane")
+                .unwrap()
+                .added,
+            1
+        );
+        let inbox = store.list_messages(acc, "INBOX", None, 10).unwrap();
+        assert_eq!(
+            (inbox.len(), inbox[0].starred, inbox[0].seen),
+            (1, true, false)
+        );
+        let sent = store.list_messages(acc, "SENT", None, 10).unwrap();
+        assert_eq!((sent.len(), sent[0].seen), (1, true));
+        assert_ne!(inbox[0].gm_thrid, 0, "threads come from the headers");
+        let out = String::from_utf8(client.stream.output.clone()).unwrap();
+        assert!(
+            out.starts_with("A1 LOGIN \"jan@firma.pl\" \"ha\\\"sło\"\r\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("A3 SELECT \"INBOX\"\r\nA4 UID FETCH 1:4 (UID FLAGS BODY.PEEK[])"),
+            "{out}"
+        );
+        assert!(out.contains("A5 SELECT \"Wys&AUI-ane\""), "{out}");
+        assert!(!out.contains("X-GM"), "{out}");
+    }
+
+    #[test]
+    fn append_waits_for_continuation_and_starttls_needs_ok() {
+        let mut c =
+            ImapClient::new(scripted("* OK ready\r\n+ go ahead\r\nA1 OK appended\r\n")).unwrap();
+        c.append("Sent", "\\Seen", b"Subject: x\r\n\r\nhi").unwrap();
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        assert_eq!(
+            out,
+            "A1 APPEND \"Sent\" (\\Seen) {16}\r\nSubject: x\r\n\r\nhi\r\n"
+        );
+
+        let mut s = scripted("* OK ready\r\nS0 OK Begin TLS\r\n");
+        starttls_handshake(&mut s).unwrap();
+        assert_eq!(s.output, b"S0 STARTTLS\r\n");
+        let mut s = scripted("* OK ready\r\nS0 BAD no TLS here\r\n");
+        assert!(starttls_handshake(&mut s)
+            .unwrap_err()
+            .to_string()
+            .contains("no TLS"));
+    }
+
+    #[test]
+    fn synthetic_ids_differ_by_folder_and_stay_positive() {
+        let a = synthetic_msgid("INBOX", 7);
+        assert_eq!(a, synthetic_msgid("INBOX", 7));
+        assert_ne!(a, synthetic_msgid("Sent", 7));
+        assert!((a as i64) > 0 && a & 0xffff_ffff == 7);
     }
 }

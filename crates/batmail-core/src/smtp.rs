@@ -161,6 +161,20 @@ pub fn send_with(
         })
 }
 
+/// Opens a session and authenticates, without sending anything ("Test connection").
+pub fn test_transport(transport: &SmtpTransport) -> Result<()> {
+    match transport.test_connection() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(invalid("serwer SMTP nie odpowiada")),
+        Err(e) => Err(invalid(e)),
+    }
+}
+
+/// The raw message of a prepared delivery (for the copy in the Sent folder).
+pub fn raw_message(delivery: &Delivery) -> Result<Vec<u8>> {
+    STANDARD.decode(&delivery.mime_base64).map_err(invalid)
+}
+
 pub fn gmail_transport(email: &str, access_token: &str) -> Result<SmtpTransport> {
     Ok(SmtpTransport::relay("smtp.gmail.com")
         .map_err(invalid)?
@@ -174,6 +188,15 @@ pub fn gmail_transport(email: &str, access_token: &str) -> Result<SmtpTransport>
 pub enum SmtpSecurity {
     ImplicitTls,
     StartTls,
+}
+
+impl From<crate::imap::Security> for SmtpSecurity {
+    fn from(s: crate::imap::Security) -> Self {
+        match s {
+            crate::imap::Security::Tls => SmtpSecurity::ImplicitTls,
+            crate::imap::Security::Starttls => SmtpSecurity::StartTls,
+        }
+    }
 }
 
 /// Password authentication is only configured on transports requiring verified TLS.

@@ -8,6 +8,7 @@ pub mod imap;
 pub mod import;
 pub mod oauth;
 pub mod parse;
+pub mod providers;
 pub mod signatures;
 pub mod smtp;
 pub mod store;
