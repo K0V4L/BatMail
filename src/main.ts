@@ -1981,7 +1981,6 @@ mountMenus($("menubar"), {
   specials: () => [
     { label: t("m.runFilters"), run: () => { switchTab("rules"); $("btn-run-filters").click(); } },
     { label: t("m.import"), run: () => $("btn-import").click() },
-    { label: t("m.filterEditor"), run: () => switchTab("rules") },
   ],
   folder: () => [
     ...Object.entries(FOLDER_COLORS).map(([id, [name]]): MenuItem => ({ label: t("m.folderColor", { name: t(name) }), run: () => setFolderColor(state.activeLabel, id) })),
@@ -2040,8 +2039,6 @@ mountMenus($("menubar"), {
     { label: t("tab.mail"), run: () => switchTab("mail") },
   ],
   options: () => [
-    { label: t("m.configEditor"), run: () => switchTab("rules") },
-    { sep: true, label: "" },
     ...LANGS.map((l): MenuItem => ({ label: t("m.language", { name: LANG_NAMES[l] }), hint: lang() === l ? "✓" : "", run: () => setLang(l) })),
   ],
   help: () => [
