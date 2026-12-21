@@ -87,12 +87,14 @@ Zakładka SQLite › Bezpieczeństwo › „Zaszyfruj bazę” przepisuje lokaln
 
 Aplikacja sprawdza `https://github.com/K0V4L/BatMail/releases/latest/download/latest.json` (wtyczka `tauri-plugin-updater`). Paczki aktualizacji są podpisane kluczem updatera; klucz publiczny jest w `src-tauri/tauri.conf.json`, a prywatny tylko w sekretach repozytorium (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). Bez tego klucza nie da się wydać aktualizacji, którą przyjmą zainstalowane kopie, więc trzymaj jego kopię zapasową (np. w menedżerze haseł).
 
-Nowe wydanie:
+Numer wersji to `0.<numer PR>.0`: po każdym zmergowaniu pull requesta do `main` workflow `Version from PR` ustawia wersję w `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock` i `src-tauri/tauri.conf.json` i commituje ją do `main` (np. PR 44 daje wersję 0.44.0). Ręcznie: `node scripts/bump-version.mjs --pr 44` albo `node scripts/bump-version.mjs 0.44.0`.
+
+Nowe wydanie, z wersją, którą ma właśnie `main`:
 
 ```sh
-node scripts/bump-version.mjs 0.2.0   # wersja w package.json, Cargo.toml i tauri.conf.json
-cargo check && git commit -am "Wersja 0.2.0" && git push
-git tag v0.2.0 && git push origin v0.2.0
+git pull
+v=$(node -p "require('./src-tauri/tauri.conf.json').version")
+git tag "v$v" && git push origin "v$v"
 ```
 
 Tag uruchamia workflow `Release`: buduje BatMail dla Apple Silicon i Intela, wgrywa `.dmg`, podpisane `.app.tar.gz` i `latest.json` do wydania i publikuje je dopiero, gdy obie architektury są gotowe. Lokalny `npm run tauri build` nie tworzy paczek updatera (robi to tylko `src-tauri/tauri.release.conf.json` w CI), więc nie potrzebuje klucza.
