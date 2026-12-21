@@ -8,6 +8,7 @@ import { cidOf, renderMessageHtml } from "./lib/html-message";
 import { domainOf as emailDomain, loadPolicy, savePolicy, trustFor, withDomain, withSender, type ImagePolicy } from "./lib/image-policy";
 import { applyGroup, contactLabel, emptyDetails, groupAddresses, initials as contactInitials, matchingGroups, parseExtraEmails } from "./lib/contacts";
 import { chooseTemplate, quickTemplateAt, quickTemplateMap, type TemplateSource } from "./lib/template-choice";
+import { DEMO_EMAIL, identityLabel, pruneDemoIdentities } from "./lib/demo-identities";
 import { aliasId, domainOf, parsePort, hostForProtocol, portForSecurity, summarize, type Incoming, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
 import { applySettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountFilterEditor, newFilter } from "./filter-editor";
@@ -370,13 +371,31 @@ async function sendMessage(): Promise<void> {
 
 /** Adds (or renames) an account's identity in the sidebar list and the composer's From. */
 function addIdentity(id: string, email: string, name: string): void {
-  config.aliases[id] = { email, name };
+  config.aliases[id] = { ...config.aliases[id], email, name };
   for (const selectId of ["sidebar-alias", "comp-from"]) {
     const select = $<HTMLSelectElement>(selectId);
     let option = Array.from(select.options).find((o) => o.value === id);
     if (!option) { option = new Option("", id); select.add(option); }
-    option.textContent = email;
+    option.textContent = identityLabel(config.aliases[id], selectId === "comp-from");
   }
+}
+
+/** Fills the sidebar list and the composer's From with the identities of the config. */
+function renderIdentities(): void {
+  for (const selectId of ["sidebar-alias", "comp-from"]) {
+    const select = $<HTMLSelectElement>(selectId);
+    const current = select.value;
+    select.replaceChildren(...Object.entries(config.aliases).map(([id, a]) => new Option(identityLabel(a, selectId === "comp-from"), id)));
+    if (config.aliases[current]) select.value = current;
+  }
+}
+
+/** Demo senders exist only while the demo account does (also for users who deleted it earlier). */
+async function dropDemoIdentitiesWithoutDemo(): Promise<void> {
+  const accounts = await backend.listAccounts();
+  if (accounts.some((a) => a.email === DEMO_EMAIL) || !pruneDemoIdentities(config)) return;
+  saveConfig();
+  renderIdentities();
 }
 
 function removeIdentity(id: string): void {
@@ -398,14 +417,7 @@ async function renderFolders(): Promise<void> {
   const activeId = await backend.activeAccount();
   const gmailStatus = await gmail.status();
   if (gmailStatus.connected) {
-    const id = "__gmail_account";
-    config.aliases[id] = { email: gmailStatus.email, name: "" };
-    for (const selectId of ["sidebar-alias", "comp-from"]) {
-      const select = $<HTMLSelectElement>(selectId);
-      let option = Array.from(select.options).find((o) => o.value === id);
-      if (!option) { option = new Option("", id); select.add(option); }
-      option.textContent = gmailStatus.email;
-    }
+    addIdentity("__gmail_account", gmailStatus.email, config.aliases["__gmail_account"]?.name ?? "");
   }
   for (const a of await mailAccounts.list().catch((): MailAccountView[] => [])) addIdentity(aliasId(a.email), a.email, a.name);
   const icon = (l: string) => (l === "INBOX" ? "📥" : l === "SENT" ? "📤" : l === "STARRED" ? "⭐" : l === "UNREAD" ? "✉️" : l === "PARKED" ? "🅿️" : l === "ATTACHMENTS" ? "📎" : l === "DRAFT" ? "📝" : l === "SPAM" ? "🚫" : l === "TRASH" ? "🗑️" : "📁");
@@ -1158,7 +1170,6 @@ async function followAccount(id: number): Promise<void> {
 
 // ---------- deleting an account (Account > Delete account in The Bat!) ----------
 
-const DEMO_EMAIL = "jan.kowalski@firma.pl";
 
 async function deleteAccount(id: number): Promise<void> {
   const account = (await backend.listAccounts()).find((a) => a.id === id);
@@ -1172,6 +1183,7 @@ async function deleteAccount(id: number): Promise<void> {
     const active = await backend.deleteAccount(id);
     if (isGmail) removeIdentity("__gmail_account");
     if (isImap) removeIdentity(aliasId(account.email));
+    if (account.email === DEMO_EMAIL && pruneDemoIdentities(config)) { saveConfig(); renderIdentities(); }
     await followAccount(active);
     await selectLabel("INBOX");
     if (state.activeTab === "accounts") await renderAccounts();
@@ -1373,6 +1385,7 @@ $("btn-apply-rules").addEventListener("click", () => {
     if (!parsed.aliases || !parsed.signatures) throw new Error(t("rules.required"));
     config = parsed;
     saveConfig();
+    renderIdentities();
     err.classList.add("hidden");
     renderFilterList();
     void updateComposerPreview();
@@ -1896,8 +1909,10 @@ $("sqlite-tables").addEventListener("click", (event) => {
 });
 
 $("comp-status").title = t("comp.engine", { name: runtimeName() });
-void Promise.all([renderFolders(), refreshList()]);
-void updateComposerPreview();
+renderIdentities();
+void dropDemoIdentitiesWithoutDemo()
+  .then(() => Promise.all([renderFolders(), refreshList()]))
+  .then(async () => { await followAccount(await backend.activeAccount()); await updateComposerPreview(); });
 
 
 // ---------- menu bar ----------
