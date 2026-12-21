@@ -16,6 +16,7 @@ import { mountMenus, type MenuItem } from "./menus";
 import { ZOOM_LEVELS, currentZoom, initZoom, setZoom, stepZoom } from "./zoom";
 import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t, type Key } from "./i18n";
 import { INTERVALS, Scheduler, checkInterval, setCheckInterval, singleFlight } from "./mailcheck";
+import { showAbout } from "./about";
 import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./updates";
 import { buildMime, toBase64Url } from "./lib/mime";
 import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files";
@@ -1915,7 +1916,7 @@ mountMenus($("menubar"), {
     { label: t("m.checkUpdates"), run: () => void checkForUpdates() },
     { label: t("m.autoUpdates"), hint: autoCheckEnabled() ? "✓" : "", run: () => setAutoCheck(!autoCheckEnabled()) },
     { sep: true, label: "" },
-    { label: t("m.about", { version, runtime: runtimeName() }), disabled: true },
+    { label: t("m.about"), run: () => showAbout(version, runtimeName()) },
   ],
 });
 
