@@ -24,11 +24,12 @@ try:
     S = f"/session/{sid}"
     time.sleep(3)
 
+    def js(code): return req("POST", S + "/execute/sync", {"script": code, "args": []})["value"]
     def el(css): return list(req("POST", S + "/element", {"using": "css selector", "value": css})["value"].values())[0]
-    def text(css): return req("GET", S + f"/element/{el(css)}/text")["value"]
+    # textContent, so elements of a hidden tab can be read too
+    def text(css): return js(f"return document.querySelector({json.dumps(css)}).textContent")
     def click(css): req("POST", S + f"/element/{el(css)}/click", {})
     def typ(css, s): req("POST", S + f"/element/{el(css)}/value", {"text": s})
-    def js(code): return req("POST", S + "/execute/sync", {"script": code, "args": []})["value"]
     def wait(cond, what, secs=60):
         end = time.time() + secs
         while time.time() < end:
@@ -53,7 +54,7 @@ try:
     click("#ma-save")
     wait(lambda: js("return document.getElementById('ma-dialog').classList.contains('hidden')"), "dialog closes")
     wait(lambda: "jan.e2e@wp.pl" in text("#folder-tree"), "account in the tree")
-    print("tree:", text("#folder-tree").replace("\n", " | "))
+    print("tree:", " ".join(text("#folder-tree").split()))
     # The first mail check runs right away; with no reachable server it reports the account's error.
     wait(lambda: "jan.e2e@wp.pl" in text("#mailcheck-status"), "mail check reports the account", 120)
     print("mail check:", text("#mailcheck-status"))
@@ -61,7 +62,7 @@ try:
     from_options = js("return Array.from(document.getElementById('comp-from').options).map(o => o.value)")
     assert "__acct_jan.e2e@wp.pl" in from_options, from_options
     listing = text("#acc-list")
-    print("accounts tab:", listing.replace("\n", " | "))
+    print("accounts tab:", " ".join(listing.split()))
     assert "IMAP" in listing
     # Properties: the address is fixed, the password field says it is kept.
     click("[data-edit-account='jan.e2e@wp.pl']")
