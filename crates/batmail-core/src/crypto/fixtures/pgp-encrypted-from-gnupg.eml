@@ -1,0 +1,29 @@
+From: Bob <bob@example.org>
+To: alice@example.org
+Subject: gpg
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="XX"
+
+--XX
+Content-Type: application/pgp-encrypted
+
+Version: 1
+
+--XX
+Content-Type: application/octet-stream
+
+-----BEGIN PGP MESSAGE-----
+
+hF4Dz2J0hL4VSCMSAQdAi1XsH0ra2ie8QddS/59krUwkLaUMneO4pfCXej/Egm8w
+WJ1ZHGOcexPuNm0umMsm3b3qcTy7HjaP/lHT2hO9e7TMLUID+MSbN8bC/c/pVIDm
+0sBoAZs0ma/3ftpaI669+BdZ7feiS65bjYU8wygvBVmhA+tVcjfj9Je7mBKCv2kp
+JDf1H8g9piRMguy0cLVSbwnxFIyG7DgbNhvUaJvdLV5WqNV112Sqrv7u28MsqV+q
+uM5hJbHHHUI2sVLLoxz6AJknwAuoR0lqZjooVLmgmeSa5uLgL5VtQu3cbEL+zbva
+swGa/pOdBo5YDPP7iGiPjGE1sCsSu/zJMghIlFBBTkb8kIXhjg0o5qRzeOkWVsLx
+HdDzVZxpVTQX5b4s9jfyYE+eMBGWCfd/sGksLCAGoBmvmVzrgWaD14nkP3U6zo18
+WbBW5gffuTeh9jlW/t7DzEd8kQoS+VN7RG2f1xoNkdAU3iOuBeRNiQv87mpAcfzb
+El1AHawmIPAipn8=
+=Wm8W
+-----END PGP MESSAGE-----
+
+--XX--

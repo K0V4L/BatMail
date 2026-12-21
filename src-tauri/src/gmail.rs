@@ -302,12 +302,22 @@ fn delivery_context(dir: &Path, account_id: i64) -> Result<(Settings, Store), St
     Ok((s, store))
 }
 
-pub fn send(dir: &Path, account_id: i64, draft: Draft) -> Result<DeliveryResult, String> {
+pub fn send(
+    dir: &Path,
+    account_id: i64,
+    draft: Draft,
+    passphrases: &batmail_core::crypto::Passphrases,
+) -> Result<DeliveryResult, String> {
     let (settings, store) = delivery_context(dir, account_id)?;
     if !draft.from_email.eq_ignore_ascii_case(&settings.email) {
         return Err("Adres nadawcy musi być adresem połączonego konta Gmail".into());
     }
-    let delivery = smtp::prepare(draft).map_err(|e| e.to_string())?;
+    let keyring = match draft.security.is_some_and(|s| s.active()) {
+        true => Some(batmail_core::crypto::Keyring::load(&store).map_err(|e| e.to_string())?),
+        false => None,
+    };
+    let delivery = smtp::prepare_with(draft, keyring.as_ref().map(|k| (k, passphrases)))
+        .map_err(|e| e.to_string())?;
     let json = serde_json::to_string(&delivery).map_err(|e| e.to_string())?;
     let id = store
         .queue_delivery(account_id, &json)
@@ -617,9 +627,16 @@ mod tests {
             in_reply_to: None,
             references: Vec::new(),
             attachments: Vec::new(),
+            security: None,
         };
-        assert!(send(&d, other, draft()).err().unwrap().contains("Wybierz"));
-        assert!(send(&d, owner, draft()).err().unwrap().contains("nadawcy"));
+        assert!(send(&d, other, draft(), &Default::default())
+            .err()
+            .unwrap()
+            .contains("Wybierz"));
+        assert!(send(&d, owner, draft(), &Default::default())
+            .err()
+            .unwrap()
+            .contains("nadawcy"));
         assert!(store.delivery_states(owner).unwrap().is_empty());
         drop(store);
         std::fs::remove_dir_all(d).ok();

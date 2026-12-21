@@ -22,6 +22,7 @@ Plan i porównanie z The Bat!: [BatMail: przegląd repo i plan klienta macOS](ht
 - Wizualny edytor filtrów Sorting Office (warunki, akcje, kolejność, włączanie) w zakładce reguł.
 - Szablony per konto (alias): `alias_templates` w konfiguracji nadpisuje szablony globalne.
 - Aktualizacje: Pomoc → „Sprawdź aktualizacje…” sprawdza wydania na GitHubie, pobiera podpisaną paczkę z paskiem postępu, instaluje ją i proponuje ponowne uruchomienie; ciche sprawdzenie przy starcie (do wyłączenia w tym samym menu).
+- Szyfrowanie i podpis wiadomości: OpenPGP (PGP/MIME i inline) oraz S/MIME, z zakładką „Klucze” (opis niżej).
 - Ograniczenia: jedno połączone konto Gmail i brak synchronizacji zmian lokalnych na serwer.
 
 ## Struktura
@@ -53,7 +54,17 @@ Przycisk „Usuń lokalnie” usuwa po potwierdzeniu lokalną kopię wybranej wi
 
 Załączniki dodaje się w kompozytorze. Odebrane pokazuje pasek załączników pod nagłówkiem wiadomości (jak w The Bat!): kliknięcie pokazuje podgląd w miejscu treści (HTML, obrazy, PDF, tekst), dwuklik otwiera plik w domyślnej aplikacji macOS (pliki, które mogą uruchomić program, wymagają potwierdzenia i dostają atrybut kwarantanny), a prawy przycisk daje menu Otwórz / Podgląd / Zapisz jako… / Zapisz wszystkie… / Usuń załącznik. Podgląd HTML działa w piaskownicy: bez skryptów, formularzy i zdalnych obrazków (nadawca nie dowie się o otwarciu). „Usuń załącznik” kasuje tylko lokalną kopię; wiadomość na serwerze się nie zmienia. Przy przekazywaniu oryginalne załączniki nie są dołączane automatycznie; aplikacja wymaga potwierdzenia ich pominięcia, a oryginał pozostaje bez zmian. Wybierz nową nazwę pliku: istniejące pliki nie są nadpisywane. Wiadomości z załącznikami przekraczającymi limit są zachowywane, ale treść tych załączników nie jest zapisywana lokalnie. Starsze wiadomości Gmaila można pobrać ponownie przyciskiem w czytniku; starszą pocztę z importu należy ponownie zaimportować z oryginalnego EML/MBOX. Podgląd MIME nie przedstawia załączników.
 
-Testy: `npm test` (TypeScript) i `cargo test -p batmail-core` (Rust). Test end-to-end prawdziwej aplikacji na Linuksie (tauri-driver): `tests/e2e/import_e2e.py` i `tests/e2e/attachments_e2e.py` (opis w nagłówku pliku).
+## Szyfrowanie: OpenPGP i S/MIME
+
+Jak menu „Prywatność” w The Bat!: w kompozytorze wybierz **OpenPGP** albo **S/MIME** i zaznacz **Podpisz** i/lub **Szyfruj**. Wiadomość jest budowana w Rust zgodnie z RFC 3156 (PGP/MIME: `multipart/signed` / `multipart/encrypted`) albo RFC 8551 (S/MIME: `multipart/signed` z `smime.p7s`, `application/pkcs7-mime` z AES-256). Szyfrowana wiadomość jest szyfrowana także do własnego klucza nadawcy, więc kopię w Wysłanych da się odczytać. Brakujące klucze odbiorców są zgłaszane przed wysyłką; nic nie trafia do kolejki z błędnym hasłem. Odpowiedź na zaszyfrowaną wiadomość ma szyfrowanie włączone od razu.
+
+Czytnik pokazuje pasek bezpieczeństwa: wynik sprawdzenia podpisu (poprawny / nieprawidłowy / brak klucza nadawcy, zgodność adresu nadawcy, dla S/MIME zaufanie do wystawcy) oraz przycisk „Odszyfruj…”. Odszyfrowana treść i załączniki są tylko w pamięci, nigdy w bazie. Obsługiwane są też wiadomości z inline PGP (`BEGIN PGP MESSAGE`, `BEGIN PGP SIGNED MESSAGE`) i podpis nieprzezroczysty S/MIME. Wiadomości podpisane lub zaszyfrowane pobrane od tej wersji mają zapisaną surową postać (tabela `message_security`); starsze trzeba pobrać lub zaimportować ponownie.
+
+Zakładka **Klucze**: tworzenie klucza OpenPGP (RSA 3072 dla najlepszej zgodności albo Ed25519), import kluczy `.asc`/`.gpg`, certyfikatów `.pem`/`.crt`/`.cer` i własnych tożsamości S/MIME `.p12`/`.pfx`, eksport klucza publicznego i prywatnego (wciąż chronionego hasłem), usuwanie. Klucz można też zaimportować z załącznika (menu kontekstowe w pasku załączników). Certyfikaty z poprawnych podpisów S/MIME są dodawane same, ale nie są przez to zaufane; zaufani są wystawcy z systemowego magazynu certyfikatów i certyfikaty zaimportowane ręcznie.
+
+Klucze prywatne są przechowywane tylko w postaci zaszyfrowanej hasłem (OpenPGP; klucz bez hasła trzeba przy imporcie zabezpieczyć nowym hasłem) lub jako plik PKCS#12 z hasłem (S/MIME). Hasło jest pytane przy użyciu i może być pamiętane w pamięci do zamknięcia aplikacji („Zapomnij zapamiętane hasła” czyści je od razu). Klucze są w bazie, więc trafiają też do kopii zapasowej `.bmbk`. Biblioteki: [rPGP](https://github.com/rpgp/rpgp) (OpenPGP) i OpenSSL (S/MIME, wbudowany w aplikację). Zgodność sprawdzona z GnuPG 2.4 i OpenSSL 3 w obie strony; próbki są w `crates/batmail-core/src/crypto/fixtures`. Nie ma jeszcze serwerów kluczy, WKD ani Autocrypt.
+
+Testy: `npm test` (TypeScript) i `cargo test -p batmail-core` (Rust). Test end-to-end prawdziwej aplikacji na Linuksie (tauri-driver): `tests/e2e/import_e2e.py` i `tests/e2e/attachments_e2e.py`, `tests/e2e/crypto_e2e.py` (opis w nagłówku pliku).
 
 Aplikacja nie jest jeszcze podpisana. Przy pierwszym uruchomieniu zbudowanej wersji: prawy klik na BatMail.app → Otwórz.
 

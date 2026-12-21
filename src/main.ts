@@ -17,6 +17,7 @@ import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files"
 import { MAX_TEXT_PREVIEW_BYTES, attachmentIcon, blobType, blockedRemoteCount, decodeText, htmlPreviewDocument, previewKind } from "./lib/attachment-preview";
 import { beginForward, canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "./lib/send-composition";
 import { deleteLocalMessage } from "./lib/delete-message";
+import { composerSecurity, decryptedBody, ensureSendReady, importKeyFromAttachment, initSecurity, prefillForReply, renderKeys, setComposerSecurity, showMessageSecurity } from "./security";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
@@ -24,7 +25,7 @@ import type {
   ComposeAction, Contact, FilterDef, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage,
 } from "./lib/types";
 
-type Tab = "mail" | "contacts" | "rules" | "mime" | "sqlite" | "accounts";
+type Tab = "mail" | "contacts" | "keys" | "rules" | "mime" | "sqlite" | "accounts";
 type SortKey = "from" | "subject" | "date";
 
 const CONFIG_KEY = "batmail.config";
@@ -164,7 +165,7 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
       date: new Date(parent.date_ts * 1000).toLocaleDateString(locale()),
       time: new Date(parent.date_ts * 1000).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }),
       message_id: parent.rfc_message_id,
-      body: parent.body_text,
+      body: decryptedBody(parent.id) ?? parent.body_text,
     },
     from_name: alias?.name ?? "",
     from_addr: alias?.email ?? "",
@@ -188,6 +189,7 @@ function startNew(): void {
   state.composeAttachments = [];
   renderComposeAttachments();
   state.parent = null;
+  setComposerSecurity(null);
   input("comp-to").value = "";
   input("comp-subject").value = "";
   void applyTemplate("compose", null);
@@ -200,6 +202,7 @@ function startReply(all: boolean): void {
   state.composeAttachments = [];
   renderComposeAttachments();
   state.parent = parent;
+  prefillForReply(parent.id);
   const own = ownEmails();
   const recipients = [parent.from_email];
   if (all) {
@@ -221,6 +224,7 @@ function startForward(): void {
     state.composeAttachments = [];
     renderComposeAttachments();
     state.parent = parent;
+    prefillForReply(parent.id);
     input("comp-to").value = "";
     input("comp-subject").value = withPrefix("Fwd", parent.subject);
     void applyTemplate("forward", parent);
@@ -282,11 +286,17 @@ async function sendMessage(): Promise<void> {
     const aliasId = input("comp-from").value;
     if (!config.aliases[aliasId]) throw new Error(t("comp.signatureError"));
     const parent = state.action === "reply" || state.action === "reply_all" ? state.parent : null;
+    const recipients = splitRecipients(input("comp-to").value);
+    const security = composerSecurity();
+    if (security) {
+      $("comp-status").textContent = t("comp.checkingKeys");
+      await ensureSendReady(security, config.aliases[aliasId].email, recipients);
+    }
     const snapshot = captureSendSnapshot({
       config, aliasId, action: state.action,
-      recipients: splitRecipients(input("comp-to").value),
+      recipients,
       subject: input("comp-subject").value.trim() || t("comp.noSubject"),
-      body: input("comp-body").value, parent, files: state.composeAttachments,
+      body: input("comp-body").value, parent, files: state.composeAttachments, security,
     });
     const result = await composeSender.send(snapshot);
     $("comp-status").textContent = deliveryStatus(result);
@@ -430,7 +440,7 @@ function renderReader(): void {
     [t("hdr.date"), new Date(m.date_ts * 1000).toLocaleString(locale())],
   ];
   $("reader-headers").innerHTML = fields.map(([k, v]) => html`<dt class="text-slate-400">${k}:</dt><dd class="text-slate-800 break-words">${v}</dd>`.value).join("");
-  $("reader-body").textContent = m.body_text;
+  $("reader-body").textContent = decryptedBody(m.id) ?? m.body_text;
   const list = state.readerAttachments;
   const error = state.readerAttachmentError;
   const items = list?.items ?? [];
@@ -453,6 +463,10 @@ function renderReader(): void {
   `.value;
   $("reader-meta").textContent = `${m.rfc_message_id} • ${t("reader.thread")} ${m.gm_thrid}`;
 }
+
+/** Keys and certificates that can go straight into the Keys tab. */
+const isKeyAttachment = (a: AttachmentInfo) =>
+  a.content_type === "application/pgp-keys" || a.content_type === "application/pkix-cert" || /\.(asc|pem|crt|cer|p12|pfx)$/i.test(a.filename);
 
 function findAttachment(id: number): AttachmentInfo | undefined {
   return state.readerAttachments?.items.find((a) => a.id === id);
@@ -640,6 +654,7 @@ async function selectMessage(id: number): Promise<void> {
   }
   renderTable();
   renderReader();
+  if (state.current) void showMessageSecurity(id);
   if (state.current?.has_attachments) {
     try {
       const list = await backend.listAttachments(id);
@@ -703,7 +718,7 @@ async function selectLabel(label: string): Promise<void> {
 
 function switchTab(tab: Tab): void {
   state.activeTab = tab;
-  (["mail", "contacts", "rules", "mime", "sqlite", "accounts"] as Tab[]).forEach((id) => $(`view-${id}`).classList.toggle("hidden", id !== tab));
+  (["mail", "contacts", "keys", "rules", "mime", "sqlite", "accounts"] as Tab[]).forEach((id) => $(`view-${id}`).classList.toggle("hidden", id !== tab));
   document.querySelectorAll<HTMLElement>(".tab-btn").forEach((btn) => {
     btn.className = btn.dataset.tab === tab
       ? "tab-btn px-3 py-1 rounded-md bg-slate-300 text-slate-900"
@@ -711,6 +726,7 @@ function switchTab(tab: Tab): void {
   });
   if (tab === "mime") renderMimeInspector();
   if (tab === "contacts") void renderContacts();
+  if (tab === "keys") void renderKeys();
   if (tab === "sqlite") void renderSqlite();
   if (tab === "accounts") void renderAccounts();
   if (tab === "rules") {
@@ -942,6 +958,7 @@ $("reader-attachments").addEventListener("contextmenu", (event) => {
     { label: t("att.saveAll"), run: available ? () => void saveAllAttachments() : undefined },
     { label: "", sep: true },
     { label: t("att.delete"), hint: "⌘⌫", run: item.available ? () => void deleteAttachment(item.id) : undefined },
+    ...(item.available && isKeyAttachment(item) ? [{ label: "", sep: true }, { label: t("sec.importKey"), run: () => void importKeyFromAttachment(item.id) }] : []),
   ]);
 });
 $("viewer-close").addEventListener("click", () => { closeAttachmentPreview(); renderReader(); });
@@ -1136,6 +1153,13 @@ void updateComposerPreview();
 
 const cur = () => state.current;
 initZoom();
+initSecurity({
+  rerenderReader: () => renderReader(),
+  identity: () => {
+    const alias = config.aliases[input("comp-from").value] ?? config.aliases[input("sidebar-alias").value];
+    return { name: alias?.name ?? "", email: alias?.email ?? "" };
+  },
+});
 mountMenus($("menubar"), {
   message: () => [
     { label: t("m.newMessage"), hint: "⌘N", run: startNew },

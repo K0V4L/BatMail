@@ -330,12 +330,22 @@ pub fn owns(dir: &Path, account_id: i64) -> bool {
     matches!(delivery_context(dir, account_id), Ok(Some(_)))
 }
 
-pub fn send(dir: &Path, account_id: i64, draft: Draft) -> Result<DeliveryResult, String> {
+pub fn send(
+    dir: &Path,
+    account_id: i64,
+    draft: Draft,
+    passphrases: &batmail_core::crypto::Passphrases,
+) -> Result<DeliveryResult, String> {
     let (a, store) = delivery_context(dir, account_id)?.ok_or("Nie znaleziono konta")?;
     if !draft.from_email.eq_ignore_ascii_case(&a.email) {
         return Err("Adres nadawcy musi być adresem wybranego konta".into());
     }
-    let delivery = smtp::prepare(draft).map_err(|e| e.to_string())?;
+    let keyring = match draft.security.is_some_and(|s| s.active()) {
+        true => Some(batmail_core::crypto::Keyring::load(&store).map_err(|e| e.to_string())?),
+        false => None,
+    };
+    let delivery = smtp::prepare_with(draft, keyring.as_ref().map(|k| (k, passphrases)))
+        .map_err(|e| e.to_string())?;
     let json = serde_json::to_string(&delivery).map_err(|e| e.to_string())?;
     let id = store
         .queue_delivery(account_id, &json)
@@ -517,8 +527,12 @@ mod tests {
             in_reply_to: None,
             references: Vec::new(),
             attachments: Vec::new(),
+            security: None,
         };
-        assert!(send(&d, id, draft).err().unwrap().contains("nadawcy"));
+        assert!(send(&d, id, draft, &Default::default())
+            .err()
+            .unwrap()
+            .contains("nadawcy"));
         assert!(store.delivery_states(id).unwrap().is_empty());
         std::fs::remove_dir_all(d).ok();
     }
