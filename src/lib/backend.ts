@@ -123,17 +123,24 @@ export const sortingOffice = {
   pickProgram: (): Promise<string | null> => (isTauri() ? invoke("sorting_pick_program") : Promise.reject(new Error(t("be.onlyAppFilters")))),
 };
 
-export interface BackupInfo { created_at: number; app_version: string; accounts: number; messages: number; contacts: number }
-export interface PickedBackup { path: string; info: BackupInfo }
+export interface BackupInfo { created_at: number; app_version: string; accounts: number; messages: number; contacts: number; encrypted: boolean }
+/** `info` is null for a password-protected backup until `inspect` opens it. */
+export interface PickedBackup { path: string; info: BackupInfo | null; encrypted: boolean }
+/** Error texts from Rust that the interface recognises (batmail_core::dbcrypt / backup). */
+export const BACKUP_WRONG_PASSWORD = "Nieprawidłowe hasło kopii zapasowej";
 export interface RestoredBackup { ui_settings: string; previous: string | null }
 
 /** Backup and restore copy the app's database file, so they exist only in the app. */
 const noBackup = (): never => { throw new Error(t("be.onlyAppBackup")); };
 export const backups = {
-  create: (fileName: string, uiSettings: string): Promise<string | null> =>
-    isTauri() ? invoke("create_backup", { fileName, uiSettings }) : noBackup(),
+  /** An empty `password` saves the backup unencrypted. */
+  create: (fileName: string, uiSettings: string, password: string): Promise<string | null> =>
+    isTauri() ? invoke("create_backup", { fileName, uiSettings, password: password || null }) : noBackup(),
   pick: (): Promise<PickedBackup | null> => (isTauri() ? invoke("pick_backup") : noBackup()),
-  restore: (path: string): Promise<RestoredBackup> => (isTauri() ? invoke("restore_backup", { path }) : noBackup()),
+  inspect: (path: string, password: string): Promise<BackupInfo> =>
+    isTauri() ? invoke("inspect_backup", { path, password }) : noBackup(),
+  restore: (path: string, password: string): Promise<RestoredBackup> =>
+    isTauri() ? invoke("restore_backup", { path, password: password || null }) : noBackup(),
 };
 
 /** Export and contact import write and read files through system dialogs, so they exist only in the app. */

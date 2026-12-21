@@ -5,7 +5,9 @@
 //! live outside the database (the interface's settings and the account's OAuth client id).
 //! Secrets are never written: refresh tokens stay in the Keychain and the client secret is left
 //! out. The Bat!'s own `.tbk` files use an undocumented format and cannot be read here.
-//! A backup of an encrypted database is written unencrypted (see [`crate::dbcrypt`]).
+//! With a password the whole file is encrypted (SQLCipher, key derived from the password), so the
+//! mail in it cannot be read without it; the password is not stored anywhere. Without one the
+//! backup is plain, also for an encrypted database (the device key stays in this Mac's Keychain).
 
 use crate::{
     store::{Store, SCHEMA_VERSION},
@@ -40,6 +42,9 @@ pub struct BackupInfo {
     pub accounts: i64,
     pub messages: i64,
     pub contacts: i64,
+    /// The file is protected with a password.
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 fn invalid(msg: &str) -> Error {
@@ -98,6 +103,32 @@ fn meta(conn: &Connection, key: &str) -> Result<Option<String>> {
         .optional()?)
 }
 
+/// Error text when a protected backup is opened without its password (the interface matches on it).
+pub const PASSWORD_NEEDED: &str = "Ta kopia zapasowa jest chroniona hasłem";
+
+/// A password that was actually given (an empty field means none).
+fn given(password: Option<&str>) -> Option<&str> {
+    password.filter(|p| !p.is_empty())
+}
+
+/// Whether the backup at `path` is protected with a password. An encrypted file looks like
+/// random bytes, so only a `.bmbk` file counts; anything else that is not SQLite (a `.tbk` of
+/// The Bat!, say) is simply not a backup.
+pub fn needs_password(path: &Path) -> Result<bool> {
+    if !crate::dbcrypt::is_encrypted_file(path)? {
+        return Ok(false);
+    }
+    let ours = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION));
+    if ours {
+        Ok(true)
+    } else {
+        Err(not_a_backup())
+    }
+}
+
 fn info(conn: &Connection) -> Result<BackupInfo> {
     Ok(BackupInfo {
         created_at: meta(conn, "created_at")?
@@ -107,23 +138,29 @@ fn info(conn: &Connection) -> Result<BackupInfo> {
         accounts: count(conn, "accounts")?,
         messages: count(conn, "messages")?,
         contacts: count(conn, "contacts")?,
+        encrypted: false,
     })
 }
 
-/// Writes a backup of `store` to `dest`, replacing a file the user chose to overwrite.
+/// Writes a backup of `store` to `dest`, replacing a file the user chose to overwrite. With a
+/// `password` the file is encrypted from the first byte (no plain copy is ever written).
 pub fn create(
     store: &Store,
     dest: &Path,
     extras: &Extras,
     app_version: &str,
+    password: Option<&str>,
 ) -> Result<BackupInfo> {
+    let password = given(password);
     let part = with_suffix(dest, ".part");
     remove_db_files(&part)?;
     let result = (|| {
         let target = part
             .to_str()
             .ok_or_else(|| invalid("nieobsługiwana ścieżka pliku"))?;
-        if store.is_encrypted() {
+        if let Some(password) = password {
+            crate::dbcrypt::export_with_password(&store.conn, &part, password)?;
+        } else if store.is_encrypted() {
             // VACUUM INTO would keep the device key, which another Mac does not have: the backup
             // is a plain copy, like a backup of an unencrypted database.
             crate::dbcrypt::export(&store.conn, &part, None)?;
@@ -131,6 +168,9 @@ pub fn create(
             store.conn.execute("VACUUM INTO ?1", [target])?;
         }
         let conn = Connection::open(&part)?;
+        if let Some(password) = password {
+            crate::dbcrypt::unlock_with_password(&conn, password)?;
+        }
         conn.pragma_update(None, "journal_mode", "DELETE")?;
         conn.execute_batch(&format!(
             "CREATE TABLE {META_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
@@ -150,7 +190,10 @@ pub fn create(
                 params![k, v],
             )?;
         }
-        let info = info(&conn)?;
+        let info = BackupInfo {
+            encrypted: password.is_some(),
+            ..info(&conn)?
+        };
         drop(conn);
         #[cfg(unix)]
         {
@@ -168,8 +211,13 @@ pub fn create(
     result
 }
 
-fn open_checked(path: &Path, flags: OpenFlags) -> Result<Connection> {
+fn open_checked(path: &Path, flags: OpenFlags, password: Option<&str>) -> Result<Connection> {
+    let encrypted = needs_password(path)?;
     let conn = Connection::open_with_flags(path, flags)?;
+    if encrypted {
+        let password = given(password).ok_or_else(|| invalid(PASSWORD_NEEDED))?;
+        crate::dbcrypt::unlock_with_password(&conn, password)?;
+    }
     let has_meta = conn
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")
         .and_then(|mut s| s.exists([META_TABLE]))
@@ -196,20 +244,42 @@ fn open_checked(path: &Path, flags: OpenFlags) -> Result<Connection> {
 }
 
 /// Checks that `path` is a BatMail backup this version can restore, and says what it holds.
-pub fn inspect(path: &Path) -> Result<BackupInfo> {
-    let conn = open_checked(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    info(&conn)
+/// A protected backup needs its `password` (else the error is [`PASSWORD_NEEDED`]).
+pub fn inspect(path: &Path, password: Option<&str>) -> Result<BackupInfo> {
+    let conn = open_checked(path, OpenFlags::SQLITE_OPEN_READ_ONLY, password)?;
+    Ok(BackupInfo {
+        encrypted: needs_password(path)?,
+        ..info(&conn)?
+    })
 }
 
 /// Copies the backup to `staging` and turns it into a regular database (migrated to the current
 /// schema). Nothing live is touched; [`swap_in`] then puts it in place.
-pub fn prepare_restore(src: &Path, staging: &Path) -> Result<(BackupInfo, Extras)> {
-    inspect(src)?;
+pub fn prepare_restore(
+    src: &Path,
+    staging: &Path,
+    password: Option<&str>,
+) -> Result<(BackupInfo, Extras)> {
+    let encrypted = inspect(src, password)?.encrypted;
     remove_db_files(staging)?;
     let result = (|| {
-        std::fs::copy(src, staging).map_err(|e| Error::Invalid(e.to_string()))?;
-        let conn = open_checked(staging, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let info = info(&conn)?;
+        if encrypted {
+            // Decrypted straight into the staging copy, which then is a plain database like a
+            // backup without a password (the live database is encrypted again by the caller).
+            drop(open_checked(
+                src,
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+                password,
+            )?);
+            crate::dbcrypt::decrypt_copy(src, staging, given(password).unwrap_or_default())?;
+        } else {
+            std::fs::copy(src, staging).map_err(|e| Error::Invalid(e.to_string()))?;
+        }
+        let conn = open_checked(staging, OpenFlags::SQLITE_OPEN_READ_WRITE, None)?;
+        let info = BackupInfo {
+            encrypted,
+            ..info(&conn)?
+        };
         let extras = Extras {
             ui_settings: meta(&conn, "ui_settings")?.unwrap_or_default(),
             account_settings: meta(&conn, "account_settings")?.unwrap_or_default(),
@@ -290,14 +360,14 @@ mod tests {
         let key = crate::dbcrypt::new_key().unwrap();
         crate::dbcrypt::convert(&mut store, &live, Some(key)).unwrap();
         let file = dir.join("kopia.bmbk");
-        let made = create(&store, &file, &Extras::default(), "0.1.0").unwrap();
+        let made = create(&store, &file, &Extras::default(), "0.1.0", None).unwrap();
         assert_eq!(made.messages, messages);
         drop(store);
         crate::dbcrypt::set_key(None);
         assert!(!crate::dbcrypt::is_encrypted_file(&file).unwrap());
-        assert_eq!(inspect(&file).unwrap(), made);
+        assert_eq!(inspect(&file, None).unwrap(), made);
         let staging = dir.join("restore.sqlite");
-        prepare_restore(&file, &staging).unwrap();
+        prepare_restore(&file, &staging, None).unwrap();
         assert_eq!(
             Store::open(&staging).unwrap().message_count().unwrap(),
             messages
@@ -318,12 +388,12 @@ mod tests {
         };
         let file = dir.join("kopia.bmbk");
         std::fs::write(&file, b"old file the user chose to overwrite").unwrap();
-        let made = create(&store, &file, &extras, "0.1.0").unwrap();
+        let made = create(&store, &file, &extras, "0.1.0", None).unwrap();
         assert_eq!(made.messages, messages);
         assert_eq!(made.contacts, 1);
         assert_eq!(made.accounts, 1);
         assert!(!with_suffix(&file, ".part").exists());
-        assert_eq!(inspect(&file).unwrap(), made);
+        assert_eq!(inspect(&file, None).unwrap(), made);
 
         // Mail arriving after the backup is dropped by the restore.
         let account = store.list_accounts().unwrap()[0].id;
@@ -333,7 +403,7 @@ mod tests {
         drop(store);
 
         let staging = dir.join("restore.sqlite");
-        let (info, got) = prepare_restore(&file, &staging).unwrap();
+        let (info, got) = prepare_restore(&file, &staging, None).unwrap();
         assert_eq!(info, made);
         assert_eq!(got, extras);
         let previous = swap_in(&staging, &live).unwrap().unwrap();
@@ -370,15 +440,18 @@ mod tests {
         let dir = tmp_dir("reject");
         let tbk = dir.join("TheBat.tbk");
         std::fs::write(&tbk, b"TBK\x00 proprietary archive of The Bat!").unwrap();
-        assert!(inspect(&tbk).unwrap_err().to_string().contains(".tbk"));
+        assert!(inspect(&tbk, None)
+            .unwrap_err()
+            .to_string()
+            .contains(".tbk"));
 
         // A BatMail database itself (without the marker) is not a backup either.
         let db = dir.join("plain.sqlite");
         drop(demo_store(&db));
-        assert!(inspect(&db).is_err());
+        assert!(inspect(&db, None).is_err());
 
         let staging = dir.join("staging.sqlite");
-        assert!(prepare_restore(&tbk, &staging).is_err());
+        assert!(prepare_restore(&tbk, &staging, None).is_err());
         assert!(!staging.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -388,7 +461,7 @@ mod tests {
         let dir = tmp_dir("newer");
         let store = demo_store(&dir.join("live.sqlite"));
         let file = dir.join("new.bmbk");
-        create(&store, &file, &Extras::default(), "9.9.9").unwrap();
+        create(&store, &file, &Extras::default(), "9.9.9", None).unwrap();
         Connection::open(&file)
             .unwrap()
             .execute(
@@ -396,8 +469,77 @@ mod tests {
                 [(SCHEMA_VERSION + 1).to_string()],
             )
             .unwrap();
-        assert!(inspect(&file).unwrap_err().to_string().contains("nowszej"));
+        assert!(inspect(&file, None)
+            .unwrap_err()
+            .to_string()
+            .contains("nowszej"));
         drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_password_protects_the_whole_backup() {
+        let _g = crate::dbcrypt::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::dbcrypt::set_key(None);
+        let dir = tmp_dir("password");
+        let live = dir.join("batmail.sqlite");
+        let mut store = demo_store(&live);
+        let messages = store.message_count().unwrap();
+        let extras = Extras {
+            ui_settings: r#"{"batmail.lang":"pl"}"#.into(),
+            account_settings: String::new(),
+        };
+        let file = dir.join("kopia.bmbk");
+        let password = "zażółć 'gęślą' \"jaźń\" x'00";
+        let made = create(&store, &file, &extras, "0.1.0", Some(password)).unwrap();
+        assert!(made.encrypted);
+        assert_eq!(made.messages, messages);
+        // Nothing of the mail or the settings is readable in the file.
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(needs_password(&file).unwrap());
+        assert!(!bytes.starts_with(b"SQLite format 3"));
+        for needle in [&b"ala@example.com"[..], b"batmail.lang", b"batmail_backup"] {
+            assert!(!bytes.windows(needle.len()).any(|w| w == needle));
+        }
+        assert!(!dir.join("kopia.bmbk.part").exists());
+        assert_eq!(
+            inspect(&file, None).unwrap_err().to_string(),
+            PASSWORD_NEEDED
+        );
+        assert_eq!(
+            inspect(&file, Some("")).unwrap_err().to_string(),
+            PASSWORD_NEEDED
+        );
+        assert!(inspect(&file, Some("złe hasło"))
+            .unwrap_err()
+            .to_string()
+            .contains(crate::dbcrypt::WRONG_PASSWORD));
+        assert_eq!(inspect(&file, Some(password)).unwrap(), made);
+        let staging = dir.join("restore.sqlite");
+        assert!(prepare_restore(&file, &staging, Some("złe")).is_err());
+        assert!(
+            !staging.exists(),
+            "nothing is left behind after a wrong password"
+        );
+        let (info, got) = prepare_restore(&file, &staging, Some(password)).unwrap();
+        assert!(info.encrypted);
+        assert_eq!(got, extras);
+        // The staging copy is a regular plain database, ready to be swapped in.
+        assert!(!crate::dbcrypt::is_encrypted_file(&staging).unwrap());
+        assert_eq!(
+            Store::open(&staging).unwrap().message_count().unwrap(),
+            messages
+        );
+        // An encrypted mailbox gives a password-protected backup too (not a plain one).
+        let key = crate::dbcrypt::new_key().unwrap();
+        crate::dbcrypt::convert(&mut store, &live, Some(key)).unwrap();
+        let second = dir.join("druga.bmbk");
+        create(&store, &second, &extras, "0.1.0", Some("inne")).unwrap();
+        drop(store);
+        crate::dbcrypt::set_key(None);
+        assert_eq!(inspect(&second, Some("inne")).unwrap().messages, messages);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

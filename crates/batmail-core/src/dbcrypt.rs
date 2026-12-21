@@ -172,10 +172,24 @@ pub(crate) fn open_connection(
 /// Copies the open database into a new file at `dest`, encrypted with `key` or plain (`None`).
 /// The copy has the same schema version, so it opens without migrations.
 pub(crate) fn export(conn: &Connection, dest: &Path, key: Option<&Key>) -> Result<()> {
+    export_keyed(conn, dest, &key.map(raw_key_literal).unwrap_or_default())
+}
+
+/// Like [`export`], but encrypted with a password the user typed. SQLCipher derives the key from
+/// it (PBKDF2-HMAC-SHA512 with a random salt kept in the file), so the copy opens on any computer
+/// that knows the password, unlike the device key in the Keychain.
+pub(crate) fn export_with_password(conn: &Connection, dest: &Path, password: &str) -> Result<()> {
+    if password.is_empty() {
+        return Err(Error::Invalid("Hasło nie może być puste".into()));
+    }
+    export_keyed(conn, dest, password)
+}
+
+/// `key` is SQLCipher's KEY text: empty for a plain copy, `x'…'` for a raw key, else a password.
+fn export_keyed(conn: &Connection, dest: &Path, key: &str) -> Result<()> {
     let target = dest
         .to_str()
         .ok_or_else(|| Error::Invalid("nieobsługiwana ścieżka pliku".into()))?;
-    let key = key.map(raw_key_literal).unwrap_or_default();
     conn.execute(
         "ATTACH DATABASE ?1 AS bm_export KEY ?2",
         params![target, key],
@@ -189,6 +203,44 @@ pub(crate) fn export(conn: &Connection, dest: &Path, key: Option<&Key>) -> Resul
     conn.execute_batch("DETACH DATABASE bm_export;")?;
     result
 }
+
+/// Unlocks a connection to a file encrypted with [`export_with_password`].
+pub(crate) fn unlock_with_password(conn: &Connection, password: &str) -> Result<()> {
+    // Bound as a value by rusqlite (quoted), so any character is safe.
+    conn.pragma_update(None, "key", password)?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+        .map_err(|_| Error::Invalid(WRONG_PASSWORD.into()))
+}
+
+/// Writes a plain copy of the password-protected file `src` to the new file `dest`. The source
+/// is only read (it is attached to the new database, not opened for writing).
+pub(crate) fn decrypt_copy(src: &Path, dest: &Path, password: &str) -> Result<()> {
+    let source = src
+        .to_str()
+        .ok_or_else(|| Error::Invalid("nieobsługiwana ścieżka pliku".into()))?;
+    let conn = Connection::open(dest)?;
+    conn.execute(
+        "ATTACH DATABASE ?1 AS bm_source KEY ?2",
+        params![source, password],
+    )?;
+    let result = (|| {
+        conn.query_row("SELECT count(*) FROM bm_source.sqlite_master", [], |_| {
+            Ok(())
+        })
+        .map_err(|_| Error::Invalid(WRONG_PASSWORD.into()))?;
+        conn.query_row("SELECT sqlcipher_export('main', 'bm_source')", [], |_| {
+            Ok(())
+        })?;
+        let version: i64 = conn.query_row("PRAGMA bm_source.user_version", [], |r| r.get(0))?;
+        conn.execute_batch(&format!("PRAGMA main.user_version = {version};"))?;
+        Ok(())
+    })();
+    conn.execute_batch("DETACH DATABASE bm_source;")?;
+    result
+}
+
+/// Error text for a wrong backup password (the interface matches on it).
+pub const WRONG_PASSWORD: &str = "Nieprawidłowe hasło kopii zapasowej";
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();

@@ -813,6 +813,7 @@ async fn create_backup(
     app: tauri::AppHandle,
     file_name: String,
     ui_settings: String,
+    password: Option<String>,
 ) -> CmdResult<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || {
         let Some(path) = app
@@ -835,7 +836,7 @@ async fn create_backup(
         };
         let version = app.package_info().version.to_string();
         let store = state.store.lock().map_err(err)?;
-        backup::create(&store, &path, &extras, &version).map_err(err)?;
+        backup::create(&store, &path, &extras, &version, password.as_deref()).map_err(err)?;
         Ok(Some(path.display().to_string()))
     })
     .await
@@ -845,7 +846,9 @@ async fn create_backup(
 #[derive(Serialize)]
 struct PickedBackup {
     path: String,
-    info: BackupInfo,
+    /// `None` for a password-protected backup until [`inspect_backup`] opens it.
+    info: Option<BackupInfo>,
+    encrypted: bool,
 }
 
 /// Lets the user choose a backup and checks it; nothing is restored yet.
@@ -861,11 +864,27 @@ async fn pick_backup(app: tauri::AppHandle) -> CmdResult<Option<PickedBackup>> {
             return Ok(None);
         };
         let path = path.into_path().map_err(err)?;
-        let info = backup::inspect(&path).map_err(err)?;
+        let encrypted = backup::needs_password(&path).map_err(err)?;
+        let info = if encrypted {
+            None
+        } else {
+            Some(backup::inspect(&path, None).map_err(err)?)
+        };
         Ok(Some(PickedBackup {
             path: path.display().to_string(),
             info,
+            encrypted,
         }))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Opens a password-protected backup with the password and says what it holds.
+#[tauri::command]
+async fn inspect_backup(path: String, password: String) -> CmdResult<BackupInfo> {
+    tauri::async_runtime::spawn_blocking(move || {
+        backup::inspect(std::path::Path::new(&path), Some(&password)).map_err(err)
     })
     .await
     .map_err(err)?
@@ -879,7 +898,11 @@ struct Restored {
 
 /// Replaces the mailbox with the backup; the old database is kept as `.before-restore`.
 #[tauri::command]
-async fn restore_backup(app: tauri::AppHandle, path: String) -> CmdResult<Restored> {
+async fn restore_backup(
+    app: tauri::AppHandle,
+    path: String,
+    password: Option<String>,
+) -> CmdResult<Restored> {
     tauri::async_runtime::spawn_blocking(move || {
         // No background sync may have the file open while it is replaced (and re-encrypted).
         let _sync = gmail::lock_sync()?;
@@ -887,7 +910,8 @@ async fn restore_backup(app: tauri::AppHandle, path: String) -> CmdResult<Restor
         let live = db_path(&state.data_dir);
         let staging = state.data_dir.join("batmail.restore.sqlite");
         let (_, extras) =
-            backup::prepare_restore(std::path::Path::new(&path), &staging).map_err(err)?;
+            backup::prepare_restore(std::path::Path::new(&path), &staging, password.as_deref())
+                .map_err(err)?;
         let mut store = state.store.lock().map_err(err)?;
         let was_encrypted = store.is_encrypted();
         // Close the live database so its WAL is folded back in before the file is moved.
@@ -1129,6 +1153,7 @@ pub fn run() {
             sync_all_accounts,
             create_backup,
             pick_backup,
+            inspect_backup,
             restore_backup,
             security::crypto_list_keys,
             security::crypto_import_pick,

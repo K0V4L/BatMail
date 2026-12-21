@@ -81,7 +81,7 @@ Wiadomość z częścią HTML jest pokazywana tak, jak przygotował ją nadawca,
 
 ## Szyfrowanie lokalnej bazy
 
-Zakładka SQLite › Bezpieczeństwo › „Zaszyfruj bazę” przepisuje lokalną bazę (poczta, załączniki, kontakty, kolejka wysyłki) do SQLCipher (AES-256). Losowy klucz leży w Pęku kluczy macOS; bez niego bazy nie da się otworzyć (poczta na serwerze zostaje). Ustawienia interfejsu nie są szyfrowane, a kopia `.bmbk` jest zawsze zapisywana bez szyfrowania, żeby dało się ją przywrócić na innym Macu; po przywróceniu kopii zaszyfrowana baza jest szyfrowana ponownie. Usunięty stary plik może jeszcze istnieć w wolnych blokach dysku lub w Time Machine.
+Zakładka SQLite › Bezpieczeństwo › „Zaszyfruj bazę” przepisuje lokalną bazę (poczta, załączniki, kontakty, kolejka wysyłki) do SQLCipher (AES-256). Losowy klucz leży w Pęku kluczy macOS; bez niego bazy nie da się otworzyć (poczta na serwerze zostaje). Ustawienia interfejsu nie są szyfrowane, a kopia `.bmbk` nie jest szyfrowana kluczem z Pęku kluczy, żeby dało się ją przywrócić na innym Macu. Zamiast tego Narzędzia › Kopia zapasowa pyta o hasło (co najmniej 8 znaków): z hasłem cały plik jest szyfrowany SQLCipher (AES-256, klucz z hasła przez PBKDF2-HMAC-SHA512), bez hasła kopia jest zwykłym plikiem SQLite (po ostrzeżeniu). Hasła nie da się odzyskać. Po przywróceniu kopii zaszyfrowana baza jest szyfrowana ponownie. Usunięty stary plik może jeszcze istnieć w wolnych blokach dysku lub w Time Machine.
 
 ## Wydania i aktualizacje
 
