@@ -1,5 +1,5 @@
 /** Colour themes in Opcje → Motyw. The colours live in styles.css under html[data-theme]. */
-export const THEMES = ["green", "orange", "blue"] as const;
+export const THEMES = ["green", "orange", "blue", "thebat"] as const;
 export type Theme = (typeof THEMES)[number];
 const KEY = "batmail.theme";
 
