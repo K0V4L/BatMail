@@ -2,8 +2,10 @@
 
 pub mod attachments;
 pub mod backup;
+pub mod dbcrypt;
 pub mod demo;
 pub mod filters;
+pub mod images;
 pub mod imap;
 pub mod import;
 pub mod oauth;

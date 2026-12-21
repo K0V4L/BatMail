@@ -1,5 +1,6 @@
 use batmail_core::{
     backup::{self, BackupInfo, Extras},
+    dbcrypt,
     demo::{self, DEMO_ACCOUNT},
     filters::Filter,
     import::{import_into, ImportReport},
@@ -11,6 +12,7 @@ use batmail_core::{
     templates::{self, Expanded, MacroContext},
 };
 mod accounts;
+mod dbkey;
 mod gmail;
 
 use serde::Serialize;
@@ -758,6 +760,7 @@ async fn restore_backup(app: tauri::AppHandle, path: String) -> CmdResult<Restor
         let (_, extras) =
             backup::prepare_restore(std::path::Path::new(&path), &staging).map_err(err)?;
         let mut store = state.store.lock().map_err(err)?;
+        let was_encrypted = store.is_encrypted();
         // Close the live database so its WAL is folded back in before the file is moved.
         drop(std::mem::replace(
             &mut *store,
@@ -766,6 +769,12 @@ async fn restore_backup(app: tauri::AppHandle, path: String) -> CmdResult<Restor
         let swapped = backup::swap_in(&staging, &live);
         *store = Store::open(&live).map_err(err)?;
         let previous = swapped.map_err(err)?;
+        // A backup is plain; with encryption on, the restored mailbox is encrypted again.
+        if was_encrypted && !store.is_encrypted() {
+            if let Some(key) = dbcrypt::current_key() {
+                dbcrypt::convert(&mut store, &live, Some(key)).map_err(err)?;
+            }
+        }
         let accounts = store.list_accounts().map_err(err)?;
         let mut active = state.account_id.lock().map_err(err)?;
         if !accounts.iter().any(|a| a.id == *active) {
@@ -775,6 +784,108 @@ async fn restore_backup(app: tauri::AppHandle, path: String) -> CmdResult<Restor
         Ok(Restored {
             ui_settings: extras.ui_settings,
             previous: previous.map(|p| p.display().to_string()),
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Image Download Manager: downloads one remote image of an HTML message the user allowed and
+/// gives it back as a data: URL (the reader loads nothing from the network itself).
+#[tauri::command]
+async fn fetch_remote_image(url: String) -> CmdResult<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        batmail_core::images::fetch_image(&url)
+            .map(|img| img.data_url())
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Opens an http(s) link in the default browser.
+fn open_in_browser(url: &str) -> CmdResult<()> {
+    batmail_core::images::check_link(url).map_err(err)?;
+    #[cfg(target_os = "macos")]
+    let program = "/usr/bin/open";
+    #[cfg(not(target_os = "macos"))]
+    let program = "xdg-open";
+    std::process::Command::new(program)
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(err)
+}
+
+/// The window only ever shows BatMail itself. A link clicked in a message targets the whole window
+/// (`target="_top"`, allowed only on a click); that navigation is stopped here and the link goes
+/// to the default browser (http/https) or to the composer (mailto:). Anything else is refused.
+fn allow_navigation(app: &tauri::AppHandle, url: &tauri::Url) -> bool {
+    use tauri::Emitter;
+    match url.scheme() {
+        "tauri" | "asset" | "ipc" | "about" | "blob" => true,
+        "http" | "https"
+            if matches!(
+                url.host_str(),
+                Some("tauri.localhost" | "ipc.localhost" | "asset.localhost")
+            ) || (cfg!(debug_assertions)
+                && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))) =>
+        {
+            true
+        }
+        "http" | "https" => {
+            let _ = open_in_browser(url.as_str());
+            false
+        }
+        "mailto" => {
+            let _ = app.emit("mailto", url.as_str());
+            false
+        }
+        _ => false,
+    }
+}
+
+#[derive(Serialize)]
+struct EncryptionStatus {
+    encrypted: bool,
+    /// The key is kept in the macOS Keychain (elsewhere: a private file, for development).
+    keychain: bool,
+}
+
+#[tauri::command]
+fn db_encryption_status(state: State<AppState>) -> CmdResult<EncryptionStatus> {
+    Ok(EncryptionStatus {
+        encrypted: state.store.lock().map_err(err)?.is_encrypted(),
+        keychain: dbkey::KEYCHAIN,
+    })
+}
+
+/// Encrypts the local database with a new key kept in the Keychain, or decrypts it again.
+#[tauri::command]
+async fn set_db_encryption(app: tauri::AppHandle, on: bool) -> CmdResult<EncryptionStatus> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // No background sync may have the file open while it is rewritten.
+        let _sync = gmail::lock_sync()?;
+        let state = app.state::<AppState>();
+        let path = db_path(&state.data_dir);
+        let mut store = state.store.lock().map_err(err)?;
+        if store.is_encrypted() != on {
+            if on {
+                let key = dbcrypt::new_key().map_err(err)?;
+                // The key is saved (and read back) before anything is encrypted with it.
+                dbkey::store(&state.data_dir, &key)?;
+                if let Err(e) = dbcrypt::convert(&mut store, &path, Some(key)) {
+                    dbkey::delete(&state.data_dir);
+                    return Err(err(e));
+                }
+            } else {
+                dbcrypt::convert(&mut store, &path, None).map_err(err)?;
+                dbkey::delete(&state.data_dir);
+            }
+        }
+        Ok(EncryptionStatus {
+            encrypted: store.is_encrypted(),
+            keychain: dbkey::KEYCHAIN,
         })
     })
     .await
@@ -792,6 +903,13 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             // Copies of attachments opened in other apps are only needed while they are open.
             let _ = std::fs::remove_dir_all(opened_dir(&dir));
+            // An encrypted database is unlocked with the key from the Keychain.
+            if dbcrypt::is_encrypted_file(&db_path(&dir))? {
+                let key = dbkey::load(&dir)?.ok_or(
+                    "Baza BatMail jest zaszyfrowana, a klucza nie ma w Pęku kluczy. Przywróć kopię zapasową.",
+                )?;
+                dbcrypt::set_key(Some(key));
+            }
             let mut store = Store::open(db_path(&dir))?;
             let account_id = demo::startup_account(&mut store)?;
             app.manage(AppState {
@@ -799,6 +917,26 @@ pub fn run() {
                 account_id: Mutex::new(account_id),
                 data_dir: dir,
             });
+            // The main window is built here (not from the config alone) to guard navigation.
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == "main")
+                .cloned()
+                .ok_or("brak konfiguracji okna")?;
+            let nav = app.handle().clone();
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+                .on_navigation(move |url| allow_navigation(&nav, url))
+                .on_new_window(|url, _| {
+                    // No pop-up windows: web links go to the browser.
+                    if matches!(url.scheme(), "http" | "https") {
+                        let _ = open_in_browser(url.as_str());
+                    }
+                    tauri::webview::NewWindowResponse::Deny
+                })
+                .build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -845,7 +983,10 @@ pub fn run() {
             sync_all_accounts,
             create_backup,
             pick_backup,
-            restore_backup
+            restore_backup,
+            fetch_remote_image,
+            db_encryption_status,
+            set_db_encryption
         ])
         .run(tauri::generate_context!())
         .expect("error while running BatMail");

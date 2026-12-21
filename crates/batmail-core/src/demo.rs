@@ -80,6 +80,41 @@ fn with_attachments(plain: Vec<u8>, files: &[(&str, &str, &[u8])]) -> Vec<u8> {
     s.into_bytes()
 }
 
+/// Same as [`raw`] as a multipart/alternative message: the text body, then an HTML body with
+/// inline images (Content-ID, filename, MIME type, bytes) in a multipart/related part.
+fn with_html(plain: Vec<u8>, html: &str, inline: &[(&str, &str, &str, &[u8])]) -> Vec<u8> {
+    use base64::Engine;
+    let text = String::from_utf8(plain).expect("demo data is UTF-8");
+    let (headers, body) = text
+        .split_once("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
+        .expect("raw() layout");
+    let mut s = format!("{headers}MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"demo-alt\"\r\n\r\n--demo-alt\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{body}--demo-alt\r\nContent-Type: multipart/related; boundary=\"demo-rel\"\r\n\r\n--demo-rel\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n{html}\r\n");
+    for (cid, name, ct, data) in inline {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(data);
+        s.push_str(&format!("--demo-rel\r\nContent-Type: {ct}; name=\"{name}\"\r\nContent-ID: <{cid}>\r\nContent-Disposition: inline; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{b64}\r\n"));
+    }
+    s.push_str("--demo-rel--\r\n--demo-alt--\r\n");
+    s.into_bytes()
+}
+
+/// HTML newsletter of the demo: a remote image (blocked until allowed), an inline `cid:` logo,
+/// links, a script and a form that the reader must neutralise.
+pub const DEMO_NEWSLETTER_HTML: &str = r#"<!DOCTYPE html>
+<html lang="pl"><head><meta charset="utf-8"><title>Nowości grudnia</title>
+<style>.box{border:1px solid #d0d7de;border-radius:6px;padding:12px;font-family:Helvetica,sans-serif}
+.btn{display:inline-block;background:#1f6feb;color:#fff;padding:6px 12px;border-radius:4px;text-decoration:none}</style>
+<script>document.title = "skrypt zadziałał";</script></head>
+<body><div class="box"><p><img src="cid:logo@sklep.example" alt="Logo sklepu" width="16" height="16"> <b>Sklep Przykład</b></p>
+<h2 style="color:#1f6feb">Nowości grudnia</h2>
+<p><img src="https://example.invalid/banner.png" alt="Baner promocji" width="300" height="80"></p>
+<p>Rabat 20% na całą zimową kolekcję do końca roku.</p>
+<p><a class="btn" href="https://example.com/promocja">Zobacz ofertę</a></p>
+<p>Pytania? <a href="mailto:pomoc@sklep.example">pomoc@sklep.example</a></p>
+<form action="https://example.invalid/login"><input name="haslo" placeholder="hasło"></form>
+<p style="font-size:11px;color:#666">Nie chcesz newslettera? <a href="https://example.com/wypisz" onclick="alert(1)">Wypisz się</a></p></div>
+<img src="https://example.invalid/open-tracker.gif" width="1" height="1" alt="">
+</body></html>"#;
+
 const DEMO_INVOICE_HTML: &str = r#"<!DOCTYPE html>
 <html lang="pl"><head><meta charset="utf-8"><title>Faktura VAT 12/2026</title>
 <style>body{font-family:-apple-system,Helvetica,sans-serif;color:#222;margin:24px}h1{font-size:20px}
@@ -121,7 +156,7 @@ impl MailServer for DemoServer {
     fn select(&mut self, _: &str) -> Result<FolderStatus> {
         Ok(FolderStatus {
             uidvalidity: 1,
-            uid_next: 6,
+            uid_next: 7,
         })
     }
 
@@ -155,6 +190,13 @@ impl MailServer for DemoServer {
                 raw: raw("sent104@firma.pl", "Thu, 17 Dec 2026 10:00:00 +0100", DEMO_ACCOUNT, "anna.nowak@klient.pl", None, "Oferta wstępna", None,
                     "Dzień dobry, przesyłam ofertę wstępną. Pozdrawiam, Jan Kowalski"),
             },
+            FetchedMessage {
+                meta: meta(6, 105, &["INBOX"], false, false),
+                raw: with_html(raw("news105@sklep.example", "Fri, 18 Dec 2026 08:30:00 +0100", "Sklep Przykład <newsletter@sklep.example>", DEMO_ACCOUNT, None, "Nowości grudnia", None,
+                    "Sklep Przykład: nowości grudnia. Rabat 20% na całą zimową kolekcję do końca roku. Zobacz ofertę: https://example.com/promocja"),
+                    DEMO_NEWSLETTER_HTML,
+                    &[("logo@sklep.example", "logo.png", "image/png", DEMO_PNG)]),
+            },
         ];
         Ok(all
             .into_iter()
@@ -176,7 +218,7 @@ mod tests {
     fn deleted_demo_does_not_come_back() {
         let mut store = Store::open_in_memory().unwrap();
         let demo = startup_account(&mut store).unwrap();
-        assert_eq!(store.message_count().unwrap(), 5);
+        assert_eq!(store.message_count().unwrap(), 6);
         let gmail = store.ensure_account("me@gmail.com", "").unwrap();
         store.save_contact(demo, None, "", "x@y.pl", "").unwrap();
         store.queue_outbox(demo, "send_message", "{}").unwrap();
@@ -207,8 +249,8 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let acc = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
         let r = sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
-        assert_eq!(r.added, 5);
-        assert_eq!(store.list_threads(acc, "INBOX", None, 50).unwrap().len(), 3);
+        assert_eq!(r.added, 6);
+        assert_eq!(store.list_threads(acc, "INBOX", None, 50).unwrap().len(), 4);
         assert_eq!(store.list_threads(acc, "SENT", None, 50).unwrap().len(), 1);
         assert_eq!(
             store.list_threads(acc, "STARRED", None, 50).unwrap().len(),
@@ -394,7 +436,7 @@ mod tests {
         sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
 
         let rows = store.list_messages(acc, "INBOX", None, 50).unwrap();
-        assert_eq!(rows.len(), 4, "one row per message, not per thread");
+        assert_eq!(rows.len(), 5, "one row per message, not per thread");
         assert!(
             rows.windows(2).all(|w| w[0].date_ts >= w[1].date_ts),
             "newest first"
@@ -409,7 +451,7 @@ mod tests {
 
         let labels = store.list_labels(acc).unwrap();
         let inbox = labels.iter().find(|l| l.label == "INBOX").unwrap();
-        assert_eq!((inbox.total, inbox.unread), (4, 2));
+        assert_eq!((inbox.total, inbox.unread), (5, 3));
         assert_eq!(
             labels.iter().find(|l| l.label == "STARRED").unwrap().total,
             1
@@ -457,7 +499,7 @@ mod tests {
         let r = store
             .run_filters(acc, std::slice::from_ref(&clients))
             .unwrap();
-        assert_eq!((r.processed, r.changed), (5, 1));
+        assert_eq!((r.processed, r.changed), (6, 1));
         let rows = store.list_messages(acc, "Klienci", None, 10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].color.as_deref(), Some("green"));

@@ -57,6 +57,14 @@ Testy: `npm test` (TypeScript) i `cargo test -p batmail-core` (Rust). Test end-t
 
 Aplikacja nie jest jeszcze podpisana. Przy pierwszym uruchomieniu zbudowanej wersji: prawy klik na BatMail.app → Otwórz.
 
+## Wiadomości HTML i zdalne obrazki
+
+Wiadomość z częścią HTML jest pokazywana tak, jak przygotował ją nadawca, w ramce bez skryptów, formularzy i ładowania czegokolwiek z sieci (przełącznik HTML / Tekst nad nagłówkami oraz Widok › Treść jako HTML / tekst). Obrazki osadzone w wiadomości (`cid:`) są pokazywane od razu. Zdalne obrazki są domyślnie zablokowane, bo ich pobranie mówi nadawcy, że wiadomość została przeczytana. Pasek nad treścią (Image Download Manager, jak w The Bat!) pozwala pokazać je raz albo zawsze dla nadawcy lub domeny; listę zaufanych i opcję „zawsze pobieraj” ma zakładka SQLite › Bezpieczeństwo. Obrazki pobiera Rust (bez ciasteczek i referera, tylko obrazki do 5 MiB, nigdy z tego komputera ani sieci lokalnej) i przekazuje jako `data:`. Kliknięte łącze otwiera się w domyślnej przeglądarce, `mailto:` w kompozytorze; łącze, którego tekst pokazuje inny adres niż docelowy, dostaje obok prawdziwą nazwę serwera.
+
+## Szyfrowanie lokalnej bazy
+
+Zakładka SQLite › Bezpieczeństwo › „Zaszyfruj bazę” przepisuje lokalną bazę (poczta, załączniki, kontakty, kolejka wysyłki) do SQLCipher (AES-256). Losowy klucz leży w Pęku kluczy macOS; bez niego bazy nie da się otworzyć (poczta na serwerze zostaje). Ustawienia interfejsu nie są szyfrowane, a kopia `.bmbk` jest zawsze zapisywana bez szyfrowania, żeby dało się ją przywrócić na innym Macu; po przywróceniu kopii zaszyfrowana baza jest szyfrowana ponownie. Usunięty stary plik może jeszcze istnieć w wolnych blokach dysku lub w Time Machine.
+
 ## Wydania i aktualizacje
 
 Aplikacja sprawdza `https://github.com/K0V4L/BatMail/releases/latest/download/latest.json` (wtyczka `tauri-plugin-updater`). Paczki aktualizacji są podpisane kluczem updatera; klucz publiczny jest w `src-tauri/tauri.conf.json`, a prywatny tylko w sekretach repozytorium (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). Bez tego klucza nie da się wydać aktualizacji, którą przyjmą zainstalowane kopie, więc trzymaj jego kopię zapasową (np. w menedżerze haseł).

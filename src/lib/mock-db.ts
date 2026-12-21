@@ -9,7 +9,7 @@ const ts = (s: string) => Math.floor(Date.parse(s) / 1000);
 const m = (id: number, thr: number, rfc: string, refs: string[], subject: string, name: string, email: string,
   to: string[], cc: string[], date: string, body: string, labels: string[], seen: boolean, starred: boolean): MockMessage =>
   ({ id, gm_thrid: thr, rfc_message_id: rfc, references: refs, subject, from_name: name, from_email: email, to, cc,
-     date_ts: ts(date), body_text: body, has_attachments: false, seen, starred, labels });
+     date_ts: ts(date), body_text: body, body_html: null, has_attachments: false, seen, starred, labels });
 
 const parked = new Set<number>();
 const messages: MockMessage[] = [
@@ -23,7 +23,25 @@ const messages: MockMessage[] = [
     "Buduje się, dzięki. Jutro scalę gałąź.", ["INBOX"], false, false),
   m(5, 104, "<sent104@firma.pl>", [], "Oferta wstępna", "Jan Kowalski", "jan.kowalski@firma.pl", ["anna.nowak@klient.pl"], [], "2026-12-17T10:00:00+01:00",
     "Dzień dobry, przesyłam ofertę wstępną. Pozdrawiam, Jan Kowalski", ["SENT"], true, false),
+  m(6, 105, "<news105@sklep.example>", [], "Nowości grudnia", "Sklep Przykład", "newsletter@sklep.example", ["jan.kowalski@firma.pl"], [], "2026-12-18T08:30:00+01:00",
+    "Sklep Przykład: nowości grudnia. Rabat 20% na całą zimową kolekcję do końca roku. Zobacz ofertę: https://example.com/promocja", ["INBOX"], false, false),
 ];
+// HTML newsletter (message 6), as DEMO_NEWSLETTER_HTML in demo.rs.
+messages[5].body_html = `<!DOCTYPE html>
+<html lang="pl"><head><meta charset="utf-8"><title>Nowości grudnia</title>
+<style>.box{border:1px solid #d0d7de;border-radius:6px;padding:12px;font-family:Helvetica,sans-serif}
+.btn{display:inline-block;background:#1f6feb;color:#fff;padding:6px 12px;border-radius:4px;text-decoration:none}</style>
+<script>document.title = "skrypt zadziałał";</script></head>
+<body><div class="box"><p><img src="cid:logo@sklep.example" alt="Logo sklepu" width="16" height="16"> <b>Sklep Przykład</b></p>
+<h2 style="color:#1f6feb">Nowości grudnia</h2>
+<p><img src="https://example.invalid/banner.png" alt="Baner promocji" width="300" height="80"></p>
+<p>Rabat 20% na całą zimową kolekcję do końca roku.</p>
+<p><a class="btn" href="https://example.com/promocja">Zobacz ofertę</a></p>
+<p>Pytania? <a href="mailto:pomoc@sklep.example">pomoc@sklep.example</a></p>
+<form action="https://example.invalid/login"><input name="haslo" placeholder="hasło"></form>
+<p style="font-size:11px;color:#666">Nie chcesz newslettera? <a href="https://example.com/wypisz" onclick="alert(1)">Wypisz się</a></p></div>
+<img src="https://example.invalid/open-tracker.gif" width="1" height="1" alt="">
+</body></html>`;
 
 // Attachments of the demo invoice (message 2), as in demo.rs.
 const enc = (text: string) => new TextEncoder().encode(text);
@@ -39,9 +57,11 @@ const attachmentFiles = new Map<number, { info: AttachmentInfo; message: number;
   [1, { message: 2, info: { id: 1, filename: "Faktura_12_2026.html", content_type: "text/html; charset=UTF-8", size: 0, available: true, risky: false }, data: enc(DEMO_INVOICE_HTML) }],
   [2, { message: 2, info: { id: 2, filename: "uwagi.txt", content_type: "text/plain; charset=UTF-8", size: 0, available: true, risky: false }, data: enc("Uwagi do faktury 12/2026\n\n- płatność przelewem\n- w tytule podaj numer faktury\n") }],
   [3, { message: 2, info: { id: 3, filename: "logo.png", content_type: "image/png", size: 0, available: true, risky: false }, data: DEMO_PNG }],
+  [4, { message: 6, info: { id: 4, filename: "logo.png", content_type: "image/png", size: 0, available: true, content_id: "logo@sklep.example", risky: false }, data: DEMO_PNG }],
 ]);
 for (const a of attachmentFiles.values()) a.info.size = a.data?.length ?? 0;
 messages[1].has_attachments = true;
+messages[5].has_attachments = true;
 
 const outboxRows: OutboxEntry[] = [];
 const contacts: SavedContact[] = [];

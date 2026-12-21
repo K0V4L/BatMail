@@ -115,6 +115,21 @@ export const backups = {
 
 export const backend: Backend = isTauri() ? tauriBackend : mockBackend;
 
+/** HTML reader: remote images come through the Rust side (Image Download Manager). */
+export const reader = {
+  /** One remote image as a data: URL. */
+  fetchImage: (url: string): Promise<string> =>
+    isTauri() ? invoke("fetch_remote_image", { url }) : Promise.reject(new Error(t("img.onlyApp"))),
+};
+
+export interface EncryptionStatus { encrypted: boolean; keychain: boolean }
+/** At-rest encryption of the local database (SQLCipher); only in the app. */
+export const dbEncryption = {
+  status: (): Promise<EncryptionStatus | null> => (isTauri() ? invoke("db_encryption_status") : Promise.resolve(null)),
+  set: (on: boolean): Promise<EncryptionStatus> =>
+    isTauri() ? invoke("set_db_encryption", { on }) : Promise.reject(new Error(t("enc.onlyApp"))),
+};
+
 /** Rust engine inside the app; TypeScript fallback in a plain browser. */
 export async function resolveSignature(config: SignatureConfig, context: ComposeContext): Promise<ResolvedSignature> {
   if (isTauri()) return invoke<ResolvedSignature>("resolve_signature", { config, context });

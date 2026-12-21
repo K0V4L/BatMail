@@ -2,7 +2,10 @@ import "./styles.css";
 import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
 import { withSignature } from "./lib/compose";
-import { backend, backups, gmail, mailAccounts, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
+import { backend, backups, dbEncryption, gmail, mailAccounts, reader, expandTemplate, resolveSignature, runtimeName } from "./lib/backend";
+import { listen } from "@tauri-apps/api/event";
+import { cidOf, renderMessageHtml } from "./lib/html-message";
+import { domainOf as emailDomain, loadPolicy, savePolicy, trustFor, withDomain, withSender, type ImagePolicy } from "./lib/image-policy";
 import { aliasId, domainOf, parsePort, portForSecurity, summarize, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
 import { applySettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountFilterEditor, newFilter } from "./filter-editor";
@@ -430,7 +433,7 @@ function renderReader(): void {
     [t("hdr.date"), new Date(m.date_ts * 1000).toLocaleString(locale())],
   ];
   $("reader-headers").innerHTML = fields.map(([k, v]) => html`<dt class="text-slate-400">${k}:</dt><dd class="text-slate-800 break-words">${v}</dd>`.value).join("");
-  $("reader-body").textContent = m.body_text;
+  renderReaderBody(m);
   const list = state.readerAttachments;
   const error = state.readerAttachmentError;
   const items = list?.items ?? [];
@@ -451,8 +454,212 @@ function renderReader(): void {
       ${saveAllCount > 1 ? html`<button id="att-save-all" class="att-tool ml-auto">${t("att.saveAll")}</button>` : ""}
     </div>` : ""}
   `.value;
-  $("reader-meta").textContent = `${m.rfc_message_id} • ${t("reader.thread")} ${m.gm_thrid}`;
+  readerMetaText = `${m.rfc_message_id} • ${t("reader.thread")} ${m.gm_thrid}`;
+  $("reader-meta").textContent = readerMetaText;
 }
+
+// ---------- HTML reader and Image Download Manager ----------
+
+const FORMAT_KEY = "batmail.reader.format";
+/** HTML (as the sender designed it) or plain text, like View > Show as plain text in The Bat!. */
+let readerFormat: "html" | "text" = (() => { try { return localStorage.getItem(FORMAT_KEY) === "text" ? "text" : "html"; } catch { return "html"; } })();
+let imagePolicy: ImagePolicy = loadPolicy(localStorage);
+/** Messages whose images were allowed once ("Show images"), for this session. */
+const allowedMessages = new Set<number>();
+/** Downloaded remote images by URL (data: URL, or null when the download failed). */
+const remoteImages = new Map<string, string | null>();
+const imagesInFlight = new Set<string>();
+/** Inline (cid:) images of the message shown, by lowercase Content-ID. */
+let cidImages = { messageId: -1, map: new Map<string, string>() };
+/** Document now in the reader's iframe, so a re-render does not reload it. */
+let shownDocument = "";
+let shownRemote: string[] = [];
+let readerMetaText = "";
+const MAX_REMOTE_IMAGES = 60;
+const MAX_INLINE_BYTES = 5 * 1024 * 1024;
+
+function setReaderFormat(format: "html" | "text"): void {
+  readerFormat = format;
+  try { localStorage.setItem(FORMAT_KEY, format); } catch { /* storage unavailable */ }
+  if (state.current) renderReaderBody(state.current);
+}
+
+function setImagePolicy(next: ImagePolicy): void {
+  imagePolicy = next;
+  savePolicy(localStorage, next);
+  if (state.current) renderReaderBody(state.current);
+  if (state.activeTab === "sqlite") renderSecurity();
+}
+
+const imagesAllowed = (m: StoredMessage) => !!trustFor(imagePolicy, m.from_email) || allowedMessages.has(m.id);
+
+/** Text or sanitised HTML of the message, plus the bar about remote images. */
+function renderReaderBody(m: StoredMessage): void {
+  const hasHtml = !!m.body_html;
+  $("reader-format").classList.toggle("hidden", !hasHtml);
+  $("reader-format").querySelectorAll<HTMLButtonElement>("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.format === readerFormat)));
+  const showHtml = hasHtml && readerFormat === "html";
+  $("reader-body").classList.toggle("hidden", showHtml);
+  $("reader-html").classList.toggle("hidden", !showHtml);
+  if (!showHtml) {
+    $("reader-body").textContent = m.body_text;
+    $("reader-html").replaceChildren();
+    shownDocument = "";
+    shownRemote = [];
+    renderImagesBar(m);
+    return;
+  }
+  const allowed = imagesAllowed(m);
+  const cids = cidImages.messageId === m.id ? cidImages.map : new Map<string, string>();
+  const rendered = renderMessageHtml(m.body_html ?? "", {
+    cid: (id) => cids.get(id) ?? cids.get(id.split("@")[0]),
+    remote: allowed ? (url) => remoteImages.get(url) ?? undefined : undefined,
+  });
+  shownRemote = rendered.remote;
+  if (rendered.document !== shownDocument || !$("reader-html").firstElementChild) {
+    shownDocument = rendered.document;
+    mountMessageFrame(rendered.document, m.subject);
+  }
+  renderImagesBar(m);
+  if (allowed) void downloadImages(m.id, rendered.remote);
+}
+
+function renderImagesBar(m: StoredMessage): void {
+  const bar = $("reader-images");
+  const n = shownRemote.length;
+  if (!n) { bar.classList.add("hidden"); bar.replaceChildren(); return; }
+  const trust = trustFor(imagePolicy, m.from_email);
+  const domain = emailDomain(m.from_email);
+  bar.classList.remove("hidden");
+  if (!imagesAllowed(m)) {
+    bar.classList.remove("trusted");
+    bar.innerHTML = html`<span aria-hidden="true">🖼️</span><span>${t("img.blocked", { n })}</span>
+      <button data-img="show">${t("img.show")}</button>
+      ${m.from_email ? html`<button data-img="sender">${t("img.trustSender", { email: m.from_email })}</button>` : ""}
+      ${domain ? html`<button data-img="domain">${t("img.trustDomain", { domain })}</button>` : ""}`.value;
+    return;
+  }
+  bar.classList.add("trusted");
+  const pending = shownRemote.filter((u) => !remoteImages.has(u)).length;
+  const failed = shownRemote.filter((u) => remoteImages.get(u) === null).length;
+  const why = trust === "always" ? t("img.byAlways") : trust === "sender" ? t("img.bySender") : trust === "domain" ? t("img.byDomain", { domain: imagePolicy.domains.find((d) => domain === d || domain.endsWith(`.${d}`)) ?? domain }) : "";
+  bar.innerHTML = html`<span aria-hidden="true">🖼️</span>
+    <span>${pending ? t("img.loading", { done: n - pending, n }) : t("img.shown", { ok: n - failed, n })}</span>
+    ${failed && !pending ? html`<span>${t("img.failed", { n: failed })}</span>` : ""}
+    ${why ? html`<span>${why}</span>` : ""}
+    ${trust === "sender" || trust === "domain" ? html`<button data-img="untrust">${t("img.untrust")}</button>` : ""}
+    ${!trust && m.from_email ? html`<button data-img="sender">${t("img.trustSender", { email: m.from_email })}</button>` : ""}
+    ${!trust && domain ? html`<button data-img="domain">${t("img.trustDomain", { domain })}</button>` : ""}`.value;
+}
+
+/** Downloads the message's remote images through Rust, a few at a time, then shows them. */
+async function downloadImages(messageId: number, urls: string[]): Promise<void> {
+  const todo = urls.filter((u) => !remoteImages.has(u) && !imagesInFlight.has(u)).slice(0, MAX_REMOTE_IMAGES);
+  if (!todo.length) return;
+  todo.forEach((u) => imagesInFlight.add(u));
+  let next = 0;
+  const worker = async () => {
+    while (next < todo.length) {
+      const url = todo[next++];
+      let got: string | null = null;
+      try { got = await reader.fetchImage(url); } catch { got = null; }
+      remoteImages.set(url, got);
+      imagesInFlight.delete(url);
+      // Keep the cache bounded: the oldest images go first.
+      while (remoteImages.size > 300) remoteImages.delete(remoteImages.keys().next().value as string);
+      if (state.current?.id === messageId) renderImagesBar(state.current);
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  if (state.current?.id === messageId) renderReaderBody(state.current);
+}
+
+const toDataUrl = (bytes: Uint8Array, type: string) => new Promise<string>((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result));
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(new Blob([bytes as BlobPart], { type }));
+});
+
+/** Loads the inline images that the HTML refers to by cid: from the stored attachments. */
+async function loadInlineImages(m: StoredMessage): Promise<void> {
+  const source = m.body_html ?? "";
+  if (!/cid:/i.test(source) || cidImages.messageId === m.id) return;
+  const wanted = new Set([...source.matchAll(/cid:([^"'\s)>]+)/gi)].map((x) => cidOf(`cid:${x[1]}`) ?? ""));
+  const map = new Map<string, string>();
+  for (const a of state.readerAttachments?.items ?? []) {
+    const type = a.content_type.split(";")[0].trim().toLowerCase();
+    if (!a.available || !type.startsWith("image/") || a.size > MAX_INLINE_BYTES) continue;
+    const name = a.filename.toLowerCase();
+    // Messages stored before Content-IDs were kept are matched by file name (image001.png@…).
+    const ids = [...wanted].filter((w) => (a.content_id && w === a.content_id.toLowerCase()) || w.split("@")[0] === name);
+    if (!ids.length) continue;
+    try {
+      const url = await toDataUrl(await backend.attachmentBytes(a.id), type);
+      ids.forEach((id) => map.set(id, url));
+    } catch { /* stays a placeholder */ }
+  }
+  if (state.current?.id !== m.id) return;
+  cidImages = { messageId: m.id, map };
+  renderReaderBody(m);
+}
+
+function mountMessageFrame(doc: string, title: string): void {
+  const frame = document.createElement("iframe");
+  frame.className = "msg-frame";
+  // Without allow-scripts nothing in the message runs; same origin lets BatMail measure the
+  // frame; a clicked link may ask to navigate the window, which the app turns into opening the
+  // browser (see allow_navigation in src-tauri).
+  frame.setAttribute("sandbox", "allow-same-origin allow-top-navigation-by-user-activation");
+  frame.setAttribute("referrerpolicy", "no-referrer");
+  frame.title = title;
+  frame.addEventListener("load", () => fitMessageFrame(frame));
+  frame.srcdoc = doc;
+  $("reader-html").replaceChildren(frame);
+}
+
+function fitMessageFrame(frame: HTMLIFrameElement): void {
+  const d = frame.contentDocument;
+  if (!d) return;
+  // Scripts are off inside the frame, so nothing there can report its size: it is measured here.
+  const fit = () => { frame.style.height = `${Math.max(d.documentElement.scrollHeight, d.body?.scrollHeight ?? 0) + 4}px`; };
+  fit();
+  setTimeout(fit, 300);
+}
+
+/** mailto: link clicked in a message (the app stops the navigation and sends it here). */
+function composeMailto(href: string): void {
+  const [addr, query] = href.replace(/^mailto:/i, "").split("?");
+  const params = new URLSearchParams(query ?? "");
+  switchTab("mail");
+  startNew();
+  try { input("comp-to").value = decodeURIComponent(addr); } catch { input("comp-to").value = addr; }
+  const subject = params.get("subject");
+  if (subject) input("comp-subject").value = subject;
+  void updateComposerPreview();
+}
+if (isTauri()) void listen<string>("mailto", (e) => composeMailto(e.payload));
+
+$("reader-format").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-format]");
+  if (b) setReaderFormat(b.dataset.format === "text" ? "text" : "html");
+});
+
+$("reader-images").addEventListener("click", (e) => {
+  const action = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-img]")?.dataset.img;
+  const m = state.current;
+  if (!action || !m) return;
+  if (action === "show") { allowedMessages.add(m.id); renderReaderBody(m); }
+  if (action === "sender") setImagePolicy(withSender(imagePolicy, m.from_email, true));
+  if (action === "domain") setImagePolicy(withDomain(imagePolicy, emailDomain(m.from_email), true));
+  if (action === "untrust") {
+    const domain = emailDomain(m.from_email);
+    let next = withSender(imagePolicy, m.from_email, false);
+    for (const d of next.domains) if (domain === d || domain.endsWith(`.${d}`)) next = withDomain(next, d, false);
+    allowedMessages.delete(m.id);
+    setImagePolicy(next);
+  }
+});
 
 function findAttachment(id: number): AttachmentInfo | undefined {
   return state.readerAttachments?.items.find((a) => a.id === id);
@@ -481,7 +688,7 @@ function closeAttachmentPreview(): void {
   $("viewer-content").replaceChildren();
   markSelectedChip();
   $("attachment-viewer").classList.add("hidden");
-  $("reader-body").classList.remove("hidden");
+  $("reader-main").classList.remove("hidden");
 }
 
 /** Single click in the bar: select the attachment and show it in place of the message text. */
@@ -501,7 +708,7 @@ async function previewAttachment(id: number): Promise<void> {
   ($("viewer-save") as HTMLButtonElement).disabled = !item.available;
   note.classList.add("hidden");
   $("attachment-viewer").classList.remove("hidden");
-  $("reader-body").classList.add("hidden");
+  $("reader-main").classList.add("hidden");
   const message = (text: string) => content.replaceChildren(Object.assign(document.createElement("p"), { className: "p-3 text-xs text-slate-500", textContent: text }));
   if (kind === "none") { message(item.available ? t("att.noPreview") : t("att.unavailable")); return; }
   if ((kind === "html" || kind === "text") && item.size > MAX_TEXT_PREVIEW_BYTES) { message(t("att.tooBigPreview")); return; }
@@ -651,6 +858,7 @@ async function selectMessage(id: number): Promise<void> {
       state.readerAttachmentError = String(e instanceof Error ? e.message : e);
     }
     renderReader();
+    if (state.current) void loadInlineImages(state.current);
   }
   $("msg-rows").querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
   void renderFolders();
@@ -719,7 +927,53 @@ function switchTab(tab: Tab): void {
   }
 }
 
+/** Security section of the database tab: encryption on disk and trusted image senders. */
+function renderSecurity(): void {
+  input("img-always").checked = imagePolicy.always;
+  const entries = [...imagePolicy.senders.map((v) => ["sender", v] as const), ...imagePolicy.domains.map((v) => ["domain", v] as const)];
+  $("img-trusted").innerHTML = entries.length
+    ? entries.map(([kind, v]) => html`<li class="flex items-center gap-2"><span class="mono">${kind === "domain" ? `@${v}` : v}</span>
+        <button class="underline text-sky-500" data-untrust-kind="${kind}" data-untrust="${v}">${t("sec.remove")}</button></li>`.value).join("")
+    : html`<li class="text-slate-500">${t("sec.imgNone")}</li>`.value;
+  void dbEncryption.status().then((st) => {
+    const btn = $<HTMLButtonElement>("enc-toggle");
+    if (!st) {
+      $("enc-state").textContent = t("enc.onlyApp");
+      btn.classList.add("hidden");
+      return;
+    }
+    btn.classList.remove("hidden");
+    btn.disabled = false;
+    btn.dataset.on = String(st.encrypted);
+    btn.textContent = st.encrypted ? t("sec.encDisable") : t("sec.encEnable");
+    $("enc-state").textContent = `${st.encrypted ? t("sec.encOn") : t("sec.encOff")}${st.keychain ? "" : ` ${t("sec.encKeyFile")}`}`;
+  }).catch((e) => { $("enc-state").textContent = errorText(e); });
+}
+
+input("img-always").addEventListener("change", () => setImagePolicy({ ...imagePolicy, always: input("img-always").checked }));
+$("img-trusted").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-untrust]");
+  if (!b) return;
+  const v = b.dataset.untrust ?? "";
+  setImagePolicy(b.dataset.untrustKind === "domain" ? withDomain(imagePolicy, v, false) : withSender(imagePolicy, v, false));
+});
+$("enc-toggle").addEventListener("click", async () => {
+  const btn = $<HTMLButtonElement>("enc-toggle");
+  const on = btn.dataset.on !== "true";
+  if (!window.confirm(t(on ? "sec.encConfirmOn" : "sec.encConfirmOff"))) return;
+  btn.disabled = true;
+  $("enc-state").textContent = t("sec.encWorking");
+  try {
+    await dbEncryption.set(on);
+    renderSecurity();
+  } catch (e) {
+    $("enc-state").textContent = t("sec.encFailed", { e: errorText(e) });
+    btn.disabled = false;
+  }
+});
+
 async function renderSqlite(): Promise<void> {
+  renderSecurity();
   const rows = await backend.outbox();
   const describe = (payload: unknown): string => {
     if (typeof payload !== "object" || payload === null) return "";
@@ -1189,6 +1443,9 @@ mountMenus($("menubar"), {
     })),
     { label: t("m.zoomIn"), hint: "⌘+", disabled: currentZoom() === 175, run: () => void setZoom(stepZoom(currentZoom(), 1)) },
     { label: t("m.zoomOut"), hint: "⌘−", disabled: currentZoom() === 100, run: () => void setZoom(stepZoom(currentZoom(), -1)) },
+    { sep: true, label: "" },
+    { label: t("m.showHtml"), hint: readerFormat === "html" ? "✓" : "", run: () => setReaderFormat("html") },
+    { label: t("m.showText"), hint: readerFormat === "text" ? "✓" : "", run: () => setReaderFormat("text") },
     { sep: true, label: "" },
     { label: t("tab.mail"), run: () => switchTab("mail") },
   ],

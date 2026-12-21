@@ -40,7 +40,7 @@ try:
     frame = js("const f = document.querySelector('#viewer-content iframe'); return f && {sandbox: f.getAttribute('sandbox'), doc: f.srcdoc.slice(0, 200)}")
     print("html preview:", frame)
     assert frame and frame["sandbox"] == "" and "default-src 'none'" in frame["doc"]
-    assert js("return !document.querySelector('#reader-body').classList.contains('hidden')") is False
+    assert js("return !document.querySelector('#reader-main').classList.contains('hidden')") is False
     print("note:", js("return document.querySelector('#viewer-note').textContent"))
 
     chip_ids = js("return [...document.querySelectorAll('[data-att-id]')].map(c => c.dataset.attId)")

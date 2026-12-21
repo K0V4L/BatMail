@@ -70,3 +70,12 @@ body {
 .att-frame { width: 100%; height: 60vh; border: 0; background: #fff; }
 .att-image { max-width: 100%; max-height: 60vh; margin: 8px auto; display: block; image-rendering: auto; }
 .att-text { white-space: pre-wrap; font-family: ui-monospace, Menlo, monospace; font-size: 11px; padding: 8px; max-height: 60vh; color: var(--color-slate-800); }
+
+/* HTML reader: the message keeps its own white page, also in the dark theme. */
+.msg-frame { display: block; width: 100%; min-height: 4rem; border: 0; background: #fff; border-radius: 4px; }
+.img-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; padding: 4px 8px; border: 1px solid #d9a52b; border-radius: 4px; background: var(--color-slate-50); color: var(--color-slate-700); font-size: 11px; }
+.img-bar.trusted { border-color: var(--color-slate-200); background: var(--color-slate-50); }
+.img-bar button { text-decoration: underline; color: var(--color-sky-600, #0284c7); }
+.reader-format { display: inline-flex; border: 1px solid var(--color-slate-300); border-radius: 4px; overflow: hidden; font-size: 11px; }
+.reader-format button { padding: 1px 8px; color: var(--color-slate-600); }
+.reader-format button[aria-pressed="true"] { background: var(--color-slate-300); color: var(--color-slate-900); }
