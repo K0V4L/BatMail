@@ -19,6 +19,7 @@ const pl = {
   "tb.replyAll": "Wszystkim", "tb.replyAll.title": "Odpowiedz wszystkim (⇧⌘R)",
   "tb.forward": "Przekaż", "tb.forward.title": "Przekaż (⌘J)",
   "tb.import": "Importuj", "tb.import.title": "Importuj .eml lub .mbox",
+  "tb.export": "Eksportuj", "tb.export.title": "Eksportuj wiadomość, folder lub całą pocztę",
   "tb.db": "Baza:", "tb.data": "Dane:", "tb.demo": "demo",
   // folder tree and list
   "tree.name": "Nazwa", "tree.unread": "Nieprzecz.", "tree.total": "Razem", "tree.alias": "Konto / alias", "tree.folders": "Foldery",
@@ -353,6 +354,7 @@ const en: Record<Key, string> = {
   "tb.replyAll": "Reply All", "tb.replyAll.title": "Reply to all (⇧⌘R)",
   "tb.forward": "Forward", "tb.forward.title": "Forward (⌘J)",
   "tb.import": "Import", "tb.import.title": "Import .eml or .mbox",
+  "tb.export": "Export", "tb.export.title": "Export a message, a folder or all mail",
   "tb.db": "Database:", "tb.data": "Data:", "tb.demo": "demo",
   "tree.name": "Name", "tree.unread": "Unread", "tree.total": "Total", "tree.alias": "Account / alias", "tree.folders": "Folders",
   "folder.INBOX": "Inbox", "folder.SENT": "Sent", "folder.STARRED": "Starred", "folder.UNREAD": "Unread",

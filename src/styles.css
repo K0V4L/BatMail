@@ -62,6 +62,9 @@ body {
 .folder-active { color: #fff; }
 /* Na kolorowym tle ikona ma kolor tekstu, żeby była widoczna. */
 .folder-colored:not(.folder-active) .folder-icon { color: inherit; }
+/* Export: the Import arrow turned round (the ⇧ glyph has a different shape). */
+.act-icon.arrow-up { display: inline-block; rotate: 180deg; }
+.tool-btn { white-space: nowrap; }
 .menu-item { cursor: default; }
 .menu-item:hover { color: #fff; }
 .tool-btn { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 2px 8px; font-size: 10px; color: #c4c4c4; border-radius: 4px; }
@@ -151,6 +154,7 @@ body {
 [data-theme="thebat"] #btn-reply-all .act-icon { background-image: url("./assets/thebat/reply-all.svg"); }
 [data-theme="thebat"] #btn-forward .act-icon { background-image: url("./assets/thebat/forward.svg"); }
 [data-theme="thebat"] #btn-import .act-icon { background-image: url("./assets/thebat/import.svg"); }
+[data-theme="thebat"] #btn-export .act-icon { rotate: none; background-image: url("./assets/thebat/export.svg"); }
 
 /* Skośne, kolorowe zakładki pod listą. */
 [data-theme="thebat"] #filter-tabs { background: #181818; }
