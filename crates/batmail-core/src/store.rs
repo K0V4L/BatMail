@@ -122,6 +122,31 @@ CREATE TABLE IF NOT EXISTS pop3_uidls (
     gm_msgid INTEGER NOT NULL,
     PRIMARY KEY (account_id, uidl)
 );
+-- v9: OpenPGP keys and S/MIME certificates (private parts only passphrase-protected).
+CREATE TABLE IF NOT EXISTS crypto_keys (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('pgp','smime')),
+    fingerprint TEXT NOT NULL,
+    emails TEXT NOT NULL DEFAULT '',
+    label TEXT NOT NULL DEFAULT '',
+    algorithm TEXT NOT NULL DEFAULT '',
+    created_ts INTEGER NOT NULL DEFAULT 0,
+    expires_ts INTEGER,
+    can_sign INTEGER NOT NULL DEFAULT 0,
+    can_encrypt INTEGER NOT NULL DEFAULT 0,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    public_data BLOB NOT NULL,
+    secret_data BLOB,
+    source TEXT NOT NULL DEFAULT 'import',
+    added_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    UNIQUE (kind, fingerprint)
+);
+-- v9: raw form of signed/encrypted messages, needed to check or decrypt them later.
+CREATE TABLE IF NOT EXISTS message_security (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    raw BLOB NOT NULL
+);
 -- Text is folded in Rust (`fold`) before insert: unicode61 strips accents but does not map ł to l.
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     subject, sender, body,
@@ -129,7 +154,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 8;
+pub(crate) const SCHEMA_VERSION: i64 = 9;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -638,6 +663,12 @@ impl Store {
         };
         if save_attachments {
             save_parsed_attachments(&tx, id, msg)?;
+        }
+        if let Some((kind, raw)) = &msg.security {
+            tx.execute(
+                "INSERT OR IGNORE INTO message_security(message_id, kind, raw) VALUES (?1, ?2, ?3)",
+                params![id, kind, raw],
+            )?;
         }
         tx.execute("DELETE FROM message_labels WHERE message_id = ?1", [id])?;
         for label in &meta.labels {

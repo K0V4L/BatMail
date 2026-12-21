@@ -20,6 +20,7 @@
         <nav class="ml-auto flex items-center gap-1 text-xs">
           <button data-tab="mail" data-i18n="tab.mail" class="tab-btn px-3 py-1 rounded-md bg-slate-300 text-slate-900">Poczta</button>
           <button data-tab="contacts" data-i18n="tab.contacts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Książka adresowa</button>
+          <button data-tab="keys" data-i18n="tab.keys" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Klucze</button>
           <button data-tab="rules" data-i18n="tab.rules" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Stopki i reguły</button>
           <button data-tab="mime" data-i18n="tab.mime" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Inspektor MIME</button>
           <button data-tab="accounts" data-i18n="tab.accounts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Konta</button>
@@ -92,6 +93,8 @@
             <h2 id="reader-subject" class="text-base font-semibold text-slate-900"></h2>
             <div class="flex justify-end"><button id="btn-add-contact" class="text-[11px] text-sky-400 hover:underline" data-i18n="reader.addContact" data-i18n-title="reader.addContact.title" title="Dodaj nadawcę do książki adresowej">＋ Dodaj nadawcę do kontaktów</button></div>
             <dl id="reader-headers" class="grid grid-cols-[4rem_1fr] gap-x-3 gap-y-0.5 text-xs border-b border-slate-100 pb-3"></dl>
+            <!-- OpenPGP / S/MIME: podpis i szyfrowanie (wypełnia src/security.ts) -->
+            <div id="reader-security" class="hidden space-y-1 text-xs" role="status"></div>
             <!-- Pasek załączników jak w The Bat!: pod nagłówkami, nad treścią -->
             <div id="reader-attachments" class="text-xs text-slate-700"></div>
             <div id="attachment-viewer" class="hidden border border-slate-200 rounded">
@@ -164,6 +167,16 @@
           <div class="flex items-center justify-between mt-2.5">
             <span id="comp-status" class="text-[11px] text-slate-500" data-i18n="comp.hint">Zmiana pola „Od”, „Do” lub akcji przelicza stopkę natychmiast.</span>
             <div class="flex items-center gap-2">
+              <div id="comp-sec-box" class="flex items-center gap-2 text-[11px] text-slate-700 border border-slate-300 rounded px-2 py-1 bg-white" data-i18n-title="sec.compTitle" title="Podpis i szyfrowanie (jak menu Prywatność w The Bat!)">
+                <span aria-hidden="true">🔐</span>
+                <select id="comp-sec-scheme" class="bg-transparent text-[11px]" data-i18n-aria="sec.compScheme" aria-label="Zabezpieczenie wiadomości">
+                  <option value="" data-i18n="sec.compNone">Bez zabezpieczeń</option>
+                  <option value="pgp">OpenPGP</option>
+                  <option value="smime">S/MIME</option>
+                </select>
+                <label class="flex items-center gap-1"><input id="comp-sec-sign" type="checkbox" /><span data-i18n="sec.compSign">Podpisz</span></label>
+                <label class="flex items-center gap-1"><input id="comp-sec-encrypt" type="checkbox" /><span data-i18n="sec.compEncrypt">Szyfruj</span></label>
+              </div>
               <button id="btn-inspect-mime" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium" data-i18n="comp.inspect">Podejrzyj MIME</button>
               <button id="btn-send-msg" class="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium shadow-sm" data-i18n="comp.send">Wyślij</button>
             </div>
@@ -199,6 +212,24 @@
         </div>
         <p class="text-[11px] text-slate-400 mt-5" data-i18n="ct.help">Podpowiedzi w polu „Do” łączą kontakty z tej księgi z adresami z poczty. Zapisane kontakty są pierwsze i ich nazwa ma pierwszeństwo.</p>
       </section>
+    </main>
+
+    <!-- TAB: KEYS (OpenPGP keys and S/MIME certificates) -->
+    <main id="view-keys" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0 overflow-y-auto">
+      <div class="max-w-5xl space-y-3 text-xs">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-900" data-i18n="sec.keysTitle">Klucze OpenPGP i certyfikaty S/MIME</h2>
+          <p class="text-slate-500 mt-1" data-i18n="sec.keysDesc">Klucze prywatne są zapisane tylko w postaci chronionej hasłem (OpenPGP) lub jako plik PKCS#12 z hasłem (S/MIME). BatMail pyta o hasło przy podpisywaniu i odszyfrowywaniu i może je pamiętać do zamknięcia aplikacji.</p>
+        </div>
+        <div class="flex flex-wrap gap-2 items-center">
+          <button id="btn-key-generate" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" data-i18n="sec.genButton">Nowy klucz OpenPGP…</button>
+          <button id="btn-key-import" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="sec.importButton">Importuj klucz lub certyfikat…</button>
+          <button id="btn-key-forget" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="sec.forget">Zapomnij zapamiętane hasła</button>
+          <span id="keys-status" class="text-slate-600 break-words" role="status"></span>
+        </div>
+        <div id="keys-list" class="bg-white border border-slate-200 rounded-lg p-3 overflow-x-auto"></div>
+        <p class="text-slate-400" data-i18n="sec.keysHelp">Importuj klucze publiczne korespondentów (.asc) i ich certyfikaty (.pem, .crt, .cer), a własny certyfikat S/MIME z kluczem prywatnym jako plik .p12/.pfx. Certyfikaty z poprawnie podpisanych wiadomości S/MIME są dodawane same, ale nie są przez to uznawane za zaufane.</p>
+      </div>
     </main>
 
     <!-- TAB 2: RULES JSON EDITOR -->

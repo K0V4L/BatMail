@@ -12,6 +12,7 @@ use batmail_core::{
 };
 mod accounts;
 mod gmail;
+mod security;
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -23,6 +24,7 @@ struct AppState {
     /// Account whose mail is shown; switched from the folder tree.
     account_id: Mutex<i64>,
     data_dir: std::path::PathBuf,
+    secrets: security::Secrets,
 }
 
 fn acc(state: &State<AppState>) -> CmdResult<i64> {
@@ -599,11 +601,17 @@ async fn send_gmail(
     let account_id = acc(&app.state::<AppState>())?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        if accounts::owns(&state.data_dir, account_id) {
-            accounts::send(&state.data_dir, account_id, draft)
+        let protected = draft.security.is_some_and(|s| s.active());
+        let passphrases = state.secrets.snapshot();
+        let result = if accounts::owns(&state.data_dir, account_id) {
+            accounts::send(&state.data_dir, account_id, draft, &passphrases)
         } else {
-            gmail::send(&state.data_dir, account_id, draft)
+            gmail::send(&state.data_dir, account_id, draft, &passphrases)
+        };
+        if protected && result.is_ok() {
+            state.secrets.used();
         }
+        result
     })
     .await
     .map_err(err)?
@@ -931,6 +939,7 @@ pub fn run() {
                 store: Mutex::new(store),
                 account_id: Mutex::new(account_id),
                 data_dir: dir,
+                secrets: Default::default(),
             });
             Ok(())
         })
@@ -979,7 +988,20 @@ pub fn run() {
             sync_all_accounts,
             create_backup,
             pick_backup,
-            restore_backup
+            restore_backup,
+            security::crypto_list_keys,
+            security::crypto_import_pick,
+            security::crypto_import_attachment,
+            security::crypto_import_text,
+            security::crypto_import_pending,
+            security::crypto_generate_key,
+            security::crypto_delete_key,
+            security::crypto_export_key,
+            security::crypto_unlock,
+            security::crypto_forget_passphrases,
+            security::crypto_readiness,
+            security::crypto_open_message,
+            security::save_decrypted_attachment
         ])
         .run(tauri::generate_context!())
         .expect("error while running BatMail");
