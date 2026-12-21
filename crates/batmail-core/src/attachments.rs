@@ -79,6 +79,19 @@ const RISKY_EXTENSIONS: &[&str] = &[
     "plugin",
     "iso",
     "img",
+    "mobileconfig",
+    "shortcut",
+    "osax",
+    "xpc",
+    "appex",
+    "bundle",
+    "service",
+    "xip",
+    "sparseimage",
+    "sparsebundle",
+    "cdr",
+    "jnlp",
+    "desktop",
     "docm",
     "xlsm",
     "pptm",
@@ -122,6 +135,8 @@ mod tests {
         assert!(is_risky("Faktura.pdf.app", "application/octet-stream"));
         assert!(is_risky("run.COMMAND", "text/plain"));
         assert!(is_risky("x.bin", "application/x-msdownload"));
+        assert!(is_risky("wifi.mobileconfig", "application/octet-stream"));
+        assert!(is_risky("Faktura.shortcut", "application/octet-stream"));
         assert!(!is_risky("faktura.pdf", "application/pdf"));
         assert!(!is_risky("strona.html", "text/html"));
         assert!(!is_risky("bez_rozszerzenia", "application/octet-stream"));
