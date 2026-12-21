@@ -24,29 +24,29 @@ body {
 .dark ::-webkit-scrollbar-thumb { background: #4a4a4a; }
 
 /*
- * Motywy (Opcje → Motyw; src/theme.ts ustawia data-theme na <html>). Tło jest wspólne, motyw zmienia:
+ * Motywy (Widok → Motywy; src/theme.ts ustawia data-theme na <html>). Tło jest wspólne, motyw zmienia:
  *   --icon    ikony działań na pasku i ikony folderów w lewym panelu
- *   --accent  pasek nad aktywną zakładką i ramka zaznaczonego załącznika
- *   --sel     zaznaczenie na liście, w menu i wśród załączników
- *   --folder  aktywny folder
+ *   --accent  pasek nad aktywną zakładką, ramka zaznaczonego załącznika oraz (w 20%) zaznaczenie folderu i wiadomości
+ *   --sel     zaznaczenie w menu i wśród załączników
  */
-:root { --icon: #10b981; --accent: #3b82f6; --sel: #264f78; --folder: #327ca6; }
-:root[data-theme="orange"] { --icon: #f98b2b; --accent: #f98b2b; --sel: #6e3d12; --folder: #a9540f; }
-:root[data-theme="blue"] { --icon: #4da3ff; --accent: #4da3ff; --sel: #1f4f8f; --folder: #2a69bd; }
+:root { --icon: #10b981; --accent: #3b82f6; --sel: #264f78; }
+:root[data-theme="orange"] { --icon: #f98b2b; --accent: #f98b2b; --sel: #6e3d12; }
+:root[data-theme="blue"] { --icon: #4da3ff; --accent: #4da3ff; --sel: #1f4f8f; }
 .act-icon, .folder-icon { color: var(--icon); }
 .folder-icon { display: inline-block; vertical-align: -2px; margin-right: 3px; }
-.folder-active { background: var(--folder); color: #fff; }
+/* Paski zaznaczenia w obu panelach: 80% przezroczystości. */
+.dark { --row-sel: color-mix(in srgb, var(--accent) 20%, transparent); }
+.folder-active { background: var(--row-sel); color: #fff; }
 /* Na kolorowym tle ikona ma kolor tekstu, żeby była widoczna. */
-.folder-active .folder-icon, .folder-colored .folder-icon { color: inherit; }
+.folder-colored:not(.folder-active) .folder-icon { color: inherit; }
 .menu-item { cursor: default; }
 .menu-item:hover { color: #fff; }
 .tool-btn { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 2px 8px; font-size: 10px; color: #c4c4c4; border-radius: 4px; }
 .tool-btn:hover:not(:disabled) { background: #3a3a3a; }
 .ftab[aria-pressed="true"] { background: #1f1f1f; color: #fff; box-shadow: inset 0 2px 0 var(--accent); }
-.mail-card.selected { background: var(--sel); }
 .dark .mail-card { background: #242424; }
 .dark .mail-card:hover { background: #2c2c2c; }
-.dark .mail-card.selected { background: var(--sel); }
+.dark .mail-card.selected { background: var(--row-sel); }
 .dark .bg-slate-900 { background-color: #111; --color-slate-100: #f1f5f9; --color-slate-700: #334155; }
 .dark .bg-slate-800 { background-color: #4a4a4a; }
 .dark .bg-slate-900.border, .dark textarea.bg-slate-900 { border-color: #3a3a3a; }
@@ -110,7 +110,7 @@ body {
  * Motyw „The Bat”: kolory ciemnego The Bat! 10. W odróżnieniu od pozostałych zmienia też tła,
  * a ikony na pasku są wielobarwne (własne rysunki w src/assets/thebat).
  */
-:root[data-theme="thebat"] { --icon: #9cc6f0; --accent: #5fa8f5; --sel: #2b4a78; --folder: #2f5f9e; }
+:root[data-theme="thebat"] { --icon: #9cc6f0; --accent: #5fa8f5; --sel: #2b4a78; }
 [data-theme="thebat"] .dark {
   --color-slate-50: #2a2a2a; --color-slate-100: #303030; --color-slate-200: #3c3c3c; --color-slate-300: #4e4e4e;
   --color-slate-400: #9a9a9a; --color-slate-500: #ababab;
@@ -118,7 +118,7 @@ body {
 [data-theme="thebat"] .dark .bg-white, [data-theme="thebat"] .dark .mail-card { background-color: #2a2a2a; }
 [data-theme="thebat"] .dark :is(input, select, textarea).bg-white { background-color: #363636; }
 [data-theme="thebat"] .dark .mail-card:hover { background-color: #333333; }
-[data-theme="thebat"] .dark .mail-card.selected { background-color: var(--sel); }
+[data-theme="thebat"] .dark .mail-card.selected { background-color: var(--row-sel); }
 [data-theme="thebat"] header { background-color: #181818; }
 [data-theme="thebat"] #folder-tree [data-account] { border-bottom: 1px solid #2f4a70; }
 [data-theme="thebat"] .folder-icon { fill: rgb(47 127 230 / 0.6); }

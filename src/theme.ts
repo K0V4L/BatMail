@@ -1,4 +1,4 @@
-/** Colour themes in Opcje → Motyw. The colours live in styles.css under html[data-theme]. */
+/** Colour themes in Widok → Motywy. The colours live in styles.css under html[data-theme]. */
 export const THEMES = ["green", "orange", "blue", "thebat"] as const;
 export type Theme = (typeof THEMES)[number];
 const KEY = "batmail.theme";
@@ -12,13 +12,16 @@ let current: Theme = (() => { try { return parseTheme(localStorage.getItem(KEY))
 
 export const currentTheme = (): Theme => current;
 
-/** Applies the saved theme at start. */
-export function initTheme(): void {
-  document.documentElement.dataset.theme = current;
+/** Shows a theme without choosing it; null goes back to the chosen one. */
+export function previewTheme(theme: Theme | null): void {
+  document.documentElement.dataset.theme = theme ?? current;
 }
+
+/** Applies the saved theme at start. */
+export const initTheme = (): void => previewTheme(null);
 
 export function setTheme(theme: Theme): void {
   current = theme;
   try { localStorage.setItem(KEY, theme); } catch { /* storage unavailable */ }
-  initTheme();
+  previewTheme(null);
 }
