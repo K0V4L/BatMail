@@ -65,6 +65,8 @@ body {
 .folder-colored:not(.folder-active) .folder-icon { color: inherit; }
 /* Export: the Import arrow turned round (the ⇧ glyph has a different shape). */
 .act-icon.arrow-up { display: inline-block; rotate: 180deg; }
+/* Ikona rysowana jako SVG (glif ⟳ był w fontach systemowych wyraźnie mniejszy od pozostałych). */
+.act-icon.act-svg { display: inline-flex; height: 1.125rem; align-items: center; }
 .tool-btn { white-space: nowrap; }
 .menu-item { cursor: default; }
 .menu-item:hover { color: #fff; }
@@ -158,6 +160,7 @@ body {
 [data-theme="thebat"] .folder-icon { fill: rgb(47 127 230 / 0.6); }
 
 [data-theme="thebat"] header .act-icon { width: 24px; height: 19px; font-size: 0; background: center / contain no-repeat; }
+[data-theme="thebat"] header .act-icon svg { display: none; }
 [data-theme="thebat"] #btn-get-mail .act-icon { background-image: url("./assets/thebat/get.svg"); }
 [data-theme="thebat"] #btn-compose-new .act-icon { background-image: url("./assets/thebat/new.svg"); }
 [data-theme="thebat"] #btn-reply .act-icon { background-image: url("./assets/thebat/reply.svg"); }
