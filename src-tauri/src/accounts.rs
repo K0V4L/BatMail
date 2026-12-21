@@ -225,9 +225,14 @@ pub fn test(dir: &Path, account: MailAccount, password: &str) -> Result<TestResu
             let _ = c.logout();
             Ok(folders.len())
         });
-    let smtp =
-        smtp::password_transport(&a.smtp_host, a.smtp_port, a.smtp_security, &a.username, &pw)
-            .and_then(|t| smtp::test_transport(&t));
+    let smtp = smtp::password_transport(
+        &a.smtp_host,
+        a.smtp_port,
+        &a.username,
+        &pw,
+        a.smtp_security.into(),
+    )
+    .and_then(|t| smtp::test_transport(&t));
     Ok(TestResult {
         imap_ok: imap.is_ok(),
         imap: match imap {
@@ -372,9 +377,15 @@ fn deliver(
     let transport = secret::load(dir, &a.email)
         .ok_or("Brak hasła w Pęku kluczy; wpisz je w ustawieniach konta".to_string())
         .and_then(|pw| {
-            smtp::password_transport(&a.smtp_host, a.smtp_port, a.smtp_security, &a.username, &pw)
-                .map(|t| (t, pw))
-                .map_err(|e| e.to_string())
+            smtp::password_transport(
+                &a.smtp_host,
+                a.smtp_port,
+                &a.username,
+                &pw,
+                a.smtp_security.into(),
+            )
+            .map(|t| (t, pw))
+            .map_err(|e| e.to_string())
         });
     let (transport, pw) = match transport {
         Ok(t) => t,

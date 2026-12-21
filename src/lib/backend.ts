@@ -12,6 +12,8 @@ export interface Backend {
   listMessages(label: string, query?: string): Promise<MessageRow[]>;
   listLabels(): Promise<LabelInfo[]>;
   getMessage(id: number): Promise<StoredMessage | null>;
+  /** Deletes the local copy only, without contacting the mail server. */
+  deleteLocalMessage(id: number): Promise<void>;
   listAttachments(id: number): Promise<AttachmentList | null>;
   saveAttachment(id: number): Promise<boolean>;
   recoverAttachments(id: number): Promise<void>;
@@ -46,6 +48,7 @@ const tauriBackend: Backend = {
   listMessages: (label, query) => invoke("list_messages", { label, query: query?.trim() || null }),
   listLabels: () => invoke("list_labels"),
   getMessage: (id) => invoke("get_message", { id }),
+  deleteLocalMessage: (id) => invoke("delete_local_message", { id }),
   listAttachments: (messageId) => invoke("list_attachments", { messageId }),
   saveAttachment: (id) => invoke("save_attachment", { id }),
   recoverAttachments: (messageId) => invoke("recover_attachments", { messageId }),
@@ -74,9 +77,10 @@ const tauriBackend: Backend = {
 /** Gmail login and sync exist only in the app (Rust core); a browser has nothing to connect to. */
 const noGmail = (): never => { throw new Error(t("be.onlyAppGmail")); };
 export const gmail = {
-  status: (): Promise<GmailStatus> => (isTauri() ? invoke("gmail_status") : Promise.resolve({ client_id: "", has_secret: false, email: "", connected: false })),
+  status: (): Promise<GmailStatus> => (isTauri() ? invoke("gmail_status") : Promise.resolve({ client_id: "", has_secret: false, email: "", connected: false, mark_seen_on_server: true })),
   saveSettings: (clientId: string, clientSecret: string, clearSecret: boolean): Promise<void> =>
     isTauri() ? invoke("gmail_save_settings", { clientId, clientSecret, clearSecret }) : noGmail(),
+  setMarkSeen: (on: boolean): Promise<void> => (isTauri() ? invoke("gmail_set_mark_seen", { on }) : noGmail()),
   connect: (): Promise<string> => (isTauri() ? invoke("gmail_connect") : noGmail()),
   disconnect: (): Promise<void> => (isTauri() ? invoke("gmail_disconnect") : noGmail()),
   sync: (): Promise<SyncSummary> => (isTauri() ? invoke("gmail_sync") : noGmail()),

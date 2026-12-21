@@ -189,6 +189,22 @@ fn get_message(state: State<AppState>, id: i64) -> CmdResult<Option<StoredMessag
 }
 
 #[tauri::command]
+async fn delete_local_message(app: tauri::AppHandle, id: i64) -> CmdResult<()> {
+    let account_id = acc(&app.state::<AppState>())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _sync = gmail::lock_sync()?;
+        app.state::<AppState>()
+            .store
+            .lock()
+            .map_err(err)?
+            .delete_local_message(account_id, id)
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
 fn list_attachments(state: State<AppState>, message_id: i64) -> CmdResult<Option<AttachmentList>> {
     state
         .store
@@ -553,6 +569,11 @@ fn gmail_save_settings(
     gmail::save_settings(&state.data_dir, &client_id, &client_secret, clear_secret)
 }
 
+#[tauri::command]
+fn gmail_set_mark_seen(state: State<AppState>, on: bool) -> CmdResult<()> {
+    gmail::set_mark_seen_on_server(&state.data_dir, on)
+}
+
 /// Opens the browser login and waits for it, off the UI thread.
 #[tauri::command]
 async fn gmail_connect(app: tauri::AppHandle) -> CmdResult<String> {
@@ -792,6 +813,7 @@ pub fn run() {
             list_messages,
             list_labels,
             get_message,
+            delete_local_message,
             list_attachments,
             save_attachment,
             attachment_bytes,
@@ -812,6 +834,7 @@ pub fn run() {
             delete_account,
             gmail_status,
             gmail_save_settings,
+            gmail_set_mark_seen,
             gmail_connect,
             gmail_disconnect,
             gmail_sync,

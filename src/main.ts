@@ -16,6 +16,7 @@ import { buildMime, toBase64Url } from "./lib/mime";
 import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files";
 import { MAX_TEXT_PREVIEW_BYTES, attachmentIcon, blobType, blockedRemoteCount, decodeText, htmlPreviewDocument, previewKind } from "./lib/attachment-preview";
 import { beginForward, canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "./lib/send-composition";
+import { deleteLocalMessage } from "./lib/delete-message";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
@@ -403,6 +404,7 @@ function renderTable(): void {
       </div>`.value).join("")
     : `<div class="p-6 text-center text-slate-400 text-xs">${t("list.empty")}</div>`;
   for (const id of ["btn-reply", "btn-reply-all", "btn-forward"]) $<HTMLButtonElement>(id).disabled = !state.current;
+  $<HTMLButtonElement>("btn-delete-message").disabled = !state.current || state.current.id !== state.selectedId || deletingMessage;
 }
 
 async function refreshList(): Promise<void> {
@@ -620,9 +622,12 @@ function showContextMenu(x: number, y: number, items: MenuItem[]): void {
 
 async function selectMessage(id: number): Promise<void> {
   state.selectedId = id;
+  state.current = null;
   state.readerAttachments = null;
   state.readerAttachmentError = "";
   closeAttachmentPreview();
+  renderReader();
+  renderTable();
   const selected = await backend.getMessage(id);
   if (state.selectedId !== id) return;
   state.current = selected;
@@ -649,6 +654,43 @@ async function selectMessage(id: number): Promise<void> {
   }
   $("msg-rows").querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
   void renderFolders();
+}
+
+let deletingMessage = false;
+async function removeCurrentMessage(): Promise<void> {
+  const message = state.current;
+  if (!message || message.id !== state.selectedId || deletingMessage) return;
+  deletingMessage = true;
+  renderTable();
+  try {
+    const removed = await deleteLocalMessage(
+      message.id,
+      () => window.confirm(t("msg.confirmDelete", { subject: message.subject || t("comp.noSubject") })),
+      (id) => {
+        $("delete-message-status").textContent = t("msg.deleting");
+        return backend.deleteLocalMessage(id);
+      },
+    );
+    if (!removed) return;
+    if (state.selectedId === message.id) {
+      state.selectedId = null;
+      state.current = null;
+      state.readerAttachments = null;
+      closeAttachmentPreview();
+      renderReader();
+    }
+    $("delete-message-status").textContent = t("msg.deleted");
+    try {
+      await Promise.all([renderFolders(), refreshList()]);
+    } catch (e) {
+      $("delete-message-status").textContent = t("msg.refreshFailed", { e: errorText(e) });
+    }
+  } catch (e) {
+    $("delete-message-status").textContent = t("msg.deleteFailed", { e: errorText(e) });
+  } finally {
+    deletingMessage = false;
+    renderTable();
+  }
 }
 
 async function selectLabel(label: string): Promise<void> {
@@ -824,6 +866,7 @@ $("btn-close-composer").addEventListener("click", closeComposer);
 $("btn-reply").addEventListener("click", () => startReply(false));
 $("btn-reply-all").addEventListener("click", () => startReply(true));
 $("btn-forward").addEventListener("click", startForward);
+$("btn-delete-message").addEventListener("click", () => void removeCurrentMessage());
 
 $("btn-inspect-mime").addEventListener("click", () => switchTab("mime"));
 $<HTMLInputElement>("comp-files").addEventListener("change", (event) => {
@@ -1100,6 +1143,7 @@ mountMenus($("menubar"), {
     { label: t("m.reply"), hint: "⌘R", run: () => startReply(false), disabled: !cur() },
     { label: t("m.replyAll"), hint: "⇧⌘R", run: () => startReply(true), disabled: !cur() },
     { label: t("m.forward"), hint: "⌘J", run: startForward, disabled: !cur() },
+    { label: t("msg.delete"), run: () => void removeCurrentMessage(), disabled: !cur() || deletingMessage },
     { sep: true, label: "" },
     { label: cur()?.starred ? t("m.unstar") : t("m.star"), disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
     { label: state.rows.find((r) => r.id === cur()?.id)?.parked ? t("m.unpark") : t("m.park"), disabled: !cur(), run: () => { const r = state.rows.find((x) => x.id === cur()?.id); if (r) void backend.setMessageParked(r.id, !r.parked).then(refreshList); } },
@@ -1210,11 +1254,20 @@ function gmStatus(text: string, bad = false): void {
   el.className = bad ? "text-red-400" : "text-slate-500";
 }
 
+$("gm-mark-seen").addEventListener("change", (e) => {
+  const box = e.target as HTMLInputElement;
+  void gmail.setMarkSeen(box.checked).catch((err: unknown) => {
+    box.checked = !box.checked;
+    gmStatus(String(err instanceof Error ? err.message : err), true);
+  });
+});
+
 async function renderAccounts(): Promise<void> {
   const st = await gmail.status();
   input("gm-client-id").value = st.client_id;
   input("gm-client-secret").value = "";
   input("gm-client-secret").placeholder = st.has_secret ? t("acc.secretSaved") : t("acc.secretOptional");
+  input("gm-mark-seen").checked = st.mark_seen_on_server;
   gmStatus(st.connected ? t("acc.connectedAs", { email: st.email }) : t("acc.notConnected"));
   const accounts = await backend.listAccounts();
   const imap = new Set((await mailAccounts.list()).map((a) => a.email.toLowerCase()));
@@ -1272,7 +1325,7 @@ $("gm-connect").addEventListener("click", () => void gmailAction(t("acc.waiting"
 }));
 $("gm-sync").addEventListener("click", () => void gmailAction(t("acc.syncing"), async () => {
   const r = await syncMail();
-  return t("acc.syncDone", { folder: r.folder, added: r.added, refreshed: r.refreshed, skipped: r.skipped ? t("acc.syncSkipped", { n: r.skipped }) : "" });
+  return t("acc.syncDone", { folder: r.folder, added: r.added, refreshed: r.refreshed, skipped: r.skipped ? t("acc.syncSkipped", { n: r.skipped }) : "", marked: r.marked_seen ? t("acc.syncMarked", { n: r.marked_seen }) : "" });
 }));
 $("gm-disconnect").addEventListener("click", () => void gmailAction(t("acc.disconnecting"), async () => {
   await gmail.disconnect();
