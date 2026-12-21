@@ -6,6 +6,7 @@ export type ComposeAction = "compose" | "reply" | "reply_all" | "forward";
 export type Placement = "above_quote" | "below_quote";
 
 export interface Alias { email: string; name: string; role?: string; phone?: string }
+export interface QuickTemplate { name: string; text: string }
 export interface Signature { name: string; text: string; html: string }
 export interface RuleMatch {
   alias_id?: string;
@@ -30,10 +31,21 @@ export interface SignatureConfig {
   templates?: Templates;
   /** Per-account overrides of `templates`, keyed by alias id; missing actions fall back to `templates`. */
   alias_templates?: Record<string, Partial<Templates>>;
+  /** Per-folder (label) templates, like folder templates in The Bat!; they win over account templates. */
+  folder_templates?: Record<string, Partial<Templates>>;
+  /** Per-contact templates keyed by address (`anna@klient.pl`) or domain (`@klient.pl`); they win over all others. */
+  contact_templates?: Record<string, Partial<Templates>>;
+  /** Quick Templates: inserted by name (type the name and press ⌃Space) or with %QInclude="name". */
+  quick_templates?: QuickTemplate[];
   /** Sorting Office filters; evaluated by the Rust core (see crates/batmail-core/src/filters.rs). */
   filters?: unknown[];
 }
-export interface FilterReport { processed: number; changed: number }
+export interface FilterReport { processed: number; changed: number; skipped_effects?: number }
+/** Result of a Sorting Office event (new mail, read, replied), see src-tauri/src/sorting_office.rs. */
+export interface EventReport {
+  processed: number; changed: number; captured: number; sent: number; files: number; programs: number; skipped: number; errors: string[];
+}
+export interface Approved { folders: string[]; programs: string[] }
 export interface ComposeContext { alias_id: string; action: ComposeAction; recipients: string[] }
 export interface ResolvedSignature {
   rule_id: string | null;
@@ -106,12 +118,25 @@ export type FilterAction =
   | { type: "remove_label"; label: string }
   | { type: "mark_read" }
   | { type: "star" }
-  | { type: "set_color"; color: string };
+  | { type: "set_color"; color: string }
+  | { type: "mark_unread" }
+  | { type: "park" }
+  | { type: "forward"; to: string; note?: string }
+  | { type: "redirect"; to: string }
+  | { type: "auto_reply"; subject?: string; text: string }
+  | { type: "capture_address" }
+  | { type: "export"; folder: string }
+  | { type: "save_attachments"; folder: string }
+  | { type: "run_program"; path: string };
+/** When a filter runs, like the filter groups of The Bat!'s Sorting Office. */
+export type FilterCategory = "incoming" | "outgoing" | "read" | "replied";
 export interface FilterDef {
   id: string;
   name?: string;
   enabled?: boolean;
   mode?: "all" | "any";
+  /** Default: incoming. */
+  category?: FilterCategory;
   conditions: FilterCondition[];
   actions: FilterAction[];
   stop?: boolean;
