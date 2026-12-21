@@ -1,0 +1,8 @@
+# Actions are pinned to commit SHAs (a moved tag cannot change what runs with the signing key).
+# Dependabot proposes the SHA of each new release as a pull request once a week.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
