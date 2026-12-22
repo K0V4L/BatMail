@@ -60,6 +60,8 @@ describe("reply recipients", () => {
     expect(replyRecipients(m, own, false)).toEqual({ to: ["anna@x.pl"], cc: [] });
   });
   it("answers my own message to the people it went to", () => {
+    // Reply-To replaces the sender, but not when I answer my own message.
+    expect(replyRecipients({ ...m, reply_to: ["Biuro <biuro@x.pl>"] }, own, false)).toEqual({ to: ["biuro@x.pl"], cc: [] });
     expect(replyRecipients({ from_email: "me@x.pl", to: ["jan@x.pl"], cc: ["ewa@x.pl"] }, own, true)).toEqual({ to: ["jan@x.pl"], cc: ["ewa@x.pl"] });
     expect(replyRecipients({ from_email: "me@x.pl", to: ["me@x.pl"], cc: [] }, own, false)).toEqual({ to: ["me@x.pl"], cc: [] });
   });

@@ -35,6 +35,9 @@ import { deleteLocalMessage } from "./lib/delete-message";
 import { composerSecurity, decryptedBody, ensureSendReady, formDialog, importKeyFromAttachment, initSecurity, prefillForReply, renderKeys, setComposerSecurity, showMessageSecurity, wasEncrypted } from "./security";
 import { decodeFile, DraftKeeper, draftMatches, newSession, withoutSignature, type DraftPayload, type StoredDraft } from "./lib/drafts";
 import { splitRecipients } from "./lib/signatures";
+import { layOut, imagesReady, type PrintedMessage } from "./lib/print-message";
+import { finderFrom, loadVirtual, RESULTS, savedId, savedLabel, saveVirtual, UNIFIED, valuesOf, type Finder, type VirtualFolder } from "./lib/finder";
+import { listRows, threadsOf } from "./lib/threads";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
   AccountInfo, Approved, AttachmentInfo, AttachmentList, DeliveryResult, OutboxEntry, EventReport, FilterCategory, QuickTemplate,
@@ -104,7 +107,22 @@ const allRecipients = () => ["comp-to", "comp-cc", "comp-bcc"].flatMap((id) => s
 const SYSTEM_LABELS = new Set(["ALL", "INBOX", "SENT", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "DRAFT", "SPAM", "TRASH"]);
 /** Messages not sent yet; no server folder can have this name. */
 const OUTBOX = "\\Outbox";
-const labelName = (l: string) => (l === OUTBOX ? t("folder.OUTBOX") : SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
+let virtualFolders: VirtualFolder[] = loadVirtual();
+/** Last search in the Message Finder, shown as a folder until the next start. */
+let lastSearch: Finder | null = null;
+
+/** The search behind a view over several accounts; null for a folder of the account shown. */
+function finderOf(label: string): Finder | null {
+  if (label === UNIFIED) return { label: "INBOX" };
+  if (label === RESULTS) return lastSearch;
+  const id = savedId(label);
+  return id === null ? null : virtualFolders.find((v) => v.id === id)?.finder ?? null;
+}
+
+const finderName = (l: string): string | null => (l === UNIFIED ? t("fd.unified") : l === RESULTS ? t("fd.results")
+  : virtualFolders.find((v) => v.id === savedId(l))?.name ?? null);
+
+const labelName = (l: string) => finderName(l) ?? (l === OUTBOX ? t("folder.OUTBOX") : SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
 /** System folders first, user labels after, like the folder tree of The Bat!. */
 const LABEL_ORDER = ["INBOX", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "ALL", "DRAFT", OUTBOX, "SENT"];
 /** Always shown, after every other folder: local Trash ("Delete locally") and the server's Trash. */
@@ -194,6 +212,12 @@ const keeper = new DraftKeeper({
 /** Encrypted messages and quotes of decrypted ones are never written to disk in plain text. */
 const confidential = () => session.confidential || !!composerSecurity()?.encrypt;
 
+const sendOptions = () => ({ priority: Number(input("comp-priority").value), receipt: input("comp-receipt").checked });
+function setSendOptions(priority = 0, receipt = false): void {
+  input("comp-priority").value = String(priority);
+  input("comp-receipt").checked = receipt;
+}
+
 function capturePayload(): DraftPayload {
   const p = state.parent;
   return {
@@ -201,7 +225,7 @@ function capturePayload(): DraftPayload {
     to: input("comp-to").value, cc: input("comp-cc").value, bcc: input("comp-bcc").value,
     subject: input("comp-subject").value, body: input("comp-body").value,
     parent: p && { id: p.id, rfc_message_id: p.rfc_message_id, references: p.references },
-    security: composerSecurity(), files: state.composeAttachments.length,
+    security: composerSecurity(), ...sendOptions(), files: state.composeAttachments.length,
   };
 }
 
@@ -308,6 +332,7 @@ function fillComposer(p: Omit<DraftPayload, "parent" | "files">, parent: StoredM
   state.composeAttachments = files;
   renderComposeAttachments();
   setComposerSecurity(p.security ?? null);
+  setSendOptions(p.priority, p.receipt);
   if (config.aliases[p.aliasId]) input("comp-from").value = p.aliasId;
   input("comp-to").value = p.to;
   input("comp-cc").value = p.cc;
@@ -329,7 +354,7 @@ async function openDraft(id: number): Promise<void> {
     const ref = draft.payload.parent;
     // The answered message may have been deleted since; its headers keep the thread together.
     const parent: StoredMessage | null = ref && ((await backend.getMessage(ref.id)) ?? {
-      ...ref, gm_thrid: 0, subject: "", from_name: "", from_email: "", to: [], cc: [], date_ts: 0, body_text: "", has_attachments: false, seen: true, starred: false,
+      ...ref, account_id: 0, gm_thrid: 0, subject: "", from_name: "", from_email: "", to: [], cc: [], date_ts: 0, body_text: "", has_attachments: false, seen: true, starred: false,
     });
     session = newSession({ id });
     fillComposer(draft.payload, parent, files);
@@ -447,6 +472,7 @@ async function startNew(to = "", bcc = ""): Promise<void> {
   if (!(await releaseComposer())) return;
   session = newSession();
   state.composeAttachments = [];
+  setSendOptions();
   renderComposeAttachments();
   state.parent = null;
   setComposerSecurity(null);
@@ -476,9 +502,11 @@ async function startReply(all: boolean, quoting: Quoting = "all"): Promise<void>
   const quoted = quoting === "none" ? "" : quoting === "selection" ? readerSelection() || undefined : undefined;
   if (!(await releaseComposer())) return;
   session = newSession({ confidential: wasEncrypted(parent.id) });
+  setSendOptions();
   state.composeAttachments = [];
   renderComposeAttachments();
   state.parent = parent;
+  await answerFrom(parent);
   prefillForReply(parent.id);
   const recipients = replyRecipients(parent, ownEmails(), all);
   input("comp-to").value = recipients.to.join(", ");
@@ -497,8 +525,10 @@ async function startForward(): Promise<void> {
   if (!confirmMissing(missing) || !(await releaseComposer())) return;
   session = newSession({ confidential: secret, filesDirty: files.length > 0 });
   state.composeAttachments = files;
+  setSendOptions();
   renderComposeAttachments();
   state.parent = parent;
+  await answerFrom(parent);
   prefillForReply(parent.id);
   input("comp-to").value = "";
   input("comp-cc").value = "";
@@ -542,7 +572,7 @@ async function sendMessage(): Promise<void> {
       config, aliasId, action: state.action,
       recipients, cc, bcc,
       subject: input("comp-subject").value.trim() || t("comp.noSubject"),
-      body: input("comp-body").value, parent, files: state.composeAttachments, security,
+      body: input("comp-body").value, parent, files: state.composeAttachments, security, ...sendOptions(),
     });
     const result = await composeSender.send(snapshot);
     if (result.status === "sent") {
@@ -601,6 +631,7 @@ function removeIdentity(id: string): void {
   }
 }
 
+let activeAccountId = 0;
 /** Folders of the account shown, in tree order (for "Move to"). */
 let folderList: string[] = [];
 
@@ -623,6 +654,7 @@ async function renderFolders(): Promise<void> {
   const sum = all.reduce((t, l) => ({ unread: t.unread + (l.label === "INBOX" ? l.unread : 0), total: t.total + (l.label === "INBOX" ? l.total : 0) }), { unread: 0, total: 0 });
   const accounts = await backend.listAccounts();
   const activeId = await backend.activeAccount();
+  activeAccountId = activeId;
   const gmailStatus = await gmail.status();
   if (gmailStatus.connected) {
     addIdentity("__gmail_account", gmailStatus.email, config.aliases["__gmail_account"]?.name ?? "");
@@ -637,7 +669,114 @@ async function renderFolders(): Promise<void> {
       <span class="w-14 text-right">${l.unread || ""}</span><span class="w-14 text-right opacity-70">${l.total}</span>
     </button>`.value).join("");
   void notifier.badge(notifySettings.badge).catch(() => undefined);
-  $("folder-tree").innerHTML = accounts.map((a) => accountRow(a) + (a.id === activeId ? folderRows : "")).join("");
+  accountEmails = new Map(accounts.map((a) => [a.id, a.email]));
+  finderLabels = [...(accounts.length > 1 ? [UNIFIED] : []), ...virtualFolders.map((v) => savedLabel(v.id)), ...(lastSearch ? [RESULTS] : [])];
+  const finderRow = (l: string) => html`
+    <button data-label="${l}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l === state.activeLabel ? "folder-active" : "text-slate-700 hover:bg-slate-200/60"} ${foundCounts.get(l)?.unread ? "font-semibold" : ""}">
+      <span class="flex-1 truncate text-left">${folderIcon(l)} ${labelName(l)}</span>
+      <span class="w-14 text-right">${foundCounts.get(l)?.unread || ""}</span><span class="w-14 text-right opacity-70">${foundCounts.get(l)?.total ?? ""}</span>
+    </button>`.value;
+  const section = finderLabels.length
+    ? html`<div class="px-2 py-1 font-semibold text-slate-500">${t("fd.section")}</div>`.value + finderLabels.map(finderRow).join("") : "";
+  $("folder-tree").innerHTML = section + accounts.map((a) => accountRow(a) + (a.id === activeId ? folderRows : "")).join("");
+  void countFinders();
+}
+
+/** Views over all accounts now in the tree, and how many messages each had at the last count. */
+let finderLabels: string[] = [];
+let accountEmails = new Map<number, string>();
+const foundCounts = new Map<string, { total: number; unread: number }>();
+
+/** Searches can take a moment in a large mailbox, so the tree shows the last counts until the new ones come. */
+let countAgain = false;
+const countFinders = async (): Promise<void> => {
+  countAgain = true;
+  await countAll().catch(() => undefined);
+};
+const countAll = singleFlight(async () => {
+  while (countAgain) {
+    countAgain = false;
+    await countOnce();
+  }
+});
+async function countOnce(): Promise<void> {
+  const labels = finderLabels.filter((l) => finderOf(l));
+  if (!labels.length) return;
+  const counts = await backend.countFound(labels.map((l) => finderOf(l)!));
+  const changed = labels.filter((l, i) => {
+    const old = foundCounts.get(l);
+    foundCounts.set(l, counts[i]);
+    return old?.total !== counts[i].total || old.unread !== counts[i].unread;
+  });
+  for (const row of document.querySelectorAll<HTMLElement>("#folder-tree [data-label]")) {
+    const n = changed.includes(row.dataset.label ?? "") ? foundCounts.get(row.dataset.label!) : undefined;
+    if (!n) continue;
+    row.classList.toggle("font-semibold", n.unread > 0);
+    row.children[1].textContent = n.unread ? String(n.unread) : "";
+    row.children[2].textContent = String(n.total);
+  }
+}
+
+/** Message Finder: searches, and with a name also keeps the search as a virtual folder. */
+async function openFinder(edit?: VirtualFolder, asFolder = false): Promise<void> {
+  const accounts = await backend.listAccounts();
+  const now = valuesOf(edit?.finder ?? (asFolder ? {} : lastSearch ?? {}));
+  const text = (id: string, label: Key, type: "text" | "date" | "number" = "text", autofocus = false) => ({ id, label: t(label), type, value: String(now[id] ?? ""), autofocus });
+  const check = (id: string, label: Key) => ({ id, label: t(label), type: "checkbox" as const, value: !!now[id] });
+  const folders = folderList.filter((l) => !VIRTUAL.has(l) && l !== TRASH);
+  if (now.label && !folders.includes(String(now.label))) folders.push(String(now.label));
+  const v = await formDialog({
+    title: t(edit ? "fd.edit" : "fd.title"), note: t("fd.note"), submit: t(edit ? "fd.save" : "fd.search"),
+    fields: [
+      text("text", "fd.text", "text", true),
+      { id: "account", label: t("fd.account"), type: "select", value: String(now.account), options: [["", t("fd.anyAccount")], ...accounts.map((a): [string, string] => [String(a.id), a.email])] },
+      text("from", "fd.from"),
+      { id: "label", label: t("fd.folder"), type: "select", value: String(now.label), options: [["", t("fd.anyFolder")], ...folders.map((l): [string, string] => [l, labelName(l)])] },
+      text("to", "fd.to"), text("subject", "fd.subject"), text("body", "fd.body"),
+      { id: "name", label: t(edit || asFolder ? "fd.nameEdit" : "fd.name"), type: "text", value: edit?.name },
+      text("since", "fd.since", "date"), text("until", "fd.until", "date"), text("min", "fd.min", "number"), text("max", "fd.max", "number"),
+      check("attachments", "fd.attachments"), check("unread", "fd.unread"), check("starred", "fd.starred"),
+    ],
+    check: (x) => {
+      if ((edit || asFolder) && !String(x.name).trim()) return t("fd.needName");
+      return x.since && x.until && String(x.since) > String(x.until) ? t("fd.dates") : null;
+    },
+  });
+  if (!v) return;
+  const finder = finderFrom(v);
+  const name = String(v.name).trim();
+  let label = RESULTS;
+  if (name) {
+    const id = edit?.id ?? crypto.randomUUID();
+    const folder = { id, name, finder };
+    virtualFolders = edit ? virtualFolders.map((f) => (f.id === id ? folder : f)) : [...virtualFolders, folder];
+    saveVirtual(virtualFolders);
+    label = savedLabel(id);
+    foundCounts.delete(label);
+  } else {
+    lastSearch = finder;
+    foundCounts.delete(RESULTS);
+  }
+  input("search-input").value = "";
+  switchTab("mail");
+  await selectLabel(label);
+}
+
+async function deleteVirtual(v: VirtualFolder): Promise<void> {
+  if (!window.confirm(t("fd.deleteConfirm", { name: v.name }))) return;
+  virtualFolders = virtualFolders.filter((f) => f.id !== v.id);
+  saveVirtual(virtualFolders);
+  if (state.activeLabel === savedLabel(v.id)) await selectLabel("INBOX"); else await renderFolders();
+}
+
+/** Menu of a view over several accounts, in place of the folder commands. */
+function finderItems(label: string): MenuItem[] {
+  const saved = virtualFolders.find((v) => v.id === savedId(label));
+  return [
+    { label: t("fd.new"), run: () => void openFinder(undefined, true) },
+    { label: t("fd.change"), disabled: label === UNIFIED, run: () => void openFinder(saved) },
+    { label: t("fd.delete"), disabled: !saved, run: () => { if (saved) void deleteVirtual(saved); } },
+  ];
 }
 
 const FOLDER_COLORS: Record<string, [Key, string]> = {
@@ -657,8 +796,41 @@ function formatSize(n: number): string {
 const AVATAR_COLORS = ["#c0392b", "#2980b9", "#27ae60", "#8e44ad", "#d68910", "#16a085", "#7f8c8d"];
 const initials = (n: string) => n.replace(/[<>"@.]/g, " ").trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
 
-/** Messages in the list, in its order (sorted and filtered by the store). */
-const visibleRows = (): MessageRow[] => state.rows;
+const THREADS_KEY = "batmail.threads";
+/** View > Threads: replies under the message they belong to. */
+let threadView = localStorage.getItem(THREADS_KEY) === "1";
+/** Threads now open; the others show only their first message. */
+const openThreads = new Set<number>();
+
+const threadRows = () => listRows(state.rows, threadView, openThreads);
+/** Messages now shown in the list, in its order. Replies in a closed thread are in `state.rows` only. */
+const visibleRows = (): MessageRow[] => threadRows().map((r) => r.row);
+
+function setThreadView(on: boolean): void {
+  threadView = on;
+  try { localStorage.setItem(THREADS_KEY, on ? "1" : "0"); } catch { /* storage unavailable */ }
+  void restartList();
+}
+
+function toggleThread(thread: number, open: boolean): void {
+  if (open) openThreads.add(thread); else openThreads.delete(thread);
+  renderTable();
+}
+
+/** → opens the thread in focus; ← closes it and goes back to its first message. */
+async function foldFocused(open: boolean): Promise<void> {
+  const row = state.rows.find((r) => r.id === state.focusId);
+  if (!threadView || !row || !threadsOf(state.rows).includes(row.gm_thrid)) return;
+  toggleThread(row.gm_thrid, open);
+  const root = state.rows.find((r) => r.gm_thrid === row.gm_thrid);
+  if (!open && root && root.id !== row.id) await selectMessage(root.id);
+}
+
+function foldAll(open: boolean): void {
+  openThreads.clear();
+  if (open) for (const thread of threadsOf(state.rows)) openThreads.add(thread);
+  renderTable();
+}
 
 /** In Trash, "delete" removes the local copy for good. */
 const inTrash = (r: { id: number; trashed?: boolean }) => !!r.trashed || state.activeLabel === TRASH;
@@ -694,25 +866,28 @@ const outboxCard = ({ id, subject, to, status, error }: OutboxEntry): string => 
   </div>`.value;
 
 function renderTable(): void {
-  const rows = visibleRows();
+  const rows = threadRows();
+  const byAccount = accountEmails.size > 1 && !!finderOf(state.activeLabel);
   document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.filter === state.filter)));
   const drafts = shownDrafts();
   if (state.activeLabel === OUTBOX) {
     $("msg-rows").innerHTML = state.outbox.map(outboxCard).join("") || html`<div class="p-6 text-center text-slate-400 text-xs">${t("ob.empty")}</div>`.value;
   } else $("msg-rows").innerHTML = drafts.map(draftCard).join("") + (rows.length
-    ? rows.map((r) => html`
-      <div data-id="${r.id}" draggable="true" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${state.selection.has(r.id) ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
+    ? rows.map(({ row: r, replies, open, reply, hiddenUnread, date }) => html`
+      <div data-id="${r.id}" draggable="true" class="mail-card ${reply ? "thread-reply " : ""}border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${state.selection.has(r.id) ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
         <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
           <button data-trash="${r.id}" aria-label="${t(inTrash(r) ? "msg.deleteForever" : "msg.delete")}" title="${t(inTrash(r) ? "msg.deleteForever" : "msg.delete")}" class="row-trash leading-none">${TRASH_SVG}</button>
           ${r.trashed ? html`<button data-restore="${r.id}" aria-label="${t("msg.restore")}" title="${t("msg.restore")}" class="leading-none hover:text-sky-500">↺</button>` : ""}
           <button data-star="${r.id}" data-starred="${r.starred}" aria-label="${t("row.star")}" class="leading-none ${r.starred ? "text-amber-400" : "hover:text-amber-400"}">${r.starred ? "★" : "☆"}</button>
           <button data-park="${r.id}" data-parked="${r.parked}" aria-label="${t("row.parked")}" title="${t("row.parked")}" class="text-[10px] leading-none border rounded-sm px-0.5 ${r.parked ? "bg-sky-500 text-white border-sky-500" : "border-slate-400 hover:text-sky-400"}">P</button>
+          ${replies ? html`<button data-thread="${r.gm_thrid}" aria-expanded="${open}" aria-label="${open ? t("th.collapse") : t("th.expand", { n: replies })}" title="${open ? t("th.collapse") : t("th.expand", { n: replies })}" class="text-[10px] leading-none hover:text-sky-400 ${hiddenUnread ? "font-bold text-sky-400" : ""}">${open ? "▾" : "▸"}${replies + 1}</button>` : ""}
         </div>
         <div class="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-semibold" style="background:${AVATAR_COLORS[r.from_email.length % AVATAR_COLORS.length]}">${initials(fromLabel(r))}</div>
         <div class="min-w-0 flex-1 text-xs">
-          <div class="flex justify-between gap-2"><span class="truncate text-slate-800 ${r.seen ? "" : "font-bold"}">${fromLabel(r)}</span><span class="whitespace-nowrap text-slate-500">${formatDate(r.date_ts)}</span></div>
-          <div class="flex justify-between gap-2 text-slate-700 ${r.seen ? "" : "font-bold"}"><span class="truncate">${r.subject}</span><span class="whitespace-nowrap font-normal text-slate-500">${r.has_attachments ? "📎 " : ""}${formatSize(r.size)}</span></div>
+          <div class="flex justify-between gap-2"><span class="truncate text-slate-800 ${r.seen && !hiddenUnread ? "" : "font-bold"}">${fromLabel(r)}</span><span class="whitespace-nowrap text-slate-500">${formatDate(date)}</span></div>
+          <div class="flex justify-between gap-2 text-slate-700 ${r.seen && !hiddenUnread ? "" : "font-bold"}"><span class="truncate">${r.priority === 1 ? html`<span class="text-red-500" title="${t("pri.high")}">❗</span>` : ""}${r.subject}</span><span class="whitespace-nowrap font-normal text-slate-500">${r.has_attachments ? "📎 " : ""}${formatSize(r.size)}</span></div>
           <div class="text-slate-500 line-clamp-2">${r.snippet}</div>
+          ${byAccount ? html`<div class="text-[10px] text-slate-400 truncate">${accountEmails.get(r.account_id) ?? ""}</div>` : ""}
         </div>
       </div>`.value).join("")
     : drafts.length ? "" : `<div class="p-6 text-center text-slate-400 text-xs">${t("list.empty")}</div>`);
@@ -740,10 +915,11 @@ async function refreshList(): Promise<void> {
   const label = state.activeLabel;
   const only = state.filter;
   const limit = listLimit;
+  const finder = finderOf(label);
   // One more than shown tells whether there is anything further.
-  const view = { sort: state.sort.key, desc: state.sort.dir === "desc", only, limit: limit + 1 };
+  const view = { sort: state.sort.key, desc: state.sort.dir === "desc", only, limit: limit + 1, threads: threadView };
   const [rows, drafts, outbox] = await Promise.all([
-    label === OUTBOX ? [] : backend.listMessages(label, input("search-input").value, view),
+    label === OUTBOX ? [] : finder ? backend.findMessages(finder, input("search-input").value, view) : backend.listMessages(label, input("search-input").value, view),
     label === DRAFTS ? backend.listDrafts() : [],
     label === OUTBOX ? backend.outbox() : [],
   ]);
@@ -767,6 +943,58 @@ async function refreshList(): Promise<void> {
   renderTable();
 }
 
+/** A receipt tells the sender when the message was opened, so it is never sent without asking. */
+function renderReceiptBar(m: StoredMessage): void {
+  const bar = $("reader-receipt");
+  const asks = !!m.receipt_to && !ownEmails().has(m.from_email.toLowerCase());
+  bar.classList.toggle("hidden", !asks);
+  bar.innerHTML = asks ? html`<span aria-hidden="true">✉︎</span><span>${t("rc.asks", { email: m.receipt_to ?? "" })}</span>
+    <button data-receipt="send">${t("rc.send")}</button><button data-receipt="decline">${t("rc.decline")}</button>`.value : "";
+}
+
+$("reader-receipt").addEventListener("click", (e) => {
+  const button = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-receipt]");
+  const m = state.current;
+  if (!button || !m) return;
+  $("reader-receipt").querySelectorAll("button").forEach((b) => (b.disabled = true));
+  void (async () => {
+    try {
+      const me = await senderFor(m.account_id);
+      const result = await backend.answerReceipt(m.id, button.dataset.receipt === "send" ? me : null,
+        t("rc.subject", { subject: m.subject }), t("rc.text", { subject: m.subject, email: me.email }));
+      m.receipt_to = "";
+      if (result) listStatus(result.status === "sent" ? t("rc.sent") : deliveryStatus(result));
+      void outboxChanged();
+    } catch (err) { listStatus(errorText(err)); }
+    if (state.current?.id === m.id) renderReceiptBar(m);
+  })();
+});
+
+/** An account as a sender: only its own address may send from it. */
+async function senderFor(id: number): Promise<{ name: string; email: string }> {
+  const account = (await backend.listAccounts()).find((a) => a.id === id);
+  if (!account) throw new Error(t("acc.none"));
+  const alias = Object.values(config.aliases).find((a) => a.email.toLowerCase() === account.email.toLowerCase());
+  return { name: alias?.name || account.display_name, email: account.email };
+}
+
+/** Message > Redirect: passes the message on unchanged. */
+async function redirectMessage(m: StoredMessage): Promise<void> {
+  const list = m.has_attachments ? await backend.listAttachments(m.id).catch(() => null) : null;
+  const missing = m.has_attachments ? (list?.items.length ? list.items.filter((a) => !a.available).map((a) => a.filename) : [m.subject]) : [];
+  if (!confirmMissing(missing)) return;
+  const v = await formDialog({
+    title: t("rd.title"), note: t("rd.note"), submit: t("rd.send"),
+    fields: [{ id: "to", label: t("rd.to"), type: "text" }],
+    check: (x) => (splitRecipients(String(x.to)).length ? null : t("rd.noTo")),
+  });
+  if (!v) return;
+  try {
+    listStatus(deliveryStatus(await backend.redirect(m.id, splitRecipients(String(v.to)).join(", "), await senderFor(m.account_id))));
+  } catch (e) { listStatus(errorText(e)); }
+  await outboxChanged();
+}
+
 function renderReader(): void {
   const m = state.current;
   $("reader-empty").classList.toggle("hidden", !!m);
@@ -774,14 +1002,10 @@ function renderReader(): void {
   $("reader-empty").textContent = n > 1 ? `${t("sel.count", { n })}. ${t("sel.hint")}` : t("reader.empty");
   $("reader-content").classList.toggle("hidden", !m);
   if (!m) return;
-  $("reader-subject").textContent = m.subject;
-  const fields: [string, string][] = [
-    [t("hdr.from"), m.from_name ? `${m.from_name} <${m.from_email}>` : m.from_email],
-    [t("hdr.to"), m.to.join(", ")],
-    ...(m.cc.length ? [[t("hdr.cc"), m.cc.join(", ")] as [string, string]] : []),
-    [t("hdr.date"), new Date(m.date_ts * 1000).toLocaleString(locale())],
-  ];
-  $("reader-headers").innerHTML = fields.map(([k, v]) => html`<dt class="text-slate-400">${k}:</dt><dd class="text-slate-800 break-words">${v}</dd>`.value).join("");
+  $("reader-subject").textContent = `${m.priority === 1 ? "❗ " : ""}${m.subject}`;
+  $("reader-subject").title = m.priority ? t(m.priority > 0 ? "pri.high" : "pri.low") : "";
+  renderReceiptBar(m);
+  $("reader-headers").innerHTML = headerFields(m).map(([k, v]) => html`<dt class="text-slate-400">${k}:</dt><dd class="text-slate-800 break-words">${v}</dd>`.value).join("");
   renderReaderBody(m);
   const list = state.readerAttachments;
   const error = state.readerAttachmentError;
@@ -842,6 +1066,53 @@ function setImagePolicy(next: ImagePolicy): void {
 
 const imagesAllowed = (m: StoredMessage) => !!trustFor(imagePolicy, m.from_email) || allowedMessages.has(m.id);
 
+/** Sanitised HTML of a message; remote images only when allowed and already downloaded. */
+const safeHtml = (m: StoredMessage, cids: Map<string, string>) => renderMessageHtml(m.body_html ?? "", {
+  cid: (id) => cids.get(id) ?? cids.get(id.split("@")[0]),
+  remote: imagesAllowed(m) ? (url) => remoteImages.get(url) ?? undefined : undefined,
+});
+
+/** Header lines shown above a message and on paper. */
+const headerFields = (m: StoredMessage): [string, string][] => [
+  [t("hdr.from"), m.from_name ? `${m.from_name} <${m.from_email}>` : m.from_email],
+  ...(m.reply_to?.length && m.reply_to.some((a) => emailOnly(a).toLowerCase() !== m.from_email.toLowerCase()) ? [[t("hdr.replyTo"), m.reply_to.join(", ")] as [string, string]] : []),
+  [t("hdr.to"), m.to.join(", ")],
+  ...(m.cc.length ? [[t("hdr.cc"), m.cc.join(", ")] as [string, string]] : []),
+  [t("hdr.date"), new Date(m.date_ts * 1000).toLocaleString(locale())],
+];
+
+/** Messages laid out at once; more would take long to prepare. */
+const MAX_PRINTED = 100;
+
+/** Prints the selected messages as the reader shows them (HTML or text, the same images). */
+async function printMessages(): Promise<void> {
+  const ids = selectedIds();
+  if (!ids.length) return;
+  if (ids.length > MAX_PRINTED) { listStatus(t("pr.tooMany", { n: MAX_PRINTED })); return; }
+  try {
+    const pages: PrintedMessage[] = [];
+    for (const id of ids) {
+      const m = await backend.getMessage(id);
+      if (!m) continue;
+      const attachments = m.has_attachments ? await backend.listAttachments(id).catch(() => null) : null;
+      const decrypted = decryptedBody(id);
+      const asHtml = !!m.body_html && decrypted === null && readerFormat === "html";
+      const names = attachments?.items.map((a) => a.filename) ?? [];
+      pages.push({
+        subject: m.subject,
+        headers: [...headerFields(m), ...(names.length ? [[t("pr.attachments"), names.join(", ")] as [string, string]] : [])],
+        html: asHtml ? safeHtml(m, await inlineImages(m, attachments)).document : null,
+        text: decrypted ?? m.body_text,
+      });
+    }
+    if (!pages.length) return;
+    const area = $("print-area");
+    layOut(area, pages);
+    await imagesReady(area);
+    await backend.print(pages.length === 1 ? pages[0].subject || t("comp.noSubject") : t("pr.many", { n: pages.length }));
+  } catch (e) { listStatus(t("pr.failed", { e: errorText(e) })); }
+}
+
 /** Text or sanitised HTML of the message, plus the bar about remote images. */
 function renderReaderBody(m: StoredMessage): void {
   // A message decrypted on request is shown as its decrypted text.
@@ -861,11 +1132,7 @@ function renderReaderBody(m: StoredMessage): void {
     return;
   }
   const allowed = imagesAllowed(m);
-  const cids = cidImages.messageId === m.id ? cidImages.map : new Map<string, string>();
-  const rendered = renderMessageHtml(m.body_html ?? "", {
-    cid: (id) => cids.get(id) ?? cids.get(id.split("@")[0]),
-    remote: allowed ? (url) => remoteImages.get(url) ?? undefined : undefined,
-  });
+  const rendered = safeHtml(m, cidImages.messageId === m.id ? cidImages.map : new Map<string, string>());
   // At most MAX_REMOTE_IMAGES are ever downloaded for one message; the rest stay blocked.
   shownRemote = rendered.remote.slice(0, MAX_REMOTE_IMAGES);
   if (rendered.document !== shownDocument || !$("reader-html").firstElementChild) {
@@ -938,11 +1205,18 @@ const toDataUrl = (bytes: Uint8Array, type: string) => new Promise<string>((reso
 
 /** Loads the inline images that the HTML refers to by cid: from the stored attachments. */
 async function loadInlineImages(m: StoredMessage): Promise<void> {
+  if (!/cid:/i.test(m.body_html ?? "") || cidImages.messageId === m.id) return;
+  const map = await inlineImages(m, state.readerAttachments);
+  if (state.current?.id !== m.id) return;
+  cidImages = { messageId: m.id, map };
+  renderReaderBody(m);
+}
+
+async function inlineImages(m: StoredMessage, attachments: AttachmentList | null): Promise<Map<string, string>> {
   const source = m.body_html ?? "";
-  if (!/cid:/i.test(source) || cidImages.messageId === m.id) return;
   const wanted = new Set([...source.matchAll(/cid:([^"'\s)>]+)/gi)].map((x) => cidOf(`cid:${x[1]}`) ?? ""));
   const map = new Map<string, string>();
-  for (const a of state.readerAttachments?.items ?? []) {
+  for (const a of attachments?.items ?? []) {
     const type = a.content_type.split(";")[0].trim().toLowerCase();
     if (!a.available || !/^image\/[a-z0-9.+-]+$/.test(type) || a.size > MAX_INLINE_BYTES) continue;
     const name = a.filename.toLowerCase();
@@ -954,9 +1228,7 @@ async function loadInlineImages(m: StoredMessage): Promise<void> {
       ids.forEach((id) => map.set(id, url));
     } catch { /* stays a placeholder */ }
   }
-  if (state.current?.id !== m.id) return;
-  cidImages = { messageId: m.id, map };
-  renderReaderBody(m);
+  return map;
 }
 
 function mountMessageFrame(doc: string, title: string): void {
@@ -1207,7 +1479,7 @@ function clearSelection(): void {
 }
 
 /** Selected messages in the order of the list. */
-const selectedRows = (): MessageRow[] => visibleRows().filter((r) => state.selection.has(r.id));
+const selectedRows = (): MessageRow[] => state.rows.filter((r) => state.selection.has(r.id));
 const selectedIds = (): number[] => selectedRows().map((r) => r.id);
 
 /** Selects exactly `ids`. One message is opened; several are not, so none of them gets marked read. */
@@ -1237,6 +1509,9 @@ async function clickMessage(id: number, e: MouseEvent): Promise<void> {
 }
 
 async function selectMessage(id: number): Promise<void> {
+  // A reply in a closed thread (next unread, after deleting) comes into view.
+  const hidden = threadView && !visibleRows().some((r) => r.id === id) ? state.rows.find((r) => r.id === id) : undefined;
+  if (hidden) openThreads.add(hidden.gm_thrid);
   state.selectedId = id;
   state.selection = new Set([id]);
   state.anchorId = id;
@@ -1389,7 +1664,7 @@ const starSelected = () => { const on = !selectedRows().every((r) => r.starred);
 const parkSelected = () => { const on = !selectedRows().every((r) => r.parked); return changeSelected((ids) => backend.setMessagesParked(ids, on)); };
 
 async function goToUnread(step: 1 | -1): Promise<void> {
-  const id = nextUnread(visibleRows(), state.focusId, step);
+  const id = nextUnread(state.rows, state.focusId, step);
   if (id === null) listStatus(t("sel.noUnread"));
   else await selectMessage(id);
 }
@@ -1494,18 +1769,29 @@ $("enc-toggle").addEventListener("click", async () => {
 
 /** Points the sidebar identity and the composer's From at the account now shown. */
 async function followAccount(id: number): Promise<void> {
-  const selected = (await backend.listAccounts()).find((a) => a.id === id);
-  if (!selected) return;
-  const connected = await gmail.status();
-  const own = aliasId(selected.email);
-  const identity = connected.connected && selected.email.toLowerCase() === connected.email.toLowerCase()
-    ? "__gmail_account"
-    : config.aliases[own] ? own
-    : Object.entries(config.aliases).find(([, a]) => a.email.toLowerCase() === selected.email.toLowerCase())?.[0];
+  const identity = await identityOf(id);
   if (!identity) return;
   input("sidebar-alias").value = identity;
   input("comp-from").value = identity;
   await updateComposerPreview();
+}
+
+/** An answer goes out from the account the message came to, also when another one is shown. */
+async function answerFrom(m: StoredMessage): Promise<void> {
+  if (m.account_id === await backend.activeAccount()) return;
+  const identity = await identityOf(m.account_id);
+  if (identity) input("comp-from").value = identity;
+}
+
+async function identityOf(id: number): Promise<string | undefined> {
+  const selected = (await backend.listAccounts()).find((a) => a.id === id);
+  if (!selected) return undefined;
+  const connected = await gmail.status();
+  const own = aliasId(selected.email);
+  return connected.connected && selected.email.toLowerCase() === connected.email.toLowerCase()
+    ? "__gmail_account"
+    : config.aliases[own] ? own
+    : Object.entries(config.aliases).find(([, a]) => a.email.toLowerCase() === selected.email.toLowerCase())?.[0];
 }
 
 // ---------- deleting an account (Account > Delete account in The Bat!) ----------
@@ -1565,13 +1851,14 @@ $("folder-tree").addEventListener("contextmenu", (e) => {
 const listStatus = (text: string) => { $("delete-message-status").textContent = text; };
 
 /** Folders a message can be moved to from the one shown now. */
-const moveTargets = (): string[] => folderList.filter((l) => l !== state.activeLabel && !VIRTUAL.has(l) && !["SENT", "DRAFT", TRASH].includes(l));
+/** Folders of the account shown, so messages of other accounts have nowhere to go. */
+const moveTargets = (): string[] => (selectedRows().some((r) => r.account_id !== activeAccountId) ? [] : folderList).filter((l) => l !== state.activeLabel && !VIRTUAL.has(l) && !["SENT", "DRAFT", TRASH].includes(l));
 
 async function moveTo(ids: number[], to: string): Promise<void> {
   const wasSelected = ids.some((id) => state.selection.has(id));
   const shown = visibleRows().map((r) => r.id);
   try {
-    const n = await backend.moveMessages(ids, state.activeLabel, to);
+    const n = await backend.moveMessages(ids, finderOf(state.activeLabel) ? "ALL" : state.activeLabel, to);
     listStatus(n ? t("fo.moved", { folder: labelName(to), n }) : "");
   } catch (e) {
     listStatus(t("fo.failed", { e: errorText(e) }));
@@ -1639,7 +1926,7 @@ async function deleteFolder(label: string): Promise<void> {
   });
 }
 
-const folderItems = (label: string): MenuItem[] => [
+const folderItems = (label: string): MenuItem[] => finderOf(label) ? finderItems(label) : [
   { label: t("m.folderNew"), run: () => void newFolder() },
   { label: t("m.folderRename"), disabled: !ownFolder(label), run: () => void renameFolder(label) },
   { label: t("m.folderDelete"), disabled: !ownFolder(label), run: () => void deleteFolder(label) },
@@ -1713,6 +2000,8 @@ $("msg-rows").addEventListener("click", (e) => {
     if (retry) { await retryQueued(Number(retry.dataset.retry), retry); return; }
     const draft = target.closest<HTMLElement>("[data-draft]");
     if (draft) { await openDraft(Number(draft.dataset.draft)); return; }
+    const thread = target.closest<HTMLElement>("[data-thread]");
+    if (thread) { toggleThread(Number(thread.dataset.thread), thread.getAttribute("aria-expanded") !== "true"); return; }
     const star = target.closest<HTMLElement>("[data-star]");
     if (star) {
       const id = Number(star.dataset.star);
@@ -1833,6 +2122,7 @@ async function runCommand(command: Command, shift: boolean): Promise<void> {
     case "forward": return startForward();
     case "editAsNew": return state.current ? editAsNew(state.current) : undefined;
     case "source": return state.current ? showSource(state.current) : undefined;
+    case "finder": return openFinder();
     case "search": switchTab("mail"); input("search-input").focus(); return;
     case "contacts": switchTab("contacts"); return;
     case "rules": switchTab("rules"); return;
@@ -1845,9 +2135,13 @@ async function runCommand(command: Command, shift: boolean): Promise<void> {
     case "star": return starSelected();
     case "park": return parkSelected();
     case "selectAll": {
-      const ids = visibleRows().map((r) => r.id);
+      // Replies in closed threads too: the count above the preview says how many.
+      const ids = state.rows.map((r) => r.id);
       return ids.length ? selectMany(ids, state.focusId ?? ids[0], state.anchorId ?? ids[0]) : undefined;
     }
+    case "print": return printMessages();
+    case "expand": return foldFocused(true);
+    case "collapse": return foldFocused(false);
     case "nextUnread": return goToUnread(1);
     case "prevUnread": return goToUnread(-1);
     default: return moveFocus(command, shift);
@@ -1882,7 +2176,7 @@ $("table-pane").addEventListener("scroll", () => {
   void refreshList();
 });
 ["comp-from", "comp-to", "comp-cc", "comp-bcc", "comp-subject", "comp-body"].forEach((id) => $(id).addEventListener("input", () => { draftEdited(); void updateComposerPreview(); }));
-$("comp-sec-box").addEventListener("change", () => draftEdited());
+for (const id of ["comp-sec-box", "comp-priority", "comp-receipt"]) $(id).addEventListener("change", () => draftEdited());
 $("sidebar-alias").addEventListener("change", (e) => {
   input("comp-from").value = (e.target as HTMLSelectElement).value;
   void updateComposerPreview();
@@ -2544,6 +2838,7 @@ const exportMessageItems = (): MenuItem[] => [
 const exportFolderItems = (): MenuItem[] => [
   ...(["mbox", "eml", "csv"] as MessageFormat[]).map((f): MenuItem => ({
     label: t(`m.exportFolder.${f}` as Key, { name: labelName(state.activeLabel) }),
+    disabled: !!finderOf(state.activeLabel),
     run: () => void exportMessages({ kind: "label", label: state.activeLabel }, f, labelName(state.activeLabel)),
   })),
 ];
@@ -2571,9 +2866,11 @@ mountMenus($("menubar"), {
     { label: t("m.reply"), hint: "⌘R", run: () => void startReply(false), disabled: !cur() },
     { label: t("m.replyAll"), hint: "⇧⌘R", run: () => void startReply(true), disabled: !cur() },
     { label: t("m.forward"), hint: "⌘J", run: () => void startForward(), disabled: !cur() },
+    { label: t("rd.menu"), disabled: !cur(), run: () => { const m = cur(); if (m) void redirectMessage(m); } },
     { label: t("dr.editAsNew"), disabled: !cur(), run: () => { const m = cur(); if (m) void editAsNew(m); } },
     { label: t("m.replySelection"), hint: "F4", disabled: !cur() || !readerSelection(), run: () => void startReply(false, "selection") },
     { label: t("m.replyNoQuote"), hint: "⇧F4", disabled: !cur(), run: () => void startReply(false, "none") },
+    { label: t("pr.menu"), hint: "⌘P", disabled: !state.selection.size, run: () => void printMessages() },
     { label: t("m.source"), hint: "F9", disabled: !cur(), run: () => { const m = cur(); if (m) void showSource(m); } },
     { sep: true, label: "" },
     { label: t("m.moveTo"), disabled: !state.selection.size || state.activeLabel === TRASH || !moveTargets().length, items: () => moveItems(selectedIds()) },
@@ -2614,6 +2911,9 @@ mountMenus($("menubar"), {
     })),
   ],
   tools: () => [
+    { label: t("fd.menu"), hint: "F7", run: () => void openFinder() },
+    { label: t("fd.new"), run: () => void openFinder(undefined, true) },
+    { sep: true, label: "" },
     { label: t("tab.contacts"), run: () => switchTab("contacts") },
     { label: t("tab.rules"), run: () => switchTab("rules") },
     { sep: true, label: "" },
@@ -2628,6 +2928,10 @@ mountMenus($("menubar"), {
     ...([["all", "m.viewAll"], ["unread", "m.viewUnread"], ["flagged", "m.viewFlagged"], ["parked", "m.viewParked"]] as const).map(([f, n]): MenuItem => ({
       label: t(n), hint: state.filter === f ? "✓" : "", run: () => { state.filter = f; void restartList(); },
     })),
+    { sep: true, label: "" },
+    { label: t("th.menu"), hint: threadView ? "✓" : "", run: () => setThreadView(!threadView) },
+    { label: t("th.expandAll"), hint: "→", disabled: !threadView, run: () => foldAll(true) },
+    { label: t("th.collapseAll"), hint: "←", disabled: !threadView, run: () => foldAll(false) },
     { sep: true, label: "" },
     { label: t("m.themes"), items: () => THEMES.map((id): MenuItem => ({
       label: t(`theme.${id}`), hint: currentTheme() === id ? "✓" : "", run: () => setTheme(id),

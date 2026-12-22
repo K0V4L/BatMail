@@ -1,6 +1,6 @@
 //! Tauri commands for OpenPGP / S/MIME: the key store, passphrases and message checks.
 
-use crate::{acc, err, write_attachment, AppState, CmdResult};
+use crate::{err, write_attachment, AppState, CmdResult};
 use batmail_core::crypto::{
     self, pgp::Algorithm, ImportReport, KeyInfo, Keyring, Opened, Passphrases, Readiness,
     SecurityRequest,
@@ -110,11 +110,12 @@ pub async fn crypto_import_pick(app: tauri::AppHandle) -> CmdResult<Option<Impor
 /// Imports a key sent as an attachment (e.g. `application/pgp-keys`).
 #[tauri::command]
 pub fn crypto_import_attachment(state: State<AppState>, id: i64) -> CmdResult<ImportOutcome> {
+    let account_id = crate::attachment_acc(&state, id)?;
     let (_, data) = state
         .store
         .lock()
         .map_err(err)?
-        .attachment_content(acc(&state)?, id)
+        .attachment_content(account_id, id)
         .map_err(err)?
         .ok_or("Załącznik jest niedostępny")?;
     try_import(&state, data, None)
@@ -252,7 +253,7 @@ pub async fn crypto_open_message(
     app: tauri::AppHandle,
     id: i64,
 ) -> CmdResult<Option<MessageSecurity>> {
-    let account_id = acc(&app.state::<AppState>())?;
+    let account_id = crate::message_acc(&app.state::<AppState>(), id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let (stored, ring) = {

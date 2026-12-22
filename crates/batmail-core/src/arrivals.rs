@@ -111,7 +111,12 @@ mod tests {
             add(&s, a, n, "INBOX", seen, 10 - n);
         }
         let ids = |sort, desc, only, limit| {
-            let view = ListView { sort, desc, only };
+            let view = ListView {
+                sort,
+                desc,
+                only,
+                threads: false,
+            };
             s.list_messages_view(a, "INBOX", None, view, limit)
                 .unwrap()
                 .iter()
@@ -124,6 +129,45 @@ mod tests {
         assert_eq!(ids(ListSort::From, false, ListOnly::All, 1), ["S1"]);
         assert_eq!(ids(ListSort::Subject, true, ListOnly::All, 1), ["S4"]);
         assert!(ids(ListSort::Date, true, ListOnly::Parked, 9).is_empty());
+    }
+
+    #[test]
+    fn threads_stay_together_where_their_newest_message_would_be() {
+        use crate::store::{ListSort, ListView};
+        let s = Store::open_in_memory().unwrap();
+        let a = s.ensure_account("a@x", "").unwrap();
+        for n in 1..=5 {
+            add(&s, a, n, "INBOX", true, 10 - n);
+        }
+        // Oldest to newest: S1 … S5; S1 and S4 are one thread, S2 has none.
+        s.conn
+            .execute_batch(
+                "UPDATE messages SET gm_thrid = 77 WHERE subject IN ('S1', 'S4');
+                 UPDATE messages SET gm_thrid = 0 WHERE subject IN ('S2', 'S3');",
+            )
+            .unwrap();
+        let list = |sort, desc, limit| {
+            let view = ListView {
+                sort,
+                desc,
+                threads: true,
+                ..Default::default()
+            };
+            s.list_messages_view(a, "INBOX", None, view, limit)
+                .unwrap()
+                .iter()
+                .map(|m| m.subject.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            list(ListSort::Date, true, 9),
+            ["S5", "S1", "S4", "S3", "S2"]
+        );
+        assert_eq!(list(ListSort::Date, true, 2), ["S5", "S1"]);
+        assert_eq!(
+            list(ListSort::Subject, false, 9),
+            ["S1", "S4", "S2", "S3", "S5"]
+        );
     }
 
     #[test]

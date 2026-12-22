@@ -2,8 +2,9 @@
 // Same data as crates/batmail-core/src/demo.rs.
 import type { DraftPayload, EncodedFile, StoredDraft } from "./drafts";
 import { t } from "../i18n";
-import type { ListView, AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, LabelInfo, MessageRow, MessageSource, OutboxEntry, StoredMessage } from "./types";
+import type { ListView, AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, DeliveryResult, LabelInfo, MessageRow, MessageSource, OutboxEntry, StoredMessage } from "./types";
 import { emptyDetails } from "./contacts";
+import type { Finder } from "./finder";
 import { html } from "./html";
 import { buildMime } from "./mime";
 
@@ -12,7 +13,7 @@ interface MockMessage extends StoredMessage { labels: string[] }
 const ts = (s: string) => Math.floor(Date.parse(s) / 1000);
 const m = (id: number, thr: number, rfc: string, refs: string[], subject: string, name: string, email: string,
   to: string[], cc: string[], date: string, body: string, labels: string[], seen: boolean, starred: boolean): MockMessage =>
-  ({ id, gm_thrid: thr, rfc_message_id: rfc, references: refs, subject, from_name: name, from_email: email, to, cc,
+  ({ id, account_id: 1, gm_thrid: thr, rfc_message_id: rfc, references: refs, subject, from_name: name, from_email: email, to, cc,
      date_ts: ts(date), body_text: body, body_html: null, has_attachments: false, seen, starred, labels });
 
 const parked = new Set<number>();
@@ -70,6 +71,9 @@ messages[5].has_attachments = true;
 
 /** Folders created in the preview (they may be empty). */
 const extraFolders: string[] = [];
+/** One message with everything the reader can show about it. */
+Object.assign(messages[0], { priority: 1, receipt_to: messages[0].from_email, reply_to: ["Biuro <biuro@klient.pl>"] });
+
 /** Samples of both states a message can wait in. */
 const outboxRows: OutboxEntry[] = [
   { id: 1, subject: "Oferta dla Klienta X", to: ["zakupy@klient.pl"], status: "pending", error: "" },
@@ -92,21 +96,48 @@ const matches = (x: MockMessage, label: string, q: string) =>
 
 const snippet = (x: MockMessage) => x.body_text.split(/\s+/).join(" ").slice(0, 120);
 
+/** Search over fields, simplified from crates/batmail-core/src/finder.rs. */
+function found(x: MockMessage, f: Finder): boolean {
+  const has = (text: string, words?: string) => !words || fold(words).split(/\s+/).every((w) => fold(text).includes(w));
+  const size = new TextEncoder().encode(x.body_text).length;
+  return has([x.subject, x.from_name, x.from_email, x.body_text].join(" "), f.text) && has(`${x.from_name} ${x.from_email}`, f.from)
+    && has([...x.to, ...x.cc].join(" "), f.to) && has(x.subject, f.subject) && has(x.body_text, f.body)
+    && (!f.label || x.labels.includes(f.label)) && (f.account === undefined || f.account === x.account_id)
+    && x.date_ts >= (f.since ?? 0) && x.date_ts < (f.until ?? Infinity) && size >= (f.min_size ?? 0) && size <= (f.max_size ?? Infinity)
+    && (!f.attachments || x.has_attachments) && (!f.unread || !x.seen) && (!f.starred || x.starred);
+}
+
 export const mockBackend = {
   async listMessages(label: string, query = "", view: ListView = { sort: "date", desc: true, only: "all", limit: 1000 }): Promise<MessageRow[]> {
     const q = fold(query.trim());
     const key = (x: MockMessage) => (view.sort === "date" ? x.date_ts : view.sort === "from" ? (x.from_name || x.from_email).toLowerCase() : x.subject.toLowerCase());
     const dir = view.desc ? -1 : 1;
-    return messages
+    const found = messages
       .filter((x) => matches(x, label, q))
       .filter((x) => (view.only === "unread" ? !x.seen : view.only === "flagged" ? x.starred : view.only === "parked" ? parked.has(x.id) : true))
-      .sort((a, b) => (key(a) < key(b) ? -dir : key(a) > key(b) ? dir : b.id - a.id))
+      .sort((a, b) => (key(a) < key(b) ? -dir : key(a) > key(b) ? dir : b.id - a.id));
+    // Good enough for the preview: threads in the order of their first message in the list.
+    const order = [...new Set(found.map((x) => x.gm_thrid))];
+    const sorted = view.threads
+      ? order.flatMap((thread) => found.filter((x) => x.gm_thrid === thread).sort((a, b) => a.date_ts - b.date_ts || a.id - b.id))
+      : found;
+    return sorted
       .slice(0, view.limit)
       .map((x) => ({
-        id: x.id, gm_thrid: x.gm_thrid, from_name: x.from_name, from_email: x.from_email, subject: x.subject,
+        id: x.id, account_id: 1, gm_thrid: x.gm_thrid, from_name: x.from_name, from_email: x.from_email, subject: x.subject,
         date_ts: x.date_ts, snippet: snippet(x), has_attachments: x.has_attachments, seen: x.seen, starred: x.starred, color: null,
-        parked: parked.has(x.id), trashed: trashed.has(x.id), size: new TextEncoder().encode(x.body_text).length,
+        priority: x.priority ?? 0, parked: parked.has(x.id), trashed: trashed.has(x.id), size: new TextEncoder().encode(x.body_text).length,
       }));
+  },
+  async findMessages(finder: Finder, query: string, view: ListView): Promise<MessageRow[]> {
+    const rows = await mockBackend.listMessages("ALL", query, { ...view, limit: 1e6 });
+    return rows.filter((r) => found(messages.find((x) => x.id === r.id)!, finder)).slice(0, view.limit);
+  },
+  async countFound(finders: Finder[]): Promise<{ total: number; unread: number }[]> {
+    return finders.map((f) => {
+      const hits = messages.filter((x) => matches(x, "ALL", "") && found(x, f));
+      return { total: hits.length, unread: hits.filter((x) => !x.seen).length };
+    });
   },
   async listLabels(): Promise<LabelInfo[]> {
     const inTrash = messages.filter((x) => trashed.has(x.id) || x.labels.includes("TRASH"));
@@ -228,6 +259,14 @@ export const mockBackend = {
     const at = outboxRows.findIndex((r) => r.id === id);
     if (at >= 0) outboxRows.splice(at, 1);
   },
+  async redirect(): Promise<DeliveryResult> { throw new Error(t("be.onlyAppGmail")); },
+  async answerReceipt(id: number, sender: { name: string; email: string } | null): Promise<DeliveryResult | null> {
+    if (sender) throw new Error(t("be.onlyAppGmail"));
+    const m = messages.find((x) => x.id === id);
+    if (m) m.receipt_to = "";
+    return null;
+  },
+  async print(_title: string): Promise<void> { window.print(); },
   async messageSource(id: number): Promise<MessageSource> {
     const m = messages.find((x) => x.id === id);
     if (!m) throw new Error("no such message");

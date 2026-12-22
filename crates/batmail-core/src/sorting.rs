@@ -117,7 +117,7 @@ impl Msg {
     }
 }
 
-fn mailbox(name: &str, email: &str) -> String {
+pub(crate) fn mailbox(name: &str, email: &str) -> String {
     if name.trim().is_empty() {
         email.to_string()
     } else {
@@ -670,6 +670,37 @@ fn attachments(store: &Store, id: i64) -> Result<Vec<OutgoingAttachment>> {
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+/// The message sent on to someone else unchanged, with replies going to its author.
+pub fn redirect_draft(
+    store: &Store,
+    account_id: i64,
+    id: i64,
+    to: &str,
+    from: &Sender,
+) -> Result<Draft> {
+    let encrypted = match (
+        original_source(store, account_id, id)?,
+        load_message(store, account_id, id)?,
+    ) {
+        (Some(raw), Some(msg)) => crate::crypto::is_encrypted(&raw, &msg.body_text),
+        _ => false,
+    };
+    if encrypted {
+        return Err(crate::Error::Invalid(
+            "zaszyfrowanej wiadomości nie można przekierować: nowy odbiorca nie mógłby jej odczytać".into(),
+        ));
+    }
+    if recipients(to).is_empty() {
+        return Err(crate::Error::Invalid("podaj odbiorcę".into()));
+    }
+    let effect = PendingEffect {
+        message_id: id,
+        filter_id: String::new(),
+        action: Action::Redirect { to: to.to_string() },
+    };
+    effect_draft(store, account_id, &effect, from, "")
 }
 
 /// Default text of a forward when neither the filter nor the forward template gives one.

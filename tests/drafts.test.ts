@@ -65,6 +65,7 @@ describe("draft helpers", () => {
     expect([back.name, back.type]).toEqual(["x.bin", "image/png"]);
   });
   it("survives a damaged row", () => {
+    expect(parseDraft({ id: 1, payload_json: JSON.stringify({ priority: 1, receipt: true }), updated_ts: 5 }).payload).toMatchObject({ priority: 1, receipt: true });
     expect(parseDraft({ id: 1, payload_json: "{oops", updated_ts: 5 })).toMatchObject({ id: 1, payload: { subject: "", action: "compose" } });
   });
   it("searches every field for every word", () => {

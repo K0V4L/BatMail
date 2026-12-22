@@ -58,6 +58,7 @@ export interface ResolvedSignature {
 // Mirrors crates/batmail-core/src/store.rs.
 export interface MessageRow {
   id: number;
+  account_id: number;
   gm_thrid: number;
   from_name: string;
   from_email: string;
@@ -71,17 +72,20 @@ export interface MessageRow {
   parked: boolean;
   /** In the local Trash ("Delete locally"); can be restored. */
   trashed?: boolean;
+  /** 1 high, 0 normal, -1 low. */
+  priority?: number;
   /** Approximate size in bytes. */
   size: number;
 }
 /** Order, tab and length of the message list; applied in this order. */
-export interface ListView { sort: "date" | "from" | "subject"; desc: boolean; only: "all" | "unread" | "flagged" | "parked"; limit: number }
+export interface ListView { sort: "date" | "from" | "subject"; desc: boolean; only: "all" | "unread" | "flagged" | "parked"; limit: number; /** Threads kept together, oldest message first in each. */ threads?: boolean }
 export interface AccountInfo { id: number; email: string; display_name: string }
 export interface GmailStatus { client_id: string; has_secret: boolean; email: string; connected: boolean; mark_seen_on_server: boolean }
 export interface SyncSummary { folder: string; added: number; refreshed: number; skipped: number; marked_seen: number }
 export interface LabelInfo { label: string; total: number; unread: number }
 export interface StoredMessage {
   id: number;
+  account_id: number;
   gm_thrid: number;
   rfc_message_id: string;
   references: string[];
@@ -97,6 +101,12 @@ export interface StoredMessage {
   has_attachments: boolean;
   seen: boolean;
   starred: boolean;
+  /** Addresses from Reply-To; empty: reply to the sender. */
+  reply_to?: string[];
+  /** 1 high, 0 normal, -1 low. */
+  priority?: number;
+  /** Who asked for a read receipt; empty when nobody did or it was answered. */
+  receipt_to?: string;
 }
 /** A message not (known to be) sent; `to` holds everyone who gets it. */
 export interface OutboxEntry { id: number; subject: string; to: string[]; status: "pending" | "sending" | "failed" | "uncertain"; error: string }
@@ -115,6 +125,9 @@ export interface SendDraft {
   bcc: string[]; subject: string;
   body_text: string; body_html: string; in_reply_to: string | null; references: string[];
   attachments: { filename: string; content_type: string; content_base64: string }[];
+  /** 1 high, 0 normal, -1 low. */
+  priority: number;
+  request_receipt: boolean;
   /** OpenPGP or S/MIME signing/encryption (done in Rust when sending). */
   security?: { scheme: "pgp" | "smime"; sign: boolean; encrypt: boolean } | null;
 }

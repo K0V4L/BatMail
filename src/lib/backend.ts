@@ -1,3 +1,4 @@
+import type { Finder } from "./finder";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { mockBackend } from "./mock-db";
 import { t } from "../i18n";
@@ -14,6 +15,9 @@ import type {
 export interface Backend {
   listMessages(label: string, query: string, view: ListView): Promise<MessageRow[]>;
   listLabels(): Promise<LabelInfo[]>;
+  /** Messages of every account that meet a search; `query` narrows them further. */
+  findMessages(finder: Finder, query: string, view: ListView): Promise<MessageRow[]>;
+  countFound(finders: Finder[]): Promise<{ total: number; unread: number }[]>;
   getMessage(id: number): Promise<StoredMessage | null>;
   /** Deletes the local copy only, without contacting the mail server. */
   /** Deletes the local copy for good (used in Trash). */
@@ -58,6 +62,12 @@ export interface Backend {
   deleteQueued(id: number): Promise<void>;
   /** The message as it came (read from the server again when it is not stored here). */
   messageSource(id: number): Promise<MessageSource>;
+  /** Passes a message on unchanged; replies go to its author. */
+  redirect(id: number, to: string, sender: { name: string; email: string }): Promise<DeliveryResult>;
+  /** Sends the read receipt a message asks for, or (`sender` null) declines it for good. */
+  answerReceipt(id: number, sender: { name: string; email: string } | null, subject: string, text: string): Promise<DeliveryResult | null>;
+  /** Opens the print dialog; `title` names the job and a saved PDF. */
+  print(title: string): Promise<void>;
   runFilters(filters: unknown[]): Promise<FilterReport>;
   importMail(data: Uint8Array, label: string): Promise<ImportReport>;
   suggestContacts(prefix: string, exclude: string[]): Promise<Contact[]>;
@@ -80,6 +90,8 @@ export interface Backend {
 const tauriBackend: Backend = {
   listMessages: (label, query, { limit, ...view }) => invoke("list_messages", { label, query: query.trim() || null, view, limit }),
   listLabels: () => invoke("list_labels"),
+  findMessages: (finder, query, view) => invoke("find_messages", { finder, query, view, limit: view.limit }),
+  countFound: (finders) => invoke("count_found", { finders }),
   getMessage: (id) => invoke("get_message", { id }),
   deleteLocalMessage: (id) => invoke("delete_local_message", { id }),
   trashLocalMessage: (id) => invoke("trash_local_message", { id }),
@@ -104,6 +116,9 @@ const tauriBackend: Backend = {
   folderMode: () => invoke("folder_mode"),
   deleteQueued: (id) => invoke("delete_queued", { id }),
   messageSource: (id) => invoke("message_source", { id }),
+  redirect: (id, to, sender) => invoke("redirect_message", { id, to, sender }),
+  answerReceipt: (id, sender, subject, text) => invoke("answer_receipt", { id, sender, subject, text }),
+  print: (title) => invoke("print_page", { title }),
   listDrafts: async () => (await invoke<Parameters<typeof parseDraft>[0][]>("list_drafts")).map(parseDraft),
   saveDraft: (id, payload, files) => invoke("save_draft", { id, payloadJson: JSON.stringify(payload), filesJson: files && JSON.stringify(files) }),
   draftFiles: async (id) => JSON.parse(await invoke<string>("draft_files", { id })) as EncodedFile[],

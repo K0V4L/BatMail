@@ -180,7 +180,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 14;
+pub(crate) const SCHEMA_VERSION: i64 = 15;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -205,6 +205,8 @@ pub struct ThreadSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MessageRow {
     pub id: i64,
+    #[serde(default)]
+    pub account_id: i64,
     pub gm_thrid: i64,
     pub from_name: String,
     pub from_email: String,
@@ -219,6 +221,9 @@ pub struct MessageRow {
     /// In the local Trash ("Delete locally"); it can be restored from there.
     #[serde(default)]
     pub trashed: bool,
+    /// 1 high, 0 normal, -1 low.
+    #[serde(default)]
+    pub priority: i64,
     /// Approximate size in bytes (text and HTML bodies).
     pub size: i64,
 }
@@ -240,6 +245,8 @@ pub struct LabelInfo {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StoredMessage {
     pub id: i64,
+    #[serde(default)]
+    pub account_id: i64,
     pub gm_thrid: i64,
     pub rfc_message_id: String,
     pub references: Vec<String>,
@@ -256,6 +263,14 @@ pub struct StoredMessage {
     pub has_attachments: bool,
     pub seen: bool,
     pub starred: bool,
+    /// `Name <address>` of everyone in Reply-To; empty: reply to From.
+    #[serde(default)]
+    pub reply_to: Vec<String>,
+    #[serde(default)]
+    pub priority: i64,
+    /// Who asked for a read receipt; empty once it was sent or declined.
+    #[serde(default)]
+    pub receipt_to: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -577,6 +592,9 @@ pub struct ListView {
     pub sort: ListSort,
     pub desc: bool,
     pub only: ListOnly,
+    /// Messages of one thread together, oldest first; threads in the order of the list.
+    #[serde(default)]
+    pub threads: bool,
 }
 
 impl Default for ListView {
@@ -585,6 +603,7 @@ impl Default for ListView {
             sort: ListSort::Date,
             desc: true,
             only: ListOnly::All,
+            threads: false,
         }
     }
 }
@@ -741,6 +760,19 @@ impl Store {
                      action, attempts, last_error, created_ts FROM server_changes_v12;
                  DROP TABLE server_changes_v12;
                  CREATE INDEX idx_server_changes_folder ON server_changes(account_id, folder);
+                 COMMIT;",
+            )?;
+        }
+        // v15: Reply-To, priority and read receipts. Mail stored earlier keeps the defaults.
+        let has_reply_to = conn
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'reply_to_json'")?
+            .exists([])?;
+        if !has_reply_to {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE messages ADD COLUMN reply_to_json TEXT NOT NULL DEFAULT '[]';
+                 ALTER TABLE messages ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE messages ADD COLUMN receipt_to TEXT NOT NULL DEFAULT '';
                  COMMIT;",
             )?;
         }
@@ -946,6 +978,22 @@ impl Store {
                 if msg.automated {
                     tx.execute("UPDATE messages SET automated = 1 WHERE id = ?1", [id])?;
                 }
+                if !msg.reply_to.is_empty() || msg.priority != 0 || !msg.receipt_to.is_empty() {
+                    let reply_to: Vec<String> = msg
+                        .reply_to
+                        .iter()
+                        .map(|a| crate::sorting::mailbox(&a.name, &a.email))
+                        .collect();
+                    tx.execute(
+                        "UPDATE messages SET reply_to_json = ?2, priority = ?3, receipt_to = ?4 WHERE id = ?1",
+                        params![
+                            id,
+                            serde_json::to_string(&reply_to).unwrap_or_else(|_| "[]".into()),
+                            msg.priority,
+                            msg.receipt_to
+                        ],
+                    )?;
+                }
                 tx.execute(
                     "INSERT INTO messages_fts(rowid, subject, sender, body) VALUES (?1, ?2, ?3, ?4)",
                     params![
@@ -1054,7 +1102,8 @@ impl Store {
     pub fn thread_messages(&self, account_id: i64, gm_thrid: i64) -> Result<Vec<StoredMessage>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, gm_thrid, rfc_message_id, references_json, subject, from_name, from_email,
-                    date_ts, body_text, has_attachments, seen, starred
+                    date_ts, body_text, has_attachments, seen, starred, reply_to_json, priority,
+                    receipt_to
              FROM messages WHERE account_id = ?1 AND gm_thrid = ?2 ORDER BY date_ts ASC, id ASC",
         )?;
         let rows = stmt
@@ -1062,6 +1111,7 @@ impl Store {
                 let refs: String = r.get(3)?;
                 Ok(StoredMessage {
                     id: r.get(0)?,
+                    account_id,
                     gm_thrid: r.get(1)?,
                     rfc_message_id: r.get(2)?,
                     references: serde_json::from_str(&refs).unwrap_or_default(),
@@ -1076,6 +1126,9 @@ impl Store {
                     has_attachments: r.get(9)?,
                     seen: r.get(10)?,
                     starred: r.get(11)?,
+                    reply_to: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
+                    priority: r.get(13)?,
+                    receipt_to: r.get(14)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1137,13 +1190,7 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<MessageRow>> {
         let fts = query.and_then(fts_query);
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT m.id, m.gm_thrid, m.from_name, m.from_email, m.subject, m.date_ts, m.snippet,
-                    m.has_attachments, m.seen, m.starred, m.color, m.parked,
-                    length(CAST(m.body_text AS BLOB)) + length(CAST(COALESCE(m.body_html, '') AS BLOB)),
-                    m.trashed
-             FROM messages m
-             WHERE m.account_id = ?1
+        let condition = "WHERE m.account_id = ?1
                AND (CASE WHEN ?2 = 'TRASH' THEN m.trashed = 1
                          OR EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = 'TRASH')
                     ELSE m.trashed = 0 END)
@@ -1155,25 +1202,62 @@ impl Store {
                     WHEN 'PARKED' THEN m.parked = 1
                     WHEN 'ATTACHMENTS' THEN m.has_attachments = 1
                     ELSE EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = ?2) END)
-               AND (?3 IS NULL OR m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?3))
-               AND {only}
-             ORDER BY {key} {dir}, m.id DESC
-             LIMIT ?4",
-            only = match view.only {
-                ListOnly::All => "1",
-                ListOnly::Unread => "m.seen = 0",
-                ListOnly::Flagged => "m.starred = 1",
-                ListOnly::Parked => "m.parked = 1",
-            },
-            key = match view.sort {
-                ListSort::Date => "m.date_ts",
-                ListSort::From => "COALESCE(NULLIF(m.from_name, ''), m.from_email) COLLATE NOCASE",
-                ListSort::Subject => "m.subject COLLATE NOCASE",
-            },
-            dir = if view.desc { "DESC" } else { "ASC" },
+               AND (?3 IS NULL OR m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?3))";
+        self.select_rows(condition, params![account_id, label, fts], view, limit)
+    }
+
+    /// Rows of the messages `m` that meet `condition` (a WHERE clause with `params`), under the
+    /// tab and in the order of `view`.
+    pub(crate) fn select_rows(
+        &self,
+        condition: &str,
+        params: &[&dyn rusqlite::ToSql],
+        view: ListView,
+        limit: u32,
+    ) -> Result<Vec<MessageRow>> {
+        use crate::finder::SIZE;
+        let key = match view.sort {
+            ListSort::Date => "m.date_ts",
+            ListSort::From => "COALESCE(NULLIF(m.from_name, ''), m.from_email)",
+            ListSort::Subject => "m.subject",
+        };
+        let dir = if view.desc { "DESC" } else { "ASC" };
+        // A message without a thread (0) is a thread of its own.
+        const THREAD: &str = "CASE m.gm_thrid WHEN 0 THEN -m.id ELSE m.gm_thrid END";
+        let key = match (view.threads, view.sort) {
+            (false, _) => key.to_string(),
+            // A thread stands where its newest message would, or by who started it and its subject.
+            (true, ListSort::Date) => format!("MAX({key}) OVER (PARTITION BY {THREAD})"),
+            (true, _) => {
+                format!("FIRST_VALUE({key}) OVER (PARTITION BY {THREAD} ORDER BY m.date_ts, m.id)")
+            }
+        };
+        let order = if view.threads {
+            format!("sort_key COLLATE NOCASE {dir}, thread, sent, message_id")
+        } else {
+            format!("sort_key COLLATE NOCASE {dir}, message_id DESC")
+        };
+        let only = match view.only {
+            ListOnly::All => "1",
+            ListOnly::Unread => "m.seen = 0",
+            ListOnly::Flagged => "m.starred = 1",
+            ListOnly::Parked => "m.parked = 1",
+        };
+        // The rows are chosen first: only those shown need their size, which reads the whole text.
+        let mut stmt = self.conn.prepare(&format!(
+            "WITH shown AS (
+             SELECT m.id AS message_id, {THREAD} AS thread, m.date_ts AS sent, {key} AS sort_key
+             FROM messages m
+             {condition} AND {only}
+             ORDER BY {order} LIMIT {limit})
+             SELECT m.id, m.gm_thrid, m.from_name, m.from_email, m.subject, m.date_ts, m.snippet,
+                    m.has_attachments, m.seen, m.starred, m.color, m.parked,
+                    {SIZE},
+                    m.trashed, m.priority, m.account_id
+             FROM shown JOIN messages m ON m.id = message_id ORDER BY {order}",
         ))?;
         let rows = stmt
-            .query_map(params![account_id, label, fts, limit], |r| {
+            .query_map(params, |r| {
                 Ok(MessageRow {
                     id: r.get(0)?,
                     gm_thrid: r.get(1)?,
@@ -1189,6 +1273,8 @@ impl Store {
                     parked: r.get(11)?,
                     size: r.get(12)?,
                     trashed: r.get(13)?,
+                    priority: r.get(14)?,
+                    account_id: r.get(15)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1539,6 +1625,15 @@ impl Store {
                 "nie znaleziono wysyłanej wiadomości".into(),
             ));
         }
+        Ok(())
+    }
+
+    /// The receipt was sent or declined: the message does not ask again.
+    pub fn receipt_answered(&self, account_id: i64, message_id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET receipt_to = '' WHERE account_id = ?1 AND id = ?2",
+            params![account_id, message_id],
+        )?;
         Ok(())
     }
 

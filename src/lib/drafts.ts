@@ -14,6 +14,8 @@ export interface DraftPayload {
   /** The message being answered; its headers are enough to keep the thread if it is gone later. */
   parent: { id: number; rfc_message_id: string; references: string[] } | null;
   security: SendDraft["security"];
+  priority?: number;
+  receipt?: boolean;
   /** Number of attachments, for the list. */
   files: number;
 }
@@ -31,6 +33,7 @@ export function parseDraft(row: { id: number; payload_json: string; updated_ts: 
     payload: {
       aliasId: text(raw.aliasId), action: raw.action ?? "compose", to: text(raw.to), cc: text(raw.cc), bcc: text(raw.bcc),
       subject: text(raw.subject), body: text(raw.body), parent: raw.parent ?? null, security: raw.security ?? null, files: raw.files ?? 0,
+      priority: typeof raw.priority === "number" ? raw.priority : 0, receipt: raw.receipt === true,
     },
   };
 }

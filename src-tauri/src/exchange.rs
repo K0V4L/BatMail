@@ -78,7 +78,13 @@ pub async fn export_messages(
     lang: String,
     file_name: String,
 ) -> CmdResult<Option<Exported>> {
-    let account_id = acc(&app.state::<AppState>())?;
+    let account_id = match &scope {
+        // Chosen messages may come from a search over all accounts; one export is one account.
+        Scope::Messages { ids } if !ids.is_empty() => {
+            crate::message_acc(&app.state::<AppState>(), ids[0])?
+        }
+        _ => acc(&app.state::<AppState>())?,
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let ids = state
