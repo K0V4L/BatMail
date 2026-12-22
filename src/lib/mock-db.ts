@@ -2,8 +2,10 @@
 // Same data as crates/batmail-core/src/demo.rs.
 import type { DraftPayload, EncodedFile, StoredDraft } from "./drafts";
 import { t } from "../i18n";
-import type { ListView, AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
+import type { ListView, AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, LabelInfo, MessageRow, MessageSource, OutboxEntry, StoredMessage } from "./types";
 import { emptyDetails } from "./contacts";
+import { html } from "./html";
+import { buildMime } from "./mime";
 
 interface MockMessage extends StoredMessage { labels: string[] }
 
@@ -68,7 +70,11 @@ messages[5].has_attachments = true;
 
 /** Folders created in the preview (they may be empty). */
 const extraFolders: string[] = [];
-const outboxRows: OutboxEntry[] = [];
+/** Samples of both states a message can wait in. */
+const outboxRows: OutboxEntry[] = [
+  { id: 1, subject: "Oferta dla Klienta X", to: ["zakupy@klient.pl"], status: "pending", error: "" },
+  { id: 2, subject: "Re: Umowa", to: ["biuro@klient.pl", "jan@klient.pl"], status: "failed", error: "550 user unknown" },
+];
 const drafts = new Map<number, StoredDraft & { files: EncodedFile[] }>();
 let draftSeq = 0;
 const contacts: SavedContact[] = [];
@@ -217,12 +223,20 @@ export const mockBackend = {
   },
   async draftFiles(id: number): Promise<EncodedFile[]> { return drafts.get(id)?.files ?? []; },
   async deleteDraft(id: number): Promise<void> { drafts.delete(id); },
-  async queueSend(payloadJson: string) {
-    const id = outboxRows.length + 1;
-    outboxRows.push({ id, kind: "send_message", payload: JSON.parse(payloadJson), status: "legacy", error: "" });
-    return id;
+  async outbox(): Promise<OutboxEntry[]> { return structuredClone(outboxRows); },
+  async deleteQueued(id: number): Promise<void> {
+    const at = outboxRows.findIndex((r) => r.id === id);
+    if (at >= 0) outboxRows.splice(at, 1);
   },
-  async outbox(): Promise<OutboxEntry[]> { return outboxRows; },
+  async messageSource(id: number): Promise<MessageSource> {
+    const m = messages.find((x) => x.id === id);
+    if (!m) throw new Error("no such message");
+    const text = buildMime({
+      fromName: m.from_name, fromEmail: m.from_email, to: m.to.join(", "), cc: m.cc.join(", ") || undefined, subject: m.subject,
+      bodyText: m.body_text, bodyHtml: html`<p>${m.body_text}</p>`.value, messageId: m.rfc_message_id, references: m.references, date: new Date(m.date_ts * 1000),
+    });
+    return { text, original: false, reason: "", size: text.length, truncated: false };
+  },
   async suggestContacts(prefix: string, exclude: string[]): Promise<Contact[]> {
     const skip = new Set(exclude.map((e) => e.toLowerCase()));
     const byEmail = new Map<string, Contact>();

@@ -6,9 +6,10 @@ use batmail_core::{
     filters::Filter,
     import::{import_into, ImportReport},
     signatures::{self, ComposeContext, ResolvedSignature, SignatureConfig},
+    sorting,
     store::{
         AccountInfo, AttachmentList, Contact, FilterReport, LabelInfo, MessageRow, SavedContact,
-        Store, StoredMessage,
+        Store, StoredMessage, WaitingDelivery,
     },
     templates::{self, Expanded, MacroContext},
 };
@@ -480,6 +481,96 @@ async fn recover_attachments(app: tauri::AppHandle, message_id: i64) -> CmdResul
     .map_err(err)?
 }
 
+// ---------- message source (F9 in The Bat!) ----------
+
+/// Longest source shown; the rest is mostly base64 of attachments.
+const SOURCE_LIMIT: usize = 1024 * 1024;
+
+#[derive(Serialize)]
+struct MessageSource {
+    text: String,
+    /// False: rebuilt from the local copy, because the original could not be read.
+    original: bool,
+    /// Why the original is missing, when the server was asked and refused.
+    reason: String,
+    size: usize,
+    truncated: bool,
+}
+
+/// The message as it came. Its original bytes are stored only for signed or encrypted mail, so the
+/// rest is read from the server again (without marking it as read).
+#[tauri::command]
+async fn message_source(app: tauri::AppHandle, id: i64) -> CmdResult<MessageSource> {
+    let account_id = acc(&app.state::<AppState>())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (stored, location, kind) = {
+            let store = state.store.lock().map_err(err)?;
+            (
+                sorting::original_source(&store, account_id, id).map_err(err)?,
+                store.message_location(account_id, id).map_err(err)?,
+                server_kind(&state.data_dir, &store, account_id),
+            )
+        };
+        let mut reason = String::new();
+        let mut raw = stored;
+        if let (None, Some(at), Some(kind)) = (&raw, location, kind) {
+            match fetch_original(&state.data_dir, &kind, &at) {
+                Ok(found) => raw = found,
+                Err(e) => reason = e,
+            }
+        }
+        let original = raw.is_some();
+        let bytes = match raw {
+            Some(raw) => raw,
+            None => {
+                let store = state.store.lock().map_err(err)?;
+                sorting::message_eml(&store, account_id, id).map_err(err)?
+            }
+        };
+        let shown = &bytes[..bytes.len().min(SOURCE_LIMIT)];
+        Ok(MessageSource {
+            text: String::from_utf8_lossy(shown).into_owned(),
+            original,
+            reason,
+            size: bytes.len(),
+            truncated: shown.len() < bytes.len(),
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Reads one message from the server again; `None` when it cannot be found there by its place
+/// (POP3 has no such place).
+fn fetch_original(
+    dir: &std::path::Path,
+    kind: &ServerKind,
+    at: &batmail_core::changes::Location,
+) -> Result<Option<Vec<u8>>, String> {
+    use batmail_core::sync::MailServer;
+    if at.folder == batmail_core::changes::POP3_FOLDER {
+        return Ok(None);
+    }
+    match kind {
+        ServerKind::Gmail { .. } => gmail::with_client(dir, |c| {
+            if c.select(&at.folder)?.uidvalidity != at.uidvalidity {
+                return Ok(None);
+            }
+            // The same UID must still be the same message.
+            Ok(c.fetch_one(&at.folder, at.uid)?
+                .filter(|m| m.meta.gm_msgid == at.gm_msgid)
+                .map(|m| m.raw))
+        }),
+        ServerKind::Other(a) => accounts::with_client(dir, a, |c| {
+            if c.select(&at.folder)?.uidvalidity != at.uidvalidity {
+                return Ok(None);
+            }
+            Ok(c.fetch_one(&at.folder, at.uid)?.map(|m| m.raw))
+        }),
+    }
+}
+
 // ---------- changes that go to the server (two-way sync) ----------
 
 /// Where the active account's mail comes from, for sending changes back.
@@ -894,41 +985,17 @@ fn delete_draft(state: State<AppState>, id: i64) -> CmdResult<()> {
     store.delete_draft(id).map_err(err)
 }
 
-/// Preserves the legacy simulated queue interface; these entries are not delivered.
+/// The outbox folder: messages written here that are not known to be sent.
 #[tauri::command]
-fn queue_send(state: State<AppState>, payload_json: String) -> CmdResult<i64> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .queue_outbox(acc(&state)?, "send_message", &payload_json)
-        .map_err(err)
-}
-
-#[derive(Serialize)]
-struct OutboxEntry {
-    id: i64,
-    kind: String,
-    payload: serde_json::Value,
-    status: String,
-    error: String,
-}
-
-#[tauri::command]
-fn outbox(state: State<AppState>) -> CmdResult<Vec<OutboxEntry>> {
+fn outbox(state: State<AppState>) -> CmdResult<Vec<WaitingDelivery>> {
     let store = state.store.lock().map_err(err)?;
-    let rows = store.delivery_states(acc(&state)?).map_err(err)?;
-    rows.into_iter()
-        .map(|row| {
-            Ok(OutboxEntry {
-                id: row.id,
-                kind: row.kind,
-                payload: serde_json::from_str(&row.payload_json).map_err(err)?,
-                status: row.status,
-                error: row.error,
-            })
-        })
-        .collect()
+    store.waiting_deliveries(acc(&state)?).map_err(err)
+}
+
+#[tauri::command]
+fn delete_queued(state: State<AppState>, id: i64) -> CmdResult<()> {
+    let store = state.store.lock().map_err(err)?;
+    store.delete_delivery(acc(&state)?, id).map_err(err)
 }
 
 #[tauri::command]
@@ -1445,6 +1512,14 @@ async fn set_db_encryption(app: tauri::AppHandle, on: bool) -> CmdResult<Encrypt
     .map_err(err)?
 }
 
+/// The demo mailbox is for development builds; `BATMAIL_DEMO=1` or `0` decides otherwise.
+fn demo_wanted() -> bool {
+    match std::env::var("BATMAIL_DEMO") {
+        Ok(v) => v == "1",
+        Err(_) => cfg!(debug_assertions),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1465,7 +1540,8 @@ pub fn run() {
                 dbcrypt::set_key(Some(key));
             }
             let mut store = Store::open(db_path(&dir))?;
-            let account_id = demo::startup_account(&mut store)?;
+            let account_id = demo::startup_account(&mut store, demo_wanted())?;
+            store.settle_interrupted_deliveries()?;
             app.manage(AppState {
                 store: Mutex::new(store),
                 account_id: Mutex::new(account_id),
@@ -1545,8 +1621,9 @@ pub fn run() {
             save_draft,
             draft_files,
             delete_draft,
-            queue_send,
             outbox,
+            delete_queued,
+            message_source,
             send_gmail,
             retry_gmail,
             list_accounts,

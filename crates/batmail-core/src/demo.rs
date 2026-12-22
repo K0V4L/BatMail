@@ -11,13 +11,13 @@ pub const ALL_MAIL: &str = "[Gmail]/All Mail";
 pub const DEMO_ACCOUNT: &str = "jan.kowalski@firma.pl";
 const DEMO_REMOVED: &str = "demo_removed";
 
-/// Picks the account shown at start. A fresh database gets the demo mailbox (filled through the
-/// regular sync path); once the user deleted the demo account it never comes back. Returns 0
-/// when there is no account at all.
-pub fn startup_account(store: &mut Store) -> Result<i64> {
+/// Picks the account shown at start. With `with_demo` (development and tests) a fresh database gets
+/// the demo mailbox, filled through the regular sync path; once the demo account is deleted it never
+/// comes back. Returns 0 when there is no account at all.
+pub fn startup_account(store: &mut Store, with_demo: bool) -> Result<i64> {
     let accounts = store.list_accounts()?;
     let has_demo = accounts.iter().any(|a| a.email == DEMO_ACCOUNT);
-    if store.flag(DEMO_REMOVED)?.is_none() && (accounts.is_empty() || has_demo) {
+    if store.flag(DEMO_REMOVED)?.is_none() && (has_demo || (with_demo && accounts.is_empty())) {
         let id = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski")?;
         if store.message_count()? == 0 {
             sync_folder(store, &mut DemoServer, id, ALL_MAIL)?;
@@ -218,13 +218,13 @@ mod tests {
     #[test]
     fn deleted_demo_does_not_come_back() {
         let mut store = Store::open_in_memory().unwrap();
-        let demo = startup_account(&mut store).unwrap();
+        let demo = startup_account(&mut store, true).unwrap();
         assert_eq!(store.message_count().unwrap(), 6);
         let gmail = store.ensure_account("me@gmail.com", "").unwrap();
         store.save_contact(demo, None, "", "x@y.pl", "").unwrap();
         store.queue_outbox(demo, "send_message", "{}").unwrap();
         // A restart with both accounts keeps showing the demo first.
-        assert_eq!(startup_account(&mut store).unwrap(), demo);
+        assert_eq!(startup_account(&mut store, true).unwrap(), demo);
 
         mark_demo_removed(&store).unwrap();
         assert!(store.delete_account(demo).unwrap());
@@ -236,13 +236,22 @@ mod tests {
             .unwrap();
         assert_eq!(fts, 0);
         assert!(store.list_contacts(demo).unwrap().is_empty());
-        assert_eq!(startup_account(&mut store).unwrap(), gmail);
+        assert_eq!(startup_account(&mut store, true).unwrap(), gmail);
         assert_eq!(store.list_accounts().unwrap().len(), 1);
 
         // Even with no account left, the demo is not recreated.
         assert!(store.delete_account(gmail).unwrap());
-        assert_eq!(startup_account(&mut store).unwrap(), 0);
+        assert_eq!(startup_account(&mut store, true).unwrap(), 0);
         assert!(store.list_accounts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_released_app_starts_empty_but_keeps_an_existing_demo() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(startup_account(&mut store, false).unwrap(), 0);
+        assert!(store.list_accounts().unwrap().is_empty());
+        let demo = startup_account(&mut store, true).unwrap();
+        assert_eq!(startup_account(&mut store, false).unwrap(), demo);
     }
 
     #[test]

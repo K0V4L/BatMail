@@ -22,9 +22,7 @@
           <button data-tab="contacts" data-i18n="tab.contacts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Książka adresowa</button>
           <button data-tab="keys" data-i18n="tab.keys" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Klucze</button>
           <button data-tab="rules" data-i18n="tab.rules" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Stopki i reguły</button>
-          <button data-tab="mime" data-i18n="tab.mime" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Inspektor MIME</button>
           <button data-tab="accounts" data-i18n="tab.accounts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Konta</button>
-          <button data-tab="sqlite" data-i18n="tab.sqlite" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">SQLite</button>
         </nav>
       </div>
       <div class="h-11 px-3 flex items-center gap-1.5 border-t border-slate-200/70">
@@ -42,7 +40,6 @@
         <input id="import-file" type="file" accept=".eml,.mbox,.mbx,message/rfc822" multiple class="hidden" />
         <span id="mailcheck-status" class="text-[11px] text-slate-500 truncate ml-2" role="status"></span>
         <span id="import-status" class="text-[11px] text-slate-500 truncate ml-2" role="status"></span>
-        <div class="ml-auto flex items-center gap-2 text-[11px] text-slate-500"><span><span data-i18n="tb.db">Baza:</span> <b class="text-emerald-500">SQLite WAL + FTS5</b></span><span><span data-i18n="tb.data">Dane:</span> <b class="text-amber-500" data-i18n="tb.demo">demo</b></span></div>
       </div>
     </header>
 
@@ -195,7 +192,6 @@
                 <label class="flex items-center gap-1"><input id="comp-sec-encrypt" type="checkbox" /><span data-i18n="sec.compEncrypt">Szyfruj</span></label>
               </div>
               <button id="btn-discard-draft" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium" data-i18n="dr.discard">Odrzuć</button>
-              <button id="btn-inspect-mime" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium" data-i18n="comp.inspect">Podejrzyj MIME</button>
               <button id="btn-send-msg" class="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium shadow-sm" data-i18n="comp.send">Wyślij</button>
             </div>
           </div>
@@ -335,31 +331,27 @@
     </main>
 
     <!-- TAB 2: RULES JSON EDITOR -->
-    <main id="view-rules" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0">
+    <main id="view-rules" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0 overflow-y-auto">
       <div class="flex items-center justify-between mb-3">
         <div>
-          <h2 class="text-sm font-semibold text-slate-900" data-i18n="rules.title">Stopki, szablony, reguły i Sorting Office (JSON)</h2>
-          <p class="text-xs text-slate-500" data-i18n-html="rules.desc">Edytuj reguły na żywo — wygrywa pierwsza pasująca reguła z najwyższym <code class="mono">priority</code>.</p>
+          <h2 class="text-sm font-semibold text-slate-900" data-i18n="rules.title">Stopki, szablony, reguły i Sorting Office</h2>
+          <p class="text-xs text-slate-500" data-i18n="rules.desc">Filtry porządkują pocztę, a szybkie szablony przyspieszają pisanie.</p>
         </div>
         <div class="flex items-center gap-2">
-          <span id="rules-error" class="text-xs text-red-600 font-medium hidden"></span>
           <span id="filters-result" class="text-xs text-slate-600"></span>
           <button id="btn-run-filters" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium" data-i18n="rules.run">
             Uruchom Sorting Office
           </button>
-          <button id="btn-apply-rules" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium" data-i18n="rules.apply">
-            Zastosuj reguły
-          </button>
         </div>
       </div>
-      <section class="mb-3 bg-white border border-slate-200 rounded-lg p-3" data-i18n-aria="rules.filtersAria" aria-label="Filtry Sorting Office">
+      <section class="mb-3 shrink-0 bg-white border border-slate-200 rounded-lg p-3" data-i18n-aria="rules.filtersAria" aria-label="Filtry Sorting Office">
         <div class="flex items-center justify-between mb-2">
           <h3 class="text-xs font-semibold text-slate-800" data-i18n="rules.filtersTitle">Filtry Sorting Office (wykonywane w tej kolejności)</h3>
           <button id="btn-filter-new" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100" data-i18n="rules.newFilter">＋ Nowy filtr</button>
         </div>
         <ul id="filter-list" class="space-y-2 text-xs max-h-[45vh] overflow-y-auto"></ul>
       </section>
-      <section class="mb-3 bg-white border border-slate-200 rounded-lg p-3" data-i18n-aria="qt.title" aria-label="Szybkie szablony">
+      <section class="mb-3 shrink-0 bg-white border border-slate-200 rounded-lg p-3" data-i18n-aria="qt.title" aria-label="Szybkie szablony">
         <div class="flex items-center justify-between mb-1">
           <h3 class="text-xs font-semibold text-slate-800" data-i18n="qt.title">Szybkie szablony</h3>
           <button id="btn-quick-new" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100" data-i18n="qt.new">＋ Szybki szablon</button>
@@ -367,24 +359,16 @@
         <p class="text-[11px] text-slate-500 mb-2" data-i18n="qt.desc">Wpisz nazwę w treści i naciśnij ⌃Spacja (lub ⌥Spacja) albo wybierz z listy w kompozytorze.</p>
         <ul id="quick-list" class="space-y-2 text-xs max-h-[30vh] overflow-y-auto"></ul>
       </section>
-      <textarea id="rules-editor" spellcheck="false"
-        class="flex-1 w-full mono text-xs bg-slate-900 text-emerald-300 p-4 rounded-lg border border-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"></textarea>
-    </main>
-
-    <!-- TAB 3: MIME INSPECTOR -->
-    <main id="view-mime" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0">
-      <div class="flex items-center justify-between mb-3">
-        <div>
-          <h2 class="text-sm font-semibold text-slate-900" data-i18n-html="mime.title">Inspektor MIME (RFC 5322) &amp; Gmail API base64url</h2>
-          <p class="text-xs text-slate-500" data-i18n-html="mime.desc">Struktura <code class="mono">multipart/related → multipart/alternative</code> z nagłówkami wątkowania i częścią inline <code class="mono">cid:company_logo</code>.</p>
+      <details id="rules-advanced" class="bg-white border border-slate-200 rounded-lg p-3 shrink-0">
+        <summary class="cursor-pointer text-xs font-semibold text-slate-800" data-i18n="rules.advanced">Zaawansowane: wszystkie ustawienia jako JSON</summary>
+        <p class="text-xs text-slate-500 my-2" data-i18n-html="rules.advancedDesc">Stopki, reguły ich wyboru i szablony kont edytuje się na razie tutaj. Wygrywa pierwsza pasująca reguła z najwyższym <code class="mono">priority</code>.</p>
+        <textarea id="rules-editor" spellcheck="false"
+          class="h-[50vh] w-full mono text-xs bg-slate-900 text-emerald-300 p-4 rounded-lg border border-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"></textarea>
+        <div class="mt-2 flex items-center justify-end gap-2">
+          <span id="rules-error" class="text-xs text-red-600 font-medium hidden"></span>
+          <button id="btn-apply-rules" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium" data-i18n="rules.apply">Zastosuj reguły</button>
         </div>
-        <div class="flex items-center gap-2">
-          <button id="btn-mime-raw" class="px-3 py-1 rounded bg-slate-800 text-white text-xs font-medium" data-i18n="mime.raw">Surowy MIME</button>
-          <button id="btn-mime-b64" class="px-3 py-1 rounded bg-white border border-slate-300 text-slate-700 text-xs font-medium">base64url</button>
-          <button id="btn-copy-mime" class="px-3 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium" data-i18n="mime.copy">Kopiuj</button>
-        </div>
-      </div>
-      <pre id="mime-output" class="flex-1 overflow-auto mono text-xs bg-slate-900 text-slate-100 p-4 rounded-lg border border-slate-700 whitespace-pre-wrap break-all"></pre>
+      </details>
     </main>
 
     <!-- TAB: KONTA (Gmail: OAuth + synchronizacja) -->
@@ -445,13 +429,8 @@
       </div>
     </main>
 
-    <!-- TAB 4: SQLITE CACHE -->
-    <main id="view-sqlite" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0 overflow-y-auto space-y-4">
-      <div>
-        <h2 class="text-sm font-semibold text-slate-900" data-i18n="sql.title">Lokalna baza i kolejka wysyłki</h2>
-        <p class="text-xs text-slate-500" data-i18n-html="sql.desc">Wiadomości wychodzące i ich stan są zapisywane lokalnie w <code class="mono">outbox_mutations</code>.</p>
-      </div>
-      <div id="sqlite-tables" class="space-y-4"></div>
+    <!-- OPCJE › BEZPIECZEŃSTWO -->
+    <main id="view-security" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0 overflow-y-auto space-y-4">
       <section class="bg-white border border-slate-200 rounded-lg p-3 text-xs space-y-3" aria-labelledby="sec-title">
         <h2 id="sec-title" class="text-sm font-semibold text-slate-900" data-i18n="sec.title">Bezpieczeństwo</h2>
         <div>
@@ -469,6 +448,18 @@
         </div>
       </section>
     </main>
+  </div>
+  <!-- Źródło wiadomości (F9) -->
+  <div id="src-dialog" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="src-title">
+    <div class="bg-white text-slate-800 rounded-lg shadow-xl w-full max-w-4xl h-full flex flex-col p-4 gap-2 text-xs">
+      <div class="flex items-center gap-2">
+        <h2 id="src-title" class="text-sm font-semibold text-slate-900 flex-1 truncate" data-i18n="src.title">Źródło wiadomości</h2>
+        <button id="src-copy" class="px-3 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium disabled:opacity-40" data-i18n="src.copy">Kopiuj</button>
+        <button id="src-close" class="px-3 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" data-i18n="src.close">Zamknij</button>
+      </div>
+      <p id="src-status" class="text-slate-500 whitespace-pre-line" role="status"></p>
+      <pre id="src-text" tabindex="0" class="flex-1 min-h-0 overflow-auto mono text-xs bg-slate-900 text-slate-100 p-3 rounded-lg border border-slate-700 whitespace-pre-wrap break-all select-text"></pre>
+    </div>
   </div>
   <!-- Account > New… wizard (The Bat!) -->
   <div id="ma-dialog" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="ma-title">

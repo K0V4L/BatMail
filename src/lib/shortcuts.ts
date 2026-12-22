@@ -1,7 +1,7 @@
 // Keyboard: the shortcuts of The Bat! next to the macOS ones. Ctrl of The Bat! is ⌘ or ⌃ here.
 
 export type Command =
-  | "getMail" | "sendQueued" | "new" | "reply" | "replyAll" | "replySelection" | "replyNoQuote" | "forward" | "editAsNew"
+  | "getMail" | "sendQueued" | "new" | "reply" | "replyAll" | "replySelection" | "replyNoQuote" | "forward" | "editAsNew" | "source"
   | "search" | "contacts" | "rules" | "send" | "saveDraft" | "close"
   | "delete" | "markRead" | "markUnread" | "star" | "park" | "selectAll" | "nextUnread" | "prevUnread"
   | "up" | "down" | "first" | "last";
@@ -20,7 +20,7 @@ const KEYS: Record<string, Command> = {
   "mod+r": "reply", "mod+f5": "reply", "mod+shift+r": "replyAll", "mod+shift+f5": "replyAll",
   "f4": "replySelection", "shift+f4": "replyNoQuote",
   "mod+j": "forward", "shift+f5": "forward", "alt+f6": "editAsNew",
-  "mod+f": "search", "f7": "search", "f8": "contacts", "mod+shift+s": "rules",
+  "mod+f": "search", "f7": "search", "f9": "source", "f8": "contacts", "mod+shift+s": "rules",
   "mod+enter": "send", "mod+s": "saveDraft", "escape": "close",
   "delete": "delete", "backspace": "delete", "mod+backspace": "delete",
   "mod+m": "markRead", "mod+u": "markUnread", "mod+g": "star", "mod+shift+j": "park", "mod+a": "selectAll",
