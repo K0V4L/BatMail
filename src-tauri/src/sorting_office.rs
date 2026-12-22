@@ -125,6 +125,9 @@ pub struct EventReport {
     pub files: u32,
     pub programs: u32,
     pub skipped: u32,
+    pub deleted: u32,
+    /// Messages for the window to print.
+    pub print: Vec<i64>,
     pub errors: Vec<String>,
 }
 
@@ -186,7 +189,18 @@ pub async fn filter_event(
             now,
         };
         let approved = load_approved(&dir);
+        let mut failed = std::collections::HashSet::new();
+        let mut to_delete: Vec<i64> = Vec::new();
         for effect in &run.effects {
+            if effect.action == Action::DeleteFromServer {
+                // Not when an earlier step (say, saving its attachments) failed.
+                if failed.contains(&effect.message_id) {
+                    report.skipped += 1;
+                } else if !to_delete.contains(&effect.message_id) {
+                    to_delete.push(effect.message_id);
+                }
+                continue;
+            }
             let outcome = run_effect(
                 &dir,
                 &store,
@@ -198,10 +212,16 @@ pub async fn filter_event(
                 &mut report,
             );
             if let Err(e) = outcome {
+                failed.insert(effect.message_id);
                 report
                     .errors
                     .push(format!("filtr „{}”: {e}", effect.filter_id));
             }
+        }
+        drop(store);
+        match crate::delete_filtered(&state, &to_delete) {
+            Ok(n) => report.deleted = n,
+            Err(e) => report.errors.push(e),
         }
         Ok(report)
     })
@@ -297,6 +317,7 @@ fn run_effect(
             std::thread::spawn(move || child.wait());
             report.programs += 1;
         }
+        Action::Print => report.print.push(effect.message_id),
         _ => {}
     }
     Ok(())

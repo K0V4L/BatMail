@@ -3,9 +3,10 @@
 
 use tauri::WebviewWindow;
 
-/// `title` becomes the name of the print job and of a saved PDF.
+/// `title` becomes the name of the print job and of a saved PDF. `direct` prints on the default
+/// printer without asking (a Sorting Office filter).
 #[cfg(target_os = "macos")]
-pub fn print(window: &WebviewWindow, title: String) -> tauri::Result<()> {
+pub fn print(window: &WebviewWindow, title: String, direct: bool) -> tauri::Result<()> {
     use objc2_app_kit::{NSPrintInfo, NSWindow};
     use objc2_foundation::NSString;
     use objc2_web_kit::WKWebView;
@@ -26,6 +27,7 @@ pub fn print(window: &WebviewWindow, title: String) -> tauri::Result<()> {
             info.setLeftMargin(MARGIN);
             let operation = view.printOperationWithPrintInfo(&info);
             operation.setJobTitle(Some(&NSString::from_str(&title)));
+            operation.setShowsPrintPanel(!direct);
             operation.setCanSpawnSeparateThread(true);
             operation.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
                 window,
@@ -38,6 +40,6 @@ pub fn print(window: &WebviewWindow, title: String) -> tauri::Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn print(window: &WebviewWindow, _title: String) -> tauri::Result<()> {
+pub fn print(window: &WebviewWindow, _title: String, _direct: bool) -> tauri::Result<()> {
     window.print()
 }

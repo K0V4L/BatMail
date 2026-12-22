@@ -15,7 +15,7 @@
 
 use crate::{
     changes::{check_folder_name, ChangeAction, ServerMode},
-    filters::{evaluate_for, Action, Category, Filter, MessageFacts, Outcome},
+    filters::{evaluate_by_hand, evaluate_for, Action, Category, Filter, MessageFacts, Outcome},
     import::IMPORT_FOLDER,
     smtp::{Draft, OutgoingAttachment},
     store::Store,
@@ -52,6 +52,11 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
             sender TEXT NOT NULL COLLATE NOCASE,
             sent_ts INTEGER NOT NULL,
             PRIMARY KEY (account_id, sender)
+        );
+        CREATE TABLE IF NOT EXISTS filter_copies (
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            rfc_message_id TEXT NOT NULL,
+            PRIMARY KEY (account_id, rfc_message_id)
         );",
     )?;
     for (column, ddl) in [
@@ -102,10 +107,12 @@ pub struct Msg {
     pub answered: bool,
     pub automated: bool,
     pub imported: bool,
+    pub headers: String,
+    pub size: u64,
 }
 
 impl Msg {
-    fn facts(&self) -> MessageFacts {
+    fn facts(&self, now: i64) -> MessageFacts {
         MessageFacts {
             from_name: self.from_name.clone(),
             from_email: self.from_email.clone(),
@@ -113,6 +120,9 @@ impl Msg {
             subject: self.subject.clone(),
             body: self.body_text.clone(),
             has_attachments: self.has_attachments,
+            headers: self.headers.clone(),
+            size: self.size,
+            age_secs: now - self.date_ts,
         }
     }
 }
@@ -141,7 +151,9 @@ pub fn load_message(store: &Store, account_id: i64, id: i64) -> Result<Option<Ms
         .query_row(
             "SELECT m.rfc_message_id, m.references_json, m.subject, m.from_name, m.from_email,
                 m.date_ts, m.body_text, m.body_html, m.has_attachments, m.seen, m.answered,
-                m.automated, f.name, m.in_reply_to
+                m.automated, f.name, m.in_reply_to, m.headers,
+                length(CAST(m.body_text AS BLOB)) + length(CAST(COALESCE(m.body_html, '') AS BLOB))
+                + COALESCE((SELECT SUM(size) FROM message_attachments a WHERE a.message_id = m.id), 0)
              FROM messages m JOIN folders f ON f.id = m.folder_id
              WHERE m.account_id = ?1 AND m.id = ?2",
             params![account_id, id],
@@ -162,6 +174,8 @@ pub fn load_message(store: &Store, account_id: i64, id: i64) -> Result<Option<Ms
                     automated: r.get(11)?,
                     imported: r.get::<_, String>(12)? == IMPORT_FOLDER,
                     in_reply_to: r.get(13)?,
+                    headers: r.get(14)?,
+                    size: r.get::<_, i64>(15)?.max(0) as u64,
                     ..Msg::default()
                 })
             },
@@ -216,6 +230,12 @@ fn apply_local(
     mode: ServerMode,
 ) -> Result<usize> {
     let mut changed = 0;
+    // Copies first: a moved message is no longer where the copy is taken from.
+    for to in &out.copy_to {
+        if check_folder_name(to).is_ok() || to == "INBOX" {
+            changed += usize::from(store.copy_message(account_id, id, mode, to)?);
+        }
+    }
     if let Some(to) = &out.move_to {
         // A folder name that cannot be used does not stop the rest of the filters.
         if check_folder_name(to).is_ok() || matches!(to.as_str(), "INBOX" | "SPAM") {
@@ -261,6 +281,12 @@ fn apply_local(
         changed += store.conn.execute(
             "UPDATE messages SET color = ?2 WHERE id = ?1 AND color IS NOT ?2",
             params![id, color],
+        )?;
+    }
+    if out.delete {
+        changed += store.conn.execute(
+            "UPDATE messages SET trashed = 1 WHERE id = ?1 AND trashed = 0",
+            [id],
         )?;
     }
     if mode != ServerMode::Local {
@@ -439,6 +465,10 @@ pub fn apply_event_on(
         {
             continue;
         }
+        // A copy the filters made themselves: handled already as the original.
+        if arrival && store.is_filter_copy(account_id, &msg.rfc_message_id)? {
+            continue;
+        }
         let from_self = own.contains(&msg.from_email.to_lowercase());
         let category = if arrival {
             if from_self {
@@ -449,7 +479,7 @@ pub fn apply_event_on(
         } else {
             event
         };
-        let out = evaluate_for(filters, category, &msg.facts());
+        let out = evaluate_for(filters, category, &msg.facts(now));
         if out.matched.is_empty() {
             continue;
         }
@@ -506,6 +536,9 @@ pub fn apply_event_on(
                 action,
             });
         }
+        // Deleting comes after everything else that needs the message.
+        run.effects
+            .sort_by_key(|e| e.action == Action::DeleteFromServer);
     }
     Ok(run)
 }
@@ -516,6 +549,7 @@ pub(crate) fn run_manual(
     account_id: i64,
     filters: &[Filter],
     mode: ServerMode,
+    now: i64,
 ) -> Result<crate::store::FilterReport> {
     let own = own_addresses(store, account_id, &[])?;
     let ids: Vec<i64> = {
@@ -547,7 +581,7 @@ pub(crate) fn run_manual(
         }
         let mut changed = 0;
         for category in categories {
-            let out = evaluate_for(filters, category, &msg.facts());
+            let out = evaluate_by_hand(filters, category, &msg.facts(now));
             if out.matched.is_empty() {
                 continue;
             }
@@ -555,6 +589,10 @@ pub(crate) fn run_manual(
             for (_, action) in out.effects {
                 if action == Action::CaptureAddress {
                     changed += capture(&store.conn, account_id, &msg, category)?;
+                } else if action == Action::DeleteFromServer {
+                    if !report.to_delete.contains(&id) {
+                        report.to_delete.push(id);
+                    }
                 } else {
                     report.skipped_effects += 1;
                 }
@@ -929,6 +967,7 @@ mod tests {
 
     fn filter(category: Category, actions: Vec<Action>) -> Filter {
         Filter {
+            manual: false,
             id: format!("{category:?}"),
             name: String::new(),
             enabled: true,
@@ -939,6 +978,7 @@ mod tests {
                 op: Op::Contains,
                 value: "".into(),
                 negate: false,
+                header: String::new(),
             }],
             actions,
             stop: false,
@@ -1337,6 +1377,31 @@ mod tests {
         let run =
             apply_event(&mut store, acc, &filters, Category::Incoming, &[], &[], NOW).unwrap();
         assert_eq!((run.changed, run.effects.len(), run.skipped), (1, 0, 1));
+    }
+
+    #[test]
+    fn deleting_comes_last_and_by_hand_is_left_to_the_caller() {
+        let (mut store, acc) = setup();
+        let id = add(&mut store, acc, "INBOX", &raw("anna@klient.pl", "a", ""), 1);
+        let mut filters = [filter(
+            Category::Incoming,
+            vec![
+                Action::DeleteFromServer,
+                Action::Delete,
+                Action::Export {
+                    folder: "/x".into(),
+                },
+            ],
+        )];
+        if let Condition::Text { value, .. } = &mut filters[0].conditions[0] {
+            *value = "a".into();
+        }
+        let run =
+            apply_event(&mut store, acc, &filters, Category::Incoming, &[], &[], NOW).unwrap();
+        assert_eq!(run.effects.len(), 2);
+        assert_eq!(run.effects[1].action, Action::DeleteFromServer);
+        assert!(store.in_trash(acc, id).unwrap());
+        assert_eq!(store.run_filters(acc, &filters).unwrap().to_delete, [id]);
     }
 
     #[test]

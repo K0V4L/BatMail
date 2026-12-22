@@ -34,6 +34,8 @@ pub enum ChangeAction {
     Unlabel,
     /// Plain IMAP (and Gmail's Spam): move to the folder whose local label is `arg`.
     Move,
+    /// Plain IMAP: copy to the folder whose local label is `arg`.
+    Copy,
 }
 
 /// What the server behind an account can store, which decides how labels and moves are sent.
@@ -93,6 +95,7 @@ impl ChangeAction {
             Self::Label => "label",
             Self::Unlabel => "unlabel",
             Self::Move => "move",
+            Self::Copy => "copy",
         }
     }
 
@@ -107,6 +110,7 @@ impl ChangeAction {
             "label" => Self::Label,
             "unlabel" => Self::Unlabel,
             "move" => Self::Move,
+            "copy" => Self::Copy,
             _ => return None,
         })
     }
@@ -120,7 +124,7 @@ impl ChangeAction {
             Self::Unflag => Some(Self::Flag),
             Self::Label => Some(Self::Unlabel),
             Self::Unlabel => Some(Self::Label),
-            Self::Trash | Self::Delete | Self::Move => None,
+            Self::Trash | Self::Delete | Self::Move | Self::Copy => None,
         }
     }
 
@@ -575,6 +579,52 @@ impl Store {
         self.change_labels(account_id, message_id, mode, &[to.to_string()], &remove)
     }
 
+    /// Puts a copy in the folder `to`. Gmail and mail without a server get the label; on plain
+    /// IMAP the server copies the message, and the copy arrives with the next sync. It is noted
+    /// by Message-ID, so that the filters leave it alone (see `is_filter_copy`).
+    pub fn copy_message(
+        &mut self,
+        account_id: i64,
+        message_id: i64,
+        mode: ServerMode,
+        to: &str,
+    ) -> Result<bool> {
+        if mode != ServerMode::Imap || self.message_location(account_id, message_id)?.is_none() {
+            return self.change_labels(account_id, message_id, mode, &[to.to_string()], &[]);
+        }
+        let rfc_id: String = self.conn.query_row(
+            "SELECT rfc_message_id FROM messages WHERE id = ?1",
+            [message_id],
+            |r| r.get(0),
+        )?;
+        if rfc_id.is_empty() || self.message_has_label(account_id, message_id, to)? {
+            return Ok(false);
+        }
+        let there: bool = self
+            .conn
+            .prepare(
+                "SELECT 1 FROM messages m JOIN message_labels l ON l.message_id = m.id
+                 WHERE m.account_id = ?1 AND m.rfc_message_id = ?2 AND l.label = ?3",
+            )?
+            .exists(params![account_id, rfc_id, to])?;
+        if there {
+            return Ok(false);
+        }
+        self.conn.execute(
+            "INSERT OR IGNORE INTO filter_copies(account_id, rfc_message_id) VALUES (?1, ?2)",
+            params![account_id, rfc_id],
+        )?;
+        self.queue_server_change_arg(account_id, message_id, ChangeAction::Copy, to)
+    }
+
+    /// Whether filters made copies of the message with this Message-ID.
+    pub(crate) fn is_filter_copy(&self, account_id: i64, rfc_id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare("SELECT 1 FROM filter_copies WHERE account_id = ?1 AND rfc_message_id = ?2")?
+            .exists(params![account_id, rfc_id])?)
+    }
+
     /// After a server move: the local copy (with its colour, parking and filter history) follows
     /// the message to its new folder instead of being downloaded again as new mail. Without the
     /// new UID (no `COPYUID`) it waits there with UID 0 until the next sync finds it by
@@ -799,6 +849,15 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// In the Trash of BatMail or of the server.
+    pub fn in_trash(&self, account_id: i64, message_id: i64) -> Result<bool> {
+        let here: bool = self
+            .conn
+            .prepare("SELECT 1 FROM messages WHERE id = ?1 AND trashed = 1")?
+            .exists([message_id])?;
+        Ok(here || self.message_has_label(account_id, message_id, "TRASH")?)
     }
 
     pub fn message_has_label(&self, account_id: i64, message_id: i64, label: &str) -> Result<bool> {
@@ -1039,6 +1098,46 @@ mod tests {
             let loc = s.message_location(acc, id).unwrap().unwrap();
             assert_eq!((loc.folder.as_str(), loc.uid), ("Faktury", 77));
         }
+    }
+
+    #[test]
+    fn a_filter_copy_on_imap_is_made_once_and_the_copy_is_not_filtered() {
+        let (mut s, acc, mut srv) = synced("INBOX", vec![plain("INBOX", 5)]);
+        let f = filters(r#"[{"type":"copy_to","label":"Kopie"}]"#);
+        s.run_filters_on(acc, &f, ServerMode::Imap).unwrap();
+        s.run_filters_on(acc, &f, ServerMode::Imap).unwrap();
+        sync_folder(&mut s, &mut srv, acc, "INBOX").unwrap();
+        assert_eq!(srv.copied, [("Kopie".to_string(), 5)]);
+        assert_eq!(labels_of(&s, acc), ["INBOX"]);
+        // The copy arrives as a message of its own.
+        let mut target = FakeServer {
+            validity: 9,
+            messages: vec![plain("Kopie", 5)],
+            ..Default::default()
+        };
+        sync_folder(&mut s, &mut target, acc, "Kopie").unwrap();
+        let copy = s.list_messages(acc, "Kopie", None, 9).unwrap()[0].id;
+        let run = crate::sorting::apply_event_on(
+            &mut s,
+            acc,
+            &filters(r#"[{"type":"star"}]"#),
+            crate::filters::Category::Incoming,
+            &[copy],
+            &[],
+            0,
+            ServerMode::Imap,
+        )
+        .unwrap();
+        assert_eq!((run.processed, run.changed), (1, 0));
+        s.run_filters_on(acc, &f, ServerMode::Imap).unwrap();
+        assert!(s.pending_server_changes(acc, None).unwrap().is_empty());
+        // On Gmail a copy is one more label.
+        let (mut g, acc, _) = synced(
+            ALL_MAIL,
+            vec![msg(5, 10, "Faktura", "x", &["INBOX"], false)],
+        );
+        g.run_filters_on(acc, &f, GMAIL).unwrap();
+        assert_eq!(labels_of(&g, acc), ["INBOX", "Kopie"]);
     }
 
     #[test]

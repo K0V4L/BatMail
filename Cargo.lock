@@ -333,6 +333,7 @@ dependencies = [
  "openssl",
  "pgp",
  "rand",
+ "regex",
  "rusqlite",
  "rustls",
  "rustls-native-certs",

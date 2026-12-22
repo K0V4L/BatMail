@@ -56,6 +56,10 @@ pub trait MailServer {
     fn move_to(&mut self, _folder: &str, _label: &str, _uids: &[u32]) -> Result<Moved> {
         Err(Error::Server("this server does not accept moves".into()))
     }
+    /// Copies these messages to the folder with the local label `label` (created if missing).
+    fn copy_to(&mut self, _folder: &str, _label: &str, _uids: &[u32]) -> Result<()> {
+        Err(Error::Server("this server does not accept copies".into()))
+    }
 }
 
 /// Where a server move put the messages.
@@ -94,13 +98,15 @@ pub struct SyncReport {
 }
 
 /// Order in which queued changes are sent: flags and labels, then moves, then deleting.
-const PUSH_ORDER: [ChangeAction; 9] = [
+const PUSH_ORDER: [ChangeAction; 10] = [
     ChangeAction::Seen,
     ChangeAction::Unseen,
     ChangeAction::Flag,
     ChangeAction::Unflag,
     ChangeAction::Label,
     ChangeAction::Unlabel,
+    // Before the original leaves the folder.
+    ChangeAction::Copy,
     ChangeAction::Move,
     ChangeAction::Trash,
     ChangeAction::Delete,
@@ -148,6 +154,7 @@ pub fn push_changes(
                     server.change_label(folder, action == ChangeAction::Label, arg, &uids)
                 }
                 ChangeAction::Move => server.move_to(folder, arg, &uids).map(|m| moved = m),
+                ChangeAction::Copy => server.copy_to(folder, arg, &uids),
                 _ => server.apply_change(folder, action, &uids),
             };
             if let Err(e) = result {
@@ -160,7 +167,10 @@ pub fn push_changes(
                 // A label or folder the server refuses must not hold up the other changes.
                 if matches!(
                     action,
-                    ChangeAction::Label | ChangeAction::Unlabel | ChangeAction::Move
+                    ChangeAction::Label
+                        | ChangeAction::Unlabel
+                        | ChangeAction::Move
+                        | ChangeAction::Copy
                 ) && !e.is_connection()
                 {
                     store.fail_server_changes(&ids, &msg)?;
@@ -378,6 +388,8 @@ pub(crate) mod fake {
         pub report_uids: bool,
         /// Messages moved out, with the UID they got in the target folder.
         pub moved: Vec<FetchedMessage>,
+        /// Folder and UID of messages copied.
+        pub copied: Vec<(String, u32)>,
     }
 
     impl MailServer for FakeServer {
@@ -436,6 +448,12 @@ pub(crate) mod fake {
                 if add {
                     m.meta.labels.push(label.into());
                 }
+            }
+            Ok(())
+        }
+        fn copy_to(&mut self, _: &str, label: &str, uids: &[u32]) -> Result<()> {
+            for uid in uids {
+                self.copied.push((label.into(), *uid));
             }
             Ok(())
         }

@@ -47,6 +47,8 @@ pub struct ParsedMessage {
     pub priority: i64,
     /// Address that asked for a read receipt (`Disposition-Notification-To`), or empty.
     pub receipt_to: String,
+    /// Header lines for filters.
+    pub headers: String,
 }
 
 #[derive(Debug, Clone)]
@@ -194,7 +196,51 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
         reply_to: addresses(msg.reply_to()),
         priority: priority(&msg),
         receipt_to: receipt_to(&msg),
+        headers: header_lines(raw),
     })
+}
+
+/// Longest text of headers kept for filters.
+const MAX_HEADERS: usize = 16 * 1024;
+
+/// Headers as `Name: value` lines for filters. Signatures and traces of the way through Google's
+/// servers are left out: they are most of the bytes and nobody filters by them.
+fn header_lines(raw: &[u8]) -> String {
+    const LEFT_OUT: [&str; 7] = [
+        "dkim-signature",
+        "domainkey-signature",
+        "x-google-dkim-signature",
+        "x-google-smtp-source",
+        "x-gm-message-state",
+        "x-gm-gg",
+        "x-received",
+    ];
+    let mut lines: Vec<String> = Vec::new();
+    let mut kept = 0;
+    let mut skipping = false;
+    for line in raw.split(|b| *b == b'\n') {
+        let line = String::from_utf8_lossy(line);
+        let line = line.trim_end();
+        if line.is_empty() || kept > MAX_HEADERS {
+            break;
+        }
+        // A folded header goes on in lines that start with a space.
+        if line.starts_with([' ', '\t']) {
+            if let Some(last) = lines.last_mut().filter(|_| !skipping) {
+                last.push(' ');
+                last.push_str(line.trim_start());
+                kept += line.len();
+            }
+            continue;
+        }
+        let name = line.split(':').next().unwrap_or("").to_ascii_lowercase();
+        skipping = LEFT_OUT.contains(&name.as_str()) || name.starts_with("arc-");
+        if !skipping {
+            lines.push(line.to_string());
+            kept += line.len();
+        }
+    }
+    lines.join("\n")
 }
 
 /// `X-Priority: 1…5` (The Bat!, Outlook), else `Importance` or `Priority`.
@@ -268,6 +314,15 @@ mod tests {
     use super::*;
 
     const RAW: &str = "Message-ID: <abc@klient.pl>\r\nIn-Reply-To: <prev@firma.pl>\r\nReferences: <root@firma.pl> <prev@firma.pl>\r\nDate: Sat, 19 Dec 2026 12:00:00 +0000\r\nFrom: =?UTF-8?B?WmHFvMOzxYLEhyBHxJnFm2zEhQ==?= <zaz@klient.pl>\r\nTo: Jan <jan@firma.pl>, ola@firma.pl\r\nCc: Marek <marek@klient.pl>\r\nSubject: =?UTF-8?B?WmHFvMOzxYLEhw==?=\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nDzień dobry,\r\n\r\nWycena w załączeniu.\r\n";
+
+    #[test]
+    fn headers_for_filters_are_unfolded_without_signatures() {
+        let raw = b"List-Id: Nowosci\r\n <news.example>\r\nDKIM-Signature: v=1;\r\n b=abc\r\nARC-Seal: x\r\nX-Spam: YES\r\n\r\nX-Body: no\r\n";
+        assert_eq!(
+            parse_message(raw).unwrap().headers,
+            "List-Id: Nowosci <news.example>\nX-Spam: YES"
+        );
+    }
 
     #[test]
     fn parses_headers_and_encoded_words() {

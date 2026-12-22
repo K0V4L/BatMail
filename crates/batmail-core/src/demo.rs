@@ -485,6 +485,7 @@ mod tests {
         sync_folder(&mut store, &mut DemoServer, acc, ALL_MAIL).unwrap();
 
         let clients = Filter {
+            manual: false,
             id: "klienci".into(),
             name: "Klienci".into(),
             enabled: true,
@@ -494,6 +495,7 @@ mod tests {
                 op: Op::EndsWith,
                 value: "@klient.pl".into(),
                 negate: false,
+                header: String::new(),
             }],
             actions: vec![
                 Action::AddLabel {

@@ -40,9 +40,12 @@ export interface SignatureConfig {
   /** Sorting Office filters; evaluated by the Rust core (see crates/batmail-core/src/filters.rs). */
   filters?: unknown[];
 }
-export interface FilterReport { processed: number; changed: number; skipped_effects?: number }
+export interface FilterReport { processed: number; changed: number; skipped_effects?: number; /** Deleted on the server. */ to_delete?: number[] }
 /** Result of a Sorting Office event (new mail, read, replied), see src-tauri/src/sorting_office.rs. */
 export interface EventReport {
+  deleted: number;
+  /** Messages for the window to print. */
+  print: number[];
   processed: number; changed: number; captured: number; sent: number; files: number; programs: number; skipped: number; errors: string[];
 }
 export interface Approved { folders: string[]; programs: string[] }
@@ -177,15 +180,23 @@ export type ExportScope = { kind: "messages"; ids: number[] } | { kind: "label";
 export interface Exported { count: number; path: string }
 
 // Sorting Office filter definitions, mirroring crates/batmail-core/src/filters.rs.
-export type FilterField = "from" | "recipients" | "subject" | "body";
-export type FilterOp = "contains" | "equals" | "starts_with" | "ends_with";
+export type FilterField = "from" | "recipients" | "subject" | "body" | "header";
+export type FilterOp = "contains" | "equals" | "starts_with" | "ends_with" | "regex";
 export type FilterCondition =
-  | { type: "text"; field: FilterField; op: FilterOp; value: string; negate?: boolean }
-  | { type: "has_attachment"; value?: boolean };
+  | { type: "text"; field: FilterField; op: FilterOp; value: string; negate?: boolean; /** Name of the header, for `field: "header"`. */ header?: string }
+  | { type: "has_attachment"; value?: boolean }
+  /** Over: larger or older; under: smaller or newer. */
+  | { type: "size"; cmp: "over" | "under"; kb: number }
+  | { type: "age"; cmp: "over" | "under"; days: number }
+  | { type: "group"; mode: "all" | "any"; conditions: FilterCondition[] };
 export type FilterAction =
   | { type: "add_label"; label: string }
   | { type: "remove_label"; label: string }
   | { type: "move_to"; label: string }
+  | { type: "copy_to"; label: string }
+  | { type: "delete" }
+  | { type: "delete_from_server" }
+  | { type: "print" }
   | { type: "mark_read" }
   | { type: "star" }
   | { type: "set_color"; color: string }
@@ -212,6 +223,8 @@ export interface FilterDef {
   conditions: FilterCondition[];
   actions: FilterAction[];
   stop?: boolean;
+  /** Runs only when the user starts the filters by hand. */
+  manual?: boolean;
 }
 
 /** Result of "delete from server". `done: false` means it is queued for the next mail check. */

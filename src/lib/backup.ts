@@ -34,13 +34,13 @@ export function applySettings(storage: KeyValueStore, json: string): number {
   return entries.length;
 }
 
-/** Filter actions that send mail, write files or start programs (see filters.rs). */
-const OUTWARD_ACTIONS = new Set(["forward", "redirect", "auto_reply", "export", "save_attachments", "run_program"]);
+/** Filter actions that send, delete or print mail, write files or start programs (see filters.rs). */
+const OUTWARD_ACTIONS = new Set(["forward", "redirect", "auto_reply", "export", "save_attachments", "run_program", "delete", "delete_from_server", "print"]);
 const CONFIG_KEY = "batmail.config";
 
 /**
  * Restores a backup's settings like `applySettings`, then switches off every Sorting Office
- * filter that sends mail, writes files or runs a program. A backup file can come from anyone:
+ * filter that sends or deletes mail, prints, writes files or runs a program. A backup file can come from anyone:
  * restored as it is, a planted "forward everything" filter would quietly send each new message
  * away. The user turns such filters back on in the filter editor after looking at them.
  * Returns how many settings were restored and the names of the filters switched off.

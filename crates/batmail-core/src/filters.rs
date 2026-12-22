@@ -20,6 +20,8 @@ pub enum Field {
     Recipients,
     Subject,
     Body,
+    /// The header named in the condition.
+    Header,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +31,17 @@ pub enum Op {
     Equals,
     StartsWith,
     EndsWith,
+    /// Regular expression, upper and lower case alike.
+    Regex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Compare {
+    /// Larger or older.
+    Over,
+    /// Smaller or newer.
+    Under,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,10 +53,23 @@ pub enum Condition {
         value: String,
         #[serde(default)]
         negate: bool,
+        /// Name of the header for `Field::Header`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        header: String,
     },
     HasAttachment {
         #[serde(default = "yes")]
         value: bool,
+    },
+    /// Size of the message in kilobytes.
+    Size { cmp: Compare, kb: u64 },
+    /// Days since the date in the message.
+    Age { cmp: Compare, days: u32 },
+    /// Conditions of their own, so that "A and (B or C)" can be written.
+    Group {
+        #[serde(default)]
+        mode: MatchMode,
+        conditions: Vec<Condition>,
     },
 }
 
@@ -127,6 +153,16 @@ pub enum Action {
     SaveAttachments {
         folder: String,
     },
+    /// Leaves the message where it is and puts a copy in another folder (Gmail: adds the label).
+    CopyTo {
+        label: String,
+    },
+    /// Moves the message to the Trash of BatMail; the server keeps it.
+    Delete,
+    /// Deletes the message on the server: to its Trash folder, on POP3 for good.
+    DeleteFromServer,
+    /// Prints the message on the default printer.
+    Print,
     /// Runs a program the user approved, with the path of the message as an .eml file.
     RunProgram {
         path: String,
@@ -145,10 +181,12 @@ impl Action {
                 | Action::Export { .. }
                 | Action::SaveAttachments { .. }
                 | Action::RunProgram { .. }
+                | Action::DeleteFromServer
+                | Action::Print
         )
     }
 
-    /// Effects that send mail or start a program: never run on old or imported mail.
+    /// Effects that send mail, print or start a program: never run on old or imported mail.
     pub fn is_outbound(&self) -> bool {
         matches!(
             self,
@@ -156,6 +194,7 @@ impl Action {
                 | Action::Redirect { .. }
                 | Action::AutoReply { .. }
                 | Action::RunProgram { .. }
+                | Action::Print
         )
     }
 }
@@ -184,6 +223,9 @@ pub struct Filter {
     /// Do not run later filters on a message this one matched.
     #[serde(default)]
     pub stop: bool,
+    /// Runs only when the user starts the filters by hand.
+    #[serde(default)]
+    pub manual: bool,
 }
 
 /// What the filters look at.
@@ -195,6 +237,10 @@ pub struct MessageFacts {
     pub subject: String,
     pub body: String,
     pub has_attachments: bool,
+    /// Header lines `Name: value`; empty for mail stored before they were kept.
+    pub headers: String,
+    pub size: u64,
+    pub age_secs: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -203,6 +249,9 @@ pub struct Outcome {
     pub remove_labels: Vec<String>,
     /// Folder of the last matching "move" action.
     pub move_to: Option<String>,
+    pub copy_to: Vec<String>,
+    /// To the local Trash.
+    pub delete: bool,
     pub mark_read: bool,
     pub mark_unread: bool,
     pub star: bool,
@@ -219,24 +268,77 @@ pub(crate) fn norm(s: &str) -> String {
     fold(s).nfd().filter(|c| !is_combining_mark(*c)).collect()
 }
 
+/// A pattern as the filters use it; an error describes what is wrong with it.
+pub fn pattern(value: &str) -> crate::Result<regex::Regex> {
+    regex::RegexBuilder::new(value)
+        .case_insensitive(true)
+        .size_limit(1 << 20)
+        .build()
+        .map_err(|e| crate::Error::Invalid(e.to_string()))
+}
+
 fn text_matches(hay: &str, op: Op, needle: &str) -> bool {
+    if op == Op::Regex {
+        return pattern(needle).is_ok_and(|p| p.is_match(hay));
+    }
     let (h, n) = (norm(hay), norm(needle));
     match op {
         Op::Contains => h.contains(&n),
         Op::Equals => h.trim() == n.trim(),
         Op::StartsWith => h.starts_with(&n),
         Op::EndsWith => h.ends_with(&n),
+        Op::Regex => false,
     }
+}
+
+/// A condition without a value. "Contains nothing" is true for all mail, which is fine for a
+/// colour but not for deleting: see `run`.
+fn unfinished(c: &Condition) -> bool {
+    match c {
+        Condition::Text { op, value, .. } => *op != Op::Equals && value.trim().is_empty(),
+        Condition::Group { conditions, .. } => conditions.iter().any(unfinished),
+        _ => false,
+    }
+}
+
+fn holds(mode: MatchMode, conditions: &[Condition], m: &MessageFacts) -> bool {
+    !conditions.is_empty()
+        && match mode {
+            MatchMode::All => conditions.iter().all(|c| condition_holds(c, m)),
+            MatchMode::Any => conditions.iter().any(|c| condition_holds(c, m)),
+        }
 }
 
 fn condition_holds(c: &Condition, m: &MessageFacts) -> bool {
     match c {
+        Condition::Size { cmp, kb } => match cmp {
+            Compare::Over => m.size > kb.saturating_mul(1024),
+            Compare::Under => m.size < kb.saturating_mul(1024),
+        },
+        Condition::Age { cmp, days } => match cmp {
+            Compare::Over => m.age_secs > i64::from(*days) * 86_400,
+            Compare::Under => m.age_secs < i64::from(*days) * 86_400,
+        },
+        Condition::Group { mode, conditions } => holds(*mode, conditions, m),
+        // A pattern with a mistake in it says nothing about the message, negated or not.
+        Condition::Text {
+            op: Op::Regex,
+            value,
+            ..
+        } if value.is_empty() || pattern(value).is_err() => false,
+        // Not known what the headers said: neither "is" nor "is not".
+        Condition::Text {
+            field: Field::Header,
+            header,
+            ..
+        } if m.headers.is_empty() || header.trim().is_empty() => false,
         Condition::HasAttachment { value } => m.has_attachments == *value,
         Condition::Text {
             field,
             op,
             value,
             negate,
+            header,
         } => {
             let hit = match field {
                 Field::From => {
@@ -246,6 +348,12 @@ fn condition_holds(c: &Condition, m: &MessageFacts) -> bool {
                 Field::Recipients => m.recipients.iter().any(|r| text_matches(r, *op, value)),
                 Field::Subject => text_matches(&m.subject, *op, value),
                 Field::Body => text_matches(&m.body, *op, value),
+                Field::Header => m.headers.lines().any(|l| {
+                    l.split_once(':').is_some_and(|(name, v)| {
+                        name.trim().eq_ignore_ascii_case(header.trim())
+                            && text_matches(v.trim(), *op, value)
+                    })
+                }),
             };
             hit != *negate
         }
@@ -258,19 +366,32 @@ pub fn evaluate(filters: &[Filter], m: &MessageFacts) -> Outcome {
     run(filters.iter(), m)
 }
 
-/// Runs only the filters of one category.
+/// Runs the filters of one category that run by themselves.
 pub fn evaluate_for(filters: &[Filter], category: Category, m: &MessageFacts) -> Outcome {
+    run(
+        filters
+            .iter()
+            .filter(|f| f.category == category && !f.manual),
+        m,
+    )
+}
+
+/// Runs the filters of one category, those kept for running by hand included.
+pub fn evaluate_by_hand(filters: &[Filter], category: Category, m: &MessageFacts) -> Outcome {
     run(filters.iter().filter(|f| f.category == category), m)
 }
 
 fn run<'a>(filters: impl Iterator<Item = &'a Filter>, m: &MessageFacts) -> Outcome {
     let mut out = Outcome::default();
     for f in filters.filter(|f| f.enabled && !f.conditions.is_empty()) {
-        let holds = match f.mode {
-            MatchMode::All => f.conditions.iter().all(|c| condition_holds(c, m)),
-            MatchMode::Any => f.conditions.iter().any(|c| condition_holds(c, m)),
-        };
-        if !holds {
+        let deletes = f
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::Delete | Action::DeleteFromServer));
+        if deletes && f.conditions.iter().any(unfinished) {
+            continue;
+        }
+        if !holds(f.mode, &f.conditions, m) {
             continue;
         }
         out.matched.push(f.id.clone());
@@ -292,6 +413,13 @@ fn run<'a>(filters: impl Iterator<Item = &'a Filter>, m: &MessageFacts) -> Outco
                     out.move_to = Some(label.trim().to_string())
                 }
                 Action::MoveTo { .. } => {}
+                Action::CopyTo { label } => {
+                    let label = label.trim().to_string();
+                    if !label.is_empty() && !out.copy_to.contains(&label) {
+                        out.copy_to.push(label);
+                    }
+                }
+                Action::Delete => out.delete = true,
                 Action::MarkRead => (out.mark_read, out.mark_unread) = (true, false),
                 Action::MarkUnread => (out.mark_read, out.mark_unread) = (false, true),
                 Action::Star => out.star = true,
@@ -319,6 +447,9 @@ mod tests {
             subject: "Zapytanie ofertowe — wdrożenie".into(),
             body: "Prosimy o wycenę. Płatność w 14 dni.".into(),
             has_attachments: false,
+            headers: "List-Id: <news.klient.pl>\nX-Spam-Flag: YES".into(),
+            size: 5000,
+            age_secs: 10 * 86_400,
         }
     }
 
@@ -328,6 +459,7 @@ mod tests {
             op,
             value: value.into(),
             negate: false,
+            header: String::new(),
         }
     }
 
@@ -340,6 +472,7 @@ mod tests {
             conditions,
             actions,
             stop: false,
+            manual: false,
             category: Category::Incoming,
         }
     }
@@ -355,6 +488,101 @@ mod tests {
             vec![Action::Star],
         );
         assert!(evaluate(&[f], &facts()).star);
+    }
+
+    fn header(name: &str, op: Op, value: &str, negate: bool) -> Condition {
+        Condition::Text {
+            field: Field::Header,
+            op,
+            value: value.into(),
+            negate,
+            header: name.into(),
+        }
+    }
+
+    #[test]
+    fn headers_size_age_patterns_and_groups() {
+        let on = |c: Condition| condition_holds(&c, &facts());
+        assert!(on(header("list-id", Op::Contains, "NEWS.", false)));
+        assert!(!on(header("List-Id", Op::Contains, "YES", false)));
+        assert!(on(header("X-Missing", Op::Contains, "a", true)));
+        let mut old = facts();
+        old.headers.clear();
+        assert!(!condition_holds(
+            &header("X-Missing", Op::Contains, "a", true),
+            &old
+        ));
+
+        let (over, under) = (Compare::Over, Compare::Under);
+        assert!(on(Condition::Size { cmp: over, kb: 4 }));
+        assert!(!on(Condition::Size { cmp: under, kb: 4 }));
+        assert!(on(Condition::Age { cmp: over, days: 9 }));
+        assert!(on(Condition::Age {
+            cmp: under,
+            days: 11
+        }));
+
+        assert!(on(text(Field::Subject, Op::Regex, r"^zapytanie\s+\w+")));
+        assert!(!on(text(Field::Subject, Op::Regex, r"^\d")));
+
+        let group = Condition::Group {
+            mode: MatchMode::Any,
+            conditions: vec![
+                text(Field::Subject, Op::Contains, "faktura"),
+                text(Field::Subject, Op::Contains, "ofert"),
+            ],
+        };
+        let mut f = filter(
+            "a",
+            vec![text(Field::From, Op::Contains, "anna"), group],
+            vec![Action::Star],
+        );
+        assert!(evaluate(std::slice::from_ref(&f), &facts()).star);
+        f.conditions[0] = text(Field::From, Op::Contains, "piotr");
+        assert!(!evaluate(&[f], &facts()).star);
+    }
+
+    #[test]
+    fn a_broken_pattern_matches_nothing_and_unfinished_filters_do_not_delete() {
+        for negate in [false, true] {
+            for value in ["(", ""] {
+                let c = Condition::Text {
+                    field: Field::Subject,
+                    op: Op::Regex,
+                    value: value.into(),
+                    negate,
+                    header: String::new(),
+                };
+                assert!(!condition_holds(&c, &facts()));
+            }
+        }
+        let all_mail = vec![text(Field::Subject, Op::Contains, "")];
+        let mark = filter("a", all_mail.clone(), vec![Action::Star]);
+        assert!(evaluate(&[mark], &facts()).star);
+        let delete = filter("b", all_mail, vec![Action::Delete, Action::Star]);
+        assert!(evaluate(&[delete], &facts()).matched.is_empty());
+    }
+
+    #[test]
+    fn filters_kept_for_hand_do_not_run_by_themselves() {
+        let mut f = filter(
+            "a",
+            vec![text(Field::Subject, Op::Contains, "ofert")],
+            vec![
+                Action::Delete,
+                Action::CopyTo {
+                    label: "Kopie".into(),
+                },
+            ],
+        );
+        f.manual = true;
+        let f = [f];
+        assert!(evaluate_for(&f, Category::Incoming, &facts())
+            .matched
+            .is_empty());
+        let out = evaluate_by_hand(&f, Category::Incoming, &facts());
+        assert!(out.delete);
+        assert_eq!(out.copy_to, ["Kopie"]);
     }
 
     #[test]
@@ -376,6 +604,7 @@ mod tests {
             op: Op::EndsWith,
             value: "@firma.pl".into(),
             negate: true,
+            header: String::new(),
         };
         let f = filter(
             "a",
