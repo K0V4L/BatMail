@@ -15,6 +15,8 @@ type SnapshotInput = {
   parent: Parent | null;
   files: File[];
   security?: SendDraft["security"];
+  priority?: number;
+  receipt?: boolean;
 };
 type Snapshot = SnapshotInput & { alias: { name: string; email: string } };
 
@@ -67,6 +69,8 @@ export class ComposeSender {
       in_reply_to: snapshot.parent?.rfc_message_id || null,
       references: snapshot.parent?.references ?? [],
       attachments,
+      priority: snapshot.priority ?? 0,
+      request_receipt: snapshot.receipt ?? false,
       security: snapshot.security ?? null,
     };
     const fingerprint = JSON.stringify(draft);

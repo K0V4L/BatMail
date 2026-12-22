@@ -91,6 +91,7 @@
               </div>
               <button id="btn-add-contact" class="text-[11px] text-sky-400 hover:underline" data-i18n="reader.addContact" data-i18n-title="reader.addContact.title" title="Dodaj nadawcę do książki adresowej">＋ Dodaj nadawcę do kontaktów</button></div>
             <dl id="reader-headers" class="grid grid-cols-[4rem_1fr] gap-x-3 gap-y-0.5 text-xs border-b border-slate-100 pb-3"></dl>
+            <div id="reader-receipt" class="hidden img-bar" role="status"></div>
             <!-- OpenPGP / S/MIME: podpis i szyfrowanie (wypełnia src/security.ts) -->
             <div id="reader-security" class="hidden space-y-1 text-xs" role="status"></div>
             <!-- Pasek załączników jak w The Bat!: pod nagłówkami, nad treścią -->
@@ -191,6 +192,12 @@
                 <label class="flex items-center gap-1"><input id="comp-sec-sign" type="checkbox" /><span data-i18n="sec.compSign">Podpisz</span></label>
                 <label class="flex items-center gap-1"><input id="comp-sec-encrypt" type="checkbox" /><span data-i18n="sec.compEncrypt">Szyfruj</span></label>
               </div>
+              <select id="comp-priority" class="bg-white border border-slate-300 rounded px-1.5 py-1 text-[11px]" data-i18n-aria="pri.aria" aria-label="Priorytet">
+                <option value="1" data-i18n="pri.high">Wysoki priorytet</option>
+                <option value="0" data-i18n="pri.normal" selected>Zwykły priorytet</option>
+                <option value="-1" data-i18n="pri.low">Niski priorytet</option>
+              </select>
+              <label class="flex items-center gap-1 text-[11px] text-slate-700"><input id="comp-receipt" type="checkbox" /><span data-i18n="rc.request">Poproś o potwierdzenie</span></label>
               <button id="btn-discard-draft" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium" data-i18n="dr.discard">Odrzuć</button>
               <button id="btn-send-msg" class="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium shadow-sm" data-i18n="comp.send">Wyślij</button>
             </div>

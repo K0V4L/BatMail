@@ -1029,6 +1029,91 @@ async fn send_gmail(
     .map_err(err)?
 }
 
+/// Name and address the active account sends as.
+#[derive(serde::Deserialize)]
+struct SendAs {
+    name: String,
+    email: String,
+}
+
+/// Passes a message on unchanged; replies go to its author.
+#[tauri::command]
+async fn redirect_message(
+    app: tauri::AppHandle,
+    id: i64,
+    to: String,
+    sender: SendAs,
+) -> CmdResult<gmail::DeliveryResult> {
+    let account_id = acc(&app.state::<AppState>())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let draft = {
+            let store = state.store.lock().map_err(err)?;
+            let from = sorting::Sender {
+                name: &sender.name,
+                email: &sender.email,
+                offset_minutes: 0,
+                now: 0,
+            };
+            sorting::redirect_draft(&store, account_id, id, &to, &from).map_err(err)?
+        };
+        let no_passphrases = Default::default();
+        if accounts::owns(&state.data_dir, account_id) {
+            accounts::send(&state.data_dir, account_id, draft, &no_passphrases)
+        } else {
+            gmail::send(&state.data_dir, account_id, draft, &no_passphrases)
+        }
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Answers a request for a read receipt: sends it, or (`sender` none) declines. Never automatic.
+#[tauri::command]
+async fn answer_receipt(
+    app: tauri::AppHandle,
+    id: i64,
+    sender: Option<SendAs>,
+    subject: String,
+    text: String,
+) -> CmdResult<Option<gmail::DeliveryResult>> {
+    let account_id = acc(&app.state::<AppState>())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let asked = {
+            let store = state.store.lock().map_err(err)?;
+            store.get_message(account_id, id).map_err(err)?
+        }
+        .filter(|m| !m.receipt_to.is_empty())
+        .ok_or("Ta wiadomość nie prosi o potwierdzenie")?;
+        let result = match sender {
+            None => None,
+            Some(from) => {
+                let delivery = batmail_core::smtp::prepare_receipt(&batmail_core::smtp::Receipt {
+                    from_name: &from.name,
+                    from_email: &from.email,
+                    to: &asked.receipt_to,
+                    subject: &subject,
+                    text: &text,
+                    message_id: &asked.rfc_message_id,
+                })
+                .map_err(err)?;
+                Some(if accounts::owns(&state.data_dir, account_id) {
+                    accounts::send_prepared(&state.data_dir, account_id, delivery)?
+                } else {
+                    gmail::send_prepared(&state.data_dir, account_id, delivery)?
+                })
+            }
+        };
+        // Once it is in the outbox the question is answered, whatever the server says.
+        let store = state.store.lock().map_err(err)?;
+        store.receipt_answered(account_id, id).map_err(err)?;
+        Ok(result)
+    })
+    .await
+    .map_err(err)?
+}
+
 #[tauri::command]
 async fn retry_gmail(app: tauri::AppHandle, id: i64) -> CmdResult<gmail::DeliveryResult> {
     let account_id = acc(&app.state::<AppState>())?;
@@ -1634,6 +1719,8 @@ pub fn run() {
             print_page,
             send_gmail,
             retry_gmail,
+            redirect_message,
+            answer_receipt,
             list_accounts,
             active_account,
             set_active_account,

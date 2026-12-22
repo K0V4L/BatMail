@@ -41,6 +41,12 @@ pub struct ParsedMessage {
     pub security: Option<(String, Vec<u8>)>,
     /// Sent by a machine (auto-reply, mailing list, bulk mail): Sorting Office never answers it.
     pub automated: bool,
+    /// Where the sender wants replies, when not at the From address.
+    pub reply_to: Vec<Address>,
+    /// 1 high, 0 normal, -1 low.
+    pub priority: i64,
+    /// Address that asked for a read receipt (`Disposition-Notification-To`), or empty.
+    pub receipt_to: String,
 }
 
 #[derive(Debug, Clone)]
@@ -185,7 +191,50 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
         attachments,
         security,
         automated: is_automated(&msg),
+        reply_to: addresses(msg.reply_to()),
+        priority: priority(&msg),
+        receipt_to: receipt_to(&msg),
     })
+}
+
+/// `X-Priority: 1…5` (The Bat!, Outlook), else `Importance` or `Priority`.
+fn priority(msg: &mail_parser::Message<'_>) -> i64 {
+    let text = |name: &str| {
+        let v = msg.headers().value(name)?;
+        Some(v.as_text()?.trim().to_ascii_lowercase())
+    };
+    if let Some(n) = text("X-Priority").and_then(|v| v.chars().next()?.to_digit(10)) {
+        return match n {
+            1 | 2 => 1,
+            4 | 5 => -1,
+            _ => 0,
+        };
+    }
+    match text("Importance").or_else(|| text("Priority")).as_deref() {
+        Some("high" | "urgent") => 1,
+        Some("low" | "non-urgent") => -1,
+        _ => 0,
+    }
+}
+
+fn receipt_to(msg: &mail_parser::Message<'_>) -> String {
+    let Some(value) = msg.headers().value("Disposition-Notification-To") else {
+        return String::new();
+    };
+    let found = value
+        .as_address()
+        .and_then(|a| a.mailboxes().next()?.address().map(str::to_string))
+        .or_else(|| {
+            let text = value.as_text()?;
+            let inner = text.rsplit_once('<').map_or(text, |(_, a)| a);
+            Some(inner.trim_end_matches('>').trim().to_string())
+        })
+        .unwrap_or_default();
+    // A receipt goes to one plain address or nowhere.
+    match found.parse::<lettre::Address>() {
+        Ok(a) => a.to_string(),
+        Err(_) => String::new(),
+    }
 }
 
 /// RFC 3834 `Auto-Submitted`, `Precedence: bulk/list/junk`, mailing-list and auto-reply headers.
@@ -250,6 +299,27 @@ mod tests {
         assert_eq!(logo.content_id.as_deref(), Some("logo@x"));
         // Plain text only: no HTML body is made up from it.
         assert!(parse_message(RAW.as_bytes()).unwrap().body_html.is_none());
+    }
+
+    #[test]
+    fn reads_reply_to_priority_and_receipt_requests() {
+        let plain = parse_message(RAW.as_bytes()).unwrap();
+        assert!(plain.reply_to.is_empty() && plain.receipt_to.is_empty());
+        assert_eq!(plain.priority, 0);
+        let with = |h: &str| parse_message(format!("{h}\r\n{RAW}").as_bytes()).unwrap();
+        let m = with("Reply-To: Biuro <biuro@klient.pl>\r\nX-Priority: 1 (Highest)\r\nDisposition-Notification-To: Zaz <zaz@klient.pl>");
+        assert_eq!(m.reply_to[0].email, "biuro@klient.pl");
+        assert_eq!((m.priority, m.receipt_to.as_str()), (1, "zaz@klient.pl"));
+        assert_eq!(with("Importance: Low").priority, -1);
+        assert_eq!(with("X-Priority: 3\r\nImportance: high").priority, 0);
+        assert_eq!(
+            with("Disposition-Notification-To: zaz@klient.pl").receipt_to,
+            "zaz@klient.pl"
+        );
+        assert_eq!(
+            with("Disposition-Notification-To: to nie adres").receipt_to,
+            ""
+        );
     }
 
     #[test]

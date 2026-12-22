@@ -481,6 +481,29 @@ pub fn send(
     };
     let delivery = smtp::prepare_with(draft, keyring.as_ref().map(|k| (k, passphrases)))
         .map_err(|e| e.to_string())?;
+    enqueue(dir, account_id, delivery, a, store)
+}
+
+/// Sends a message built elsewhere (a read receipt).
+pub fn send_prepared(
+    dir: &Path,
+    account_id: i64,
+    delivery: smtp::Delivery,
+) -> Result<DeliveryResult, String> {
+    let (a, store) = delivery_context(dir, account_id)?.ok_or("Nie znaleziono konta")?;
+    if !delivery.from.eq_ignore_ascii_case(&a.email) {
+        return Err("Adres nadawcy musi być adresem wybranego konta".into());
+    }
+    enqueue(dir, account_id, delivery, a, store)
+}
+
+fn enqueue(
+    dir: &Path,
+    account_id: i64,
+    delivery: smtp::Delivery,
+    a: MailAccount,
+    store: Store,
+) -> Result<DeliveryResult, String> {
     let json = serde_json::to_string(&delivery).map_err(|e| e.to_string())?;
     let id = store
         .queue_delivery(account_id, &json)

@@ -44,7 +44,37 @@ pub struct Draft {
     /// RFC 3834 `Auto-Submitted` value, e.g. `auto-replied` for Sorting Office auto-replies.
     #[serde(default)]
     pub auto_submitted: Option<String>,
+    /// 1 high, 0 normal, -1 low.
+    #[serde(default)]
+    pub priority: i64,
+    /// Asks the recipient's program for a read receipt.
+    #[serde(default)]
+    pub request_receipt: bool,
 }
+
+/// A header with one plain text value.
+macro_rules! text_header {
+    ($type:ident, $name:literal) => {
+        #[derive(Clone)]
+        struct $type(String);
+        impl lettre::message::header::Header for $type {
+            fn name() -> lettre::message::header::HeaderName {
+                lettre::message::header::HeaderName::new_from_ascii_str($name)
+            }
+            fn parse(
+                s: &str,
+            ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+                Ok(Self(s.to_string()))
+            }
+            fn display(&self) -> lettre::message::header::HeaderValue {
+                lettre::message::header::HeaderValue::new(Self::name(), self.0.clone())
+            }
+        }
+    };
+}
+text_header!(XPriority, "X-Priority");
+text_header!(Importance, "Importance");
+text_header!(ReceiptTo, "Disposition-Notification-To");
 
 /// `Auto-Submitted` header (RFC 3834), so other robots do not answer our automatic mail.
 #[derive(Clone)]
@@ -178,6 +208,19 @@ pub fn prepare_with(
     if let Some(value) = draft.auto_submitted.filter(|s| !s.is_empty()) {
         builder = builder.header(AutoSubmitted(value));
     }
+    if draft.priority != 0 {
+        let (number, word) = if draft.priority > 0 {
+            ("1 (Highest)", "high")
+        } else {
+            ("5 (Lowest)", "low")
+        };
+        builder = builder
+            .header(XPriority(number.into()))
+            .header(Importance(word.into()));
+    }
+    if draft.request_receipt {
+        builder = builder.header(ReceiptTo(format!("<{from}>")));
+    }
     if let Some(id) = draft.in_reply_to.filter(|s| !s.is_empty()) {
         let mut refs: Vec<_> = draft.references.into_iter().filter(|r| r != &id).collect();
         refs.push(id.clone());
@@ -242,6 +285,75 @@ pub fn prepare_with(
         subject: draft.subject,
         mime_base64: STANDARD.encode(formatted),
         bcc,
+    })
+}
+
+/// A read receipt the user agreed to send.
+pub struct Receipt<'a> {
+    pub from_name: &'a str,
+    pub from_email: &'a str,
+    /// Address from `Disposition-Notification-To`.
+    pub to: &'a str,
+    pub subject: &'a str,
+    /// The sentence people read.
+    pub text: &'a str,
+    /// Message-ID of the message that was read.
+    pub message_id: &'a str,
+}
+
+/// Builds the receipt (RFC 8098, `multipart/report`).
+pub fn prepare_receipt(r: &Receipt) -> Result<Delivery> {
+    if ![r.from_name, r.subject, r.message_id]
+        .iter()
+        .all(|v| header_safe(v))
+    {
+        return Err(invalid("nagłówek zawiera niedozwolone znaki"));
+    }
+    let from: lettre::Address = r.from_email.parse().map_err(invalid)?;
+    let to: lettre::Address = r.to.parse().map_err(invalid)?;
+    let mut builder = Message::builder()
+        .from(Mailbox::new(Some(r.from_name.to_string()), from.clone()))
+        .to(Mailbox::new(None, to.clone()))
+        .subject(r.subject)
+        .message_id(None)
+        // Nobody's program should answer a receipt.
+        .header(AutoSubmitted("auto-replied".into()));
+    let mut fields = format!("Reporting-UA: BatMail\r\nFinal-Recipient: rfc822;{from}\r\n");
+    if !r.message_id.is_empty() {
+        builder = builder
+            .in_reply_to(r.message_id.to_string())
+            .references(r.message_id.to_string());
+        fields.push_str(&format!("Original-Message-ID: {}\r\n", r.message_id));
+    }
+    fields.push_str("Disposition: manual-action/MDN-sent-manually; displayed\r\n");
+    let headers = builder
+        .header(ContentType::TEXT_PLAIN)
+        .body(String::new())
+        .map_err(invalid)?
+        .formatted();
+    // Base64 lines keep the text intact on every server; the boundary cannot occur in them.
+    let text = STANDARD
+        .encode(r.text)
+        .as_bytes()
+        .chunks(76)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let entity = format!(
+        "Content-Type: multipart/report; report-type=disposition-notification;\r\n boundary=\"=_batmail_receipt\"\r\n\r\n\
+         --=_batmail_receipt\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{text}\r\n\
+         --=_batmail_receipt\r\nContent-Type: message/disposition-notification\r\n\r\n{fields}\r\n\
+         --=_batmail_receipt--\r\n"
+    );
+    Ok(Delivery {
+        from: from.to_string(),
+        to: vec![to.to_string()],
+        subject: r.subject.to_string(),
+        mime_base64: STANDARD.encode(crate::crypto::mime::wrap_message(
+            &headers,
+            entity.as_bytes(),
+        )),
+        bcc: Vec::new(),
     })
 }
 
@@ -379,6 +491,41 @@ mod tests {
             security: None,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn priority_and_receipts_survive_the_trip() {
+        let read = |d: &Delivery| crate::parse::parse_message(&raw_message(d).unwrap()).unwrap();
+        let plain = read(&prepare(draft()).unwrap());
+        assert_eq!((plain.priority, plain.receipt_to.as_str()), (0, ""));
+        let mut d = draft();
+        d.priority = 1;
+        d.request_receipt = true;
+        let from = d.from_email.clone();
+        let sent = read(&prepare(d).unwrap());
+        assert_eq!((sent.priority, sent.receipt_to), (1, from));
+
+        let mut r = Receipt {
+            from_name: "Jan Żak",
+            from_email: "jan@firma.pl",
+            to: "zaz@klient.pl",
+            subject: "Przeczytano: Zażółć",
+            text: "Wiadomość została wyświetlona.",
+            message_id: "<abc@klient.pl>",
+        };
+        let delivery = prepare_receipt(&r).unwrap();
+        assert_eq!(delivery.to, ["zaz@klient.pl"]);
+        let raw = String::from_utf8(raw_message(&delivery).unwrap()).unwrap();
+        assert!(raw.contains("multipart/report; report-type=disposition-notification"));
+        assert!(raw.contains("Original-Message-ID: <abc@klient.pl>\r\n"));
+        assert_eq!(raw.matches("Content-Type: multipart").count(), 1);
+        let back = read(&delivery);
+        assert!(back.automated, "a receipt is never answered automatically");
+        assert_eq!(back.body_text.trim(), r.text);
+        assert_eq!(back.in_reply_to, "<abc@klient.pl>");
+        assert_eq!(back.subject, r.subject);
+        r.message_id = "<x>\r\nBcc: evil@example.org";
+        assert!(prepare_receipt(&r).is_err());
     }
 
     #[test]

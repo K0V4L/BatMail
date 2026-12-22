@@ -196,6 +196,12 @@ const keeper = new DraftKeeper({
 /** Encrypted messages and quotes of decrypted ones are never written to disk in plain text. */
 const confidential = () => session.confidential || !!composerSecurity()?.encrypt;
 
+const sendOptions = () => ({ priority: Number(input("comp-priority").value), receipt: input("comp-receipt").checked });
+function setSendOptions(priority = 0, receipt = false): void {
+  input("comp-priority").value = String(priority);
+  input("comp-receipt").checked = receipt;
+}
+
 function capturePayload(): DraftPayload {
   const p = state.parent;
   return {
@@ -203,7 +209,7 @@ function capturePayload(): DraftPayload {
     to: input("comp-to").value, cc: input("comp-cc").value, bcc: input("comp-bcc").value,
     subject: input("comp-subject").value, body: input("comp-body").value,
     parent: p && { id: p.id, rfc_message_id: p.rfc_message_id, references: p.references },
-    security: composerSecurity(), files: state.composeAttachments.length,
+    security: composerSecurity(), ...sendOptions(), files: state.composeAttachments.length,
   };
 }
 
@@ -310,6 +316,7 @@ function fillComposer(p: Omit<DraftPayload, "parent" | "files">, parent: StoredM
   state.composeAttachments = files;
   renderComposeAttachments();
   setComposerSecurity(p.security ?? null);
+  setSendOptions(p.priority, p.receipt);
   if (config.aliases[p.aliasId]) input("comp-from").value = p.aliasId;
   input("comp-to").value = p.to;
   input("comp-cc").value = p.cc;
@@ -449,6 +456,7 @@ async function startNew(to = "", bcc = ""): Promise<void> {
   if (!(await releaseComposer())) return;
   session = newSession();
   state.composeAttachments = [];
+  setSendOptions();
   renderComposeAttachments();
   state.parent = null;
   setComposerSecurity(null);
@@ -478,6 +486,7 @@ async function startReply(all: boolean, quoting: Quoting = "all"): Promise<void>
   const quoted = quoting === "none" ? "" : quoting === "selection" ? readerSelection() || undefined : undefined;
   if (!(await releaseComposer())) return;
   session = newSession({ confidential: wasEncrypted(parent.id) });
+  setSendOptions();
   state.composeAttachments = [];
   renderComposeAttachments();
   state.parent = parent;
@@ -499,6 +508,7 @@ async function startForward(): Promise<void> {
   if (!confirmMissing(missing) || !(await releaseComposer())) return;
   session = newSession({ confidential: secret, filesDirty: files.length > 0 });
   state.composeAttachments = files;
+  setSendOptions();
   renderComposeAttachments();
   state.parent = parent;
   prefillForReply(parent.id);
@@ -544,7 +554,7 @@ async function sendMessage(): Promise<void> {
       config, aliasId, action: state.action,
       recipients, cc, bcc,
       subject: input("comp-subject").value.trim() || t("comp.noSubject"),
-      body: input("comp-body").value, parent, files: state.composeAttachments, security,
+      body: input("comp-body").value, parent, files: state.composeAttachments, security, ...sendOptions(),
     });
     const result = await composeSender.send(snapshot);
     if (result.status === "sent") {
@@ -747,7 +757,7 @@ function renderTable(): void {
         <div class="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-semibold" style="background:${AVATAR_COLORS[r.from_email.length % AVATAR_COLORS.length]}">${initials(fromLabel(r))}</div>
         <div class="min-w-0 flex-1 text-xs">
           <div class="flex justify-between gap-2"><span class="truncate text-slate-800 ${r.seen && !hiddenUnread ? "" : "font-bold"}">${fromLabel(r)}</span><span class="whitespace-nowrap text-slate-500">${formatDate(date)}</span></div>
-          <div class="flex justify-between gap-2 text-slate-700 ${r.seen && !hiddenUnread ? "" : "font-bold"}"><span class="truncate">${r.subject}</span><span class="whitespace-nowrap font-normal text-slate-500">${r.has_attachments ? "📎 " : ""}${formatSize(r.size)}</span></div>
+          <div class="flex justify-between gap-2 text-slate-700 ${r.seen && !hiddenUnread ? "" : "font-bold"}"><span class="truncate">${r.priority === 1 ? html`<span class="text-red-500" title="${t("pri.high")}">❗</span>` : ""}${r.subject}</span><span class="whitespace-nowrap font-normal text-slate-500">${r.has_attachments ? "📎 " : ""}${formatSize(r.size)}</span></div>
           <div class="text-slate-500 line-clamp-2">${r.snippet}</div>
         </div>
       </div>`.value).join("")
@@ -803,6 +813,59 @@ async function refreshList(): Promise<void> {
   renderTable();
 }
 
+/** A receipt tells the sender when the message was opened, so it is never sent without asking. */
+function renderReceiptBar(m: StoredMessage): void {
+  const bar = $("reader-receipt");
+  const asks = !!m.receipt_to && !ownEmails().has(m.from_email.toLowerCase());
+  bar.classList.toggle("hidden", !asks);
+  bar.innerHTML = asks ? html`<span aria-hidden="true">✉︎</span><span>${t("rc.asks", { email: m.receipt_to ?? "" })}</span>
+    <button data-receipt="send">${t("rc.send")}</button><button data-receipt="decline">${t("rc.decline")}</button>`.value : "";
+}
+
+$("reader-receipt").addEventListener("click", (e) => {
+  const button = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-receipt]");
+  const m = state.current;
+  if (!button || !m) return;
+  $("reader-receipt").querySelectorAll("button").forEach((b) => (b.disabled = true));
+  void (async () => {
+    try {
+      const me = await activeSender();
+      const result = await backend.answerReceipt(m.id, button.dataset.receipt === "send" ? me : null,
+        t("rc.subject", { subject: m.subject }), t("rc.text", { subject: m.subject, email: me.email }));
+      m.receipt_to = "";
+      if (result) listStatus(result.status === "sent" ? t("rc.sent") : deliveryStatus(result));
+      void outboxChanged();
+    } catch (err) { listStatus(errorText(err)); }
+    if (state.current?.id === m.id) renderReceiptBar(m);
+  })();
+});
+
+/** The account shown in the tree, as a sender: only its own address may send from it. */
+async function activeSender(): Promise<{ name: string; email: string }> {
+  const id = await backend.activeAccount();
+  const account = (await backend.listAccounts()).find((a) => a.id === id);
+  if (!account) throw new Error(t("acc.none"));
+  const alias = Object.values(config.aliases).find((a) => a.email.toLowerCase() === account.email.toLowerCase());
+  return { name: alias?.name || account.display_name, email: account.email };
+}
+
+/** Message > Redirect: passes the message on unchanged. */
+async function redirectMessage(m: StoredMessage): Promise<void> {
+  const list = m.has_attachments ? await backend.listAttachments(m.id).catch(() => null) : null;
+  const missing = m.has_attachments ? (list?.items.length ? list.items.filter((a) => !a.available).map((a) => a.filename) : [m.subject]) : [];
+  if (!confirmMissing(missing)) return;
+  const v = await formDialog({
+    title: t("rd.title"), note: t("rd.note"), submit: t("rd.send"),
+    fields: [{ id: "to", label: t("rd.to"), type: "text" }],
+    check: (x) => (splitRecipients(String(x.to)).length ? null : t("rd.noTo")),
+  });
+  if (!v) return;
+  try {
+    listStatus(deliveryStatus(await backend.redirect(m.id, splitRecipients(String(v.to)).join(", "), await activeSender())));
+  } catch (e) { listStatus(errorText(e)); }
+  await outboxChanged();
+}
+
 function renderReader(): void {
   const m = state.current;
   $("reader-empty").classList.toggle("hidden", !!m);
@@ -810,7 +873,9 @@ function renderReader(): void {
   $("reader-empty").textContent = n > 1 ? `${t("sel.count", { n })}. ${t("sel.hint")}` : t("reader.empty");
   $("reader-content").classList.toggle("hidden", !m);
   if (!m) return;
-  $("reader-subject").textContent = m.subject;
+  $("reader-subject").textContent = `${m.priority === 1 ? "❗ " : ""}${m.subject}`;
+  $("reader-subject").title = m.priority ? t(m.priority > 0 ? "pri.high" : "pri.low") : "";
+  renderReceiptBar(m);
   $("reader-headers").innerHTML = headerFields(m).map(([k, v]) => html`<dt class="text-slate-400">${k}:</dt><dd class="text-slate-800 break-words">${v}</dd>`.value).join("");
   renderReaderBody(m);
   const list = state.readerAttachments;
@@ -881,6 +946,7 @@ const safeHtml = (m: StoredMessage, cids: Map<string, string>) => renderMessageH
 /** Header lines shown above a message and on paper. */
 const headerFields = (m: StoredMessage): [string, string][] => [
   [t("hdr.from"), m.from_name ? `${m.from_name} <${m.from_email}>` : m.from_email],
+  ...(m.reply_to?.length && m.reply_to.some((a) => emailOnly(a).toLowerCase() !== m.from_email.toLowerCase()) ? [[t("hdr.replyTo"), m.reply_to.join(", ")] as [string, string]] : []),
   [t("hdr.to"), m.to.join(", ")],
   ...(m.cc.length ? [[t("hdr.cc"), m.cc.join(", ")] as [string, string]] : []),
   [t("hdr.date"), new Date(m.date_ts * 1000).toLocaleString(locale())],
@@ -1968,7 +2034,7 @@ $("table-pane").addEventListener("scroll", () => {
   void refreshList();
 });
 ["comp-from", "comp-to", "comp-cc", "comp-bcc", "comp-subject", "comp-body"].forEach((id) => $(id).addEventListener("input", () => { draftEdited(); void updateComposerPreview(); }));
-$("comp-sec-box").addEventListener("change", () => draftEdited());
+for (const id of ["comp-sec-box", "comp-priority", "comp-receipt"]) $(id).addEventListener("change", () => draftEdited());
 $("sidebar-alias").addEventListener("change", (e) => {
   input("comp-from").value = (e.target as HTMLSelectElement).value;
   void updateComposerPreview();
@@ -2657,6 +2723,7 @@ mountMenus($("menubar"), {
     { label: t("m.reply"), hint: "⌘R", run: () => void startReply(false), disabled: !cur() },
     { label: t("m.replyAll"), hint: "⇧⌘R", run: () => void startReply(true), disabled: !cur() },
     { label: t("m.forward"), hint: "⌘J", run: () => void startForward(), disabled: !cur() },
+    { label: t("rd.menu"), disabled: !cur(), run: () => { const m = cur(); if (m) void redirectMessage(m); } },
     { label: t("dr.editAsNew"), disabled: !cur(), run: () => { const m = cur(); if (m) void editAsNew(m); } },
     { label: t("m.replySelection"), hint: "F4", disabled: !cur() || !readerSelection(), run: () => void startReply(false, "selection") },
     { label: t("m.replyNoQuote"), hint: "⇧F4", disabled: !cur(), run: () => void startReply(false, "none") },

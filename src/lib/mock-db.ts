@@ -2,7 +2,7 @@
 // Same data as crates/batmail-core/src/demo.rs.
 import type { DraftPayload, EncodedFile, StoredDraft } from "./drafts";
 import { t } from "../i18n";
-import type { ListView, AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, LabelInfo, MessageRow, MessageSource, OutboxEntry, StoredMessage } from "./types";
+import type { ListView, AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, DeliveryResult, LabelInfo, MessageRow, MessageSource, OutboxEntry, StoredMessage } from "./types";
 import { emptyDetails } from "./contacts";
 import { html } from "./html";
 import { buildMime } from "./mime";
@@ -70,6 +70,9 @@ messages[5].has_attachments = true;
 
 /** Folders created in the preview (they may be empty). */
 const extraFolders: string[] = [];
+/** One message with everything the reader can show about it. */
+Object.assign(messages[0], { priority: 1, receipt_to: messages[0].from_email, reply_to: ["Biuro <biuro@klient.pl>"] });
+
 /** Samples of both states a message can wait in. */
 const outboxRows: OutboxEntry[] = [
   { id: 1, subject: "Oferta dla Klienta X", to: ["zakupy@klient.pl"], status: "pending", error: "" },
@@ -111,7 +114,7 @@ export const mockBackend = {
       .map((x) => ({
         id: x.id, gm_thrid: x.gm_thrid, from_name: x.from_name, from_email: x.from_email, subject: x.subject,
         date_ts: x.date_ts, snippet: snippet(x), has_attachments: x.has_attachments, seen: x.seen, starred: x.starred, color: null,
-        parked: parked.has(x.id), trashed: trashed.has(x.id), size: new TextEncoder().encode(x.body_text).length,
+        priority: x.priority ?? 0, parked: parked.has(x.id), trashed: trashed.has(x.id), size: new TextEncoder().encode(x.body_text).length,
       }));
   },
   async listLabels(): Promise<LabelInfo[]> {
@@ -233,6 +236,13 @@ export const mockBackend = {
   async deleteQueued(id: number): Promise<void> {
     const at = outboxRows.findIndex((r) => r.id === id);
     if (at >= 0) outboxRows.splice(at, 1);
+  },
+  async redirect(): Promise<DeliveryResult> { throw new Error(t("be.onlyAppGmail")); },
+  async answerReceipt(id: number, sender: { name: string; email: string } | null): Promise<DeliveryResult | null> {
+    if (sender) throw new Error(t("be.onlyAppGmail"));
+    const m = messages.find((x) => x.id === id);
+    if (m) m.receipt_to = "";
+    return null;
   },
   async print(_title: string): Promise<void> { window.print(); },
   async messageSource(id: number): Promise<MessageSource> {

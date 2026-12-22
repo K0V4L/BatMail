@@ -71,6 +71,8 @@ export interface MessageRow {
   parked: boolean;
   /** In the local Trash ("Delete locally"); can be restored. */
   trashed?: boolean;
+  /** 1 high, 0 normal, -1 low. */
+  priority?: number;
   /** Approximate size in bytes. */
   size: number;
 }
@@ -97,6 +99,12 @@ export interface StoredMessage {
   has_attachments: boolean;
   seen: boolean;
   starred: boolean;
+  /** Addresses from Reply-To; empty: reply to the sender. */
+  reply_to?: string[];
+  /** 1 high, 0 normal, -1 low. */
+  priority?: number;
+  /** Who asked for a read receipt; empty when nobody did or it was answered. */
+  receipt_to?: string;
 }
 /** A message not (known to be) sent; `to` holds everyone who gets it. */
 export interface OutboxEntry { id: number; subject: string; to: string[]; status: "pending" | "sending" | "failed" | "uncertain"; error: string }
@@ -115,6 +123,9 @@ export interface SendDraft {
   bcc: string[]; subject: string;
   body_text: string; body_html: string; in_reply_to: string | null; references: string[];
   attachments: { filename: string; content_type: string; content_base64: string }[];
+  /** 1 high, 0 normal, -1 low. */
+  priority: number;
+  request_receipt: boolean;
   /** OpenPGP or S/MIME signing/encryption (done in Rust when sending). */
   security?: { scheme: "pgp" | "smime"; sign: boolean; encrypt: boolean } | null;
 }

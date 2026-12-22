@@ -14,6 +14,8 @@ export interface DraftPayload {
   /** The message being answered; its headers are enough to keep the thread if it is gone later. */
   parent: { id: number; rfc_message_id: string; references: string[] } | null;
   security: SendDraft["security"];
+  priority?: number;
+  receipt?: boolean;
   /** Number of attachments, for the list. */
   files: number;
 }
