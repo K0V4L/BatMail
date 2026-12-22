@@ -7,7 +7,7 @@
 use crate::{
     changes::ChangeAction,
     store::GmailMeta,
-    sync::{FetchedMessage, FolderStatus, MailServer},
+    sync::{FetchedMessage, FolderStatus, MailServer, Moved},
     Error, Result,
 };
 use base64::Engine;
@@ -359,6 +359,11 @@ pub struct ImapClient<S: Read + Write> {
     standard_selected: bool,
     /// CAPABILITY after login, asked for on first need.
     caps: Option<Vec<String>>,
+    /// Gmail's Spam folder, known after `list_folders`: Gmail does not repeat the selected
+    /// folder among a message's labels.
+    spam_folder: Option<String>,
+    /// Hierarchy delimiter from LIST (`/` or `.`).
+    delimiter: String,
 }
 
 struct Reply {
@@ -423,6 +428,68 @@ fn parse_selection(reply: &Reply) -> Result<(FolderStatus, bool, bool)> {
     ))
 }
 
+/// UIDVALIDITY of the target folder and (old UID, new UID) pairs.
+type CopyUid = (u32, Vec<(u32, u32)>);
+
+/// `[COPYUID validity old-set new-set]` (RFC 4315): COPY sends it in the tagged line, MOVE
+/// usually in an untagged one.
+fn copyuid(reply: &Reply) -> Option<CopyUid> {
+    fn expand(set: &str) -> Option<Vec<u32>> {
+        let mut out = Vec::new();
+        for part in set.split(',') {
+            let (a, b) = part.split_once(':').unwrap_or((part, part));
+            let (a, b): (u32, u32) = (a.parse().ok()?, b.parse().ok()?);
+            if a.abs_diff(b) > 100_000 {
+                return None;
+            }
+            out.extend(a.min(b)..=a.max(b));
+        }
+        Some(out)
+    }
+    let lines = reply
+        .untagged
+        .iter()
+        .map(|l| String::from_utf8_lossy(l).into_owned())
+        .chain(std::iter::once(reply.completion.clone()));
+    let mut found: Option<CopyUid> = None;
+    for line in lines {
+        let upper = line.to_ascii_uppercase();
+        let Some(start) = upper.find("[COPYUID ") else {
+            continue;
+        };
+        let rest = &upper[start + "[COPYUID ".len()..];
+        let mut words = rest.split(']').next()?.split_ascii_whitespace();
+        let validity = words.next()?.parse().ok()?;
+        let (old, new) = (expand(words.next()?)?, expand(words.next()?)?);
+        if old.len() != new.len() {
+            return None;
+        }
+        let pairs = old.into_iter().zip(new);
+        match &mut found {
+            Some(f) if f.0 == validity => f.1.extend(pairs),
+            _ => found = Some((validity, pairs.collect())),
+        }
+    }
+    found
+}
+
+fn uid_set(uids: &[u32]) -> String {
+    uids.iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Labels of Gmail folders worth showing: the user's own (`[Gmail]/…` are views of All Mail).
+pub fn gmail_user_labels(folders: &[ServerFolder]) -> Vec<String> {
+    folders
+        .iter()
+        .filter(|f| f.name == f.label && f.name != "INBOX")
+        .filter(|f| !f.name.starts_with("[Gmail]") && !f.name.starts_with("[Google Mail]"))
+        .map(|f| f.name.clone())
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandardFolder {
     pub name: String,
@@ -474,6 +541,8 @@ impl<S: Read + Write> ImapClient<S> {
             conditional_store: false,
             standard_selected: false,
             caps: None,
+            delimiter: "/".into(),
+            spam_folder: None,
         }
     }
 
@@ -583,10 +652,13 @@ impl<S: Read + Write> ImapClient<S> {
                 b: &r["* LIST ".len()..],
                 i: 0,
             };
-            let (Ok(Value::List(attrs)), Ok(_delim), Ok(name)) = (p.value(), p.value(), p.value())
+            let (Ok(Value::List(attrs)), Ok(delim), Ok(name)) = (p.value(), p.value(), p.value())
             else {
                 continue;
             };
+            if let Some(d) = delim.text().filter(|d| !d.eq_ignore_ascii_case("NIL")) {
+                self.delimiter = d;
+            }
             let attrs: Vec<String> = attrs.iter().filter_map(Value::text).collect();
             if attrs.iter().any(|a| {
                 a.eq_ignore_ascii_case("\\Noselect") || a.eq_ignore_ascii_case("\\NonExistent")
@@ -606,6 +678,10 @@ impl<S: Read + Write> ImapClient<S> {
                 f.label = f.name.clone();
             }
         }
+        self.spam_folder = out
+            .iter()
+            .find(|f| f.label == "SPAM")
+            .map(|f| f.name.clone());
         if let Some(map) = &mut self.plain {
             for f in &out {
                 map.insert(f.name.clone(), f.label.clone());
@@ -674,7 +750,15 @@ impl<S: Read + Write> ImapClient<S> {
 
     fn meta(&self, folder: &str, item: &FetchItem) -> GmailMeta {
         match &self.plain {
-            None => to_meta(item),
+            None => {
+                let mut meta = to_meta(item);
+                if self.spam_folder.as_deref() == Some(folder)
+                    && !meta.labels.iter().any(|l| l == "SPAM")
+                {
+                    meta.labels = vec!["SPAM".into()];
+                }
+                meta
+            }
             Some(map) => plain_meta(folder, map.get(folder).map_or(folder, String::as_str), item),
         }
     }
@@ -884,19 +968,81 @@ impl<S: Read + Write> ImapClient<S> {
         self.command(&format!("UID EXPUNGE {set}")).map(|_| ())
     }
 
-    fn move_uids(&mut self, set: &str, target: &str) -> Result<()> {
+    /// Moves the messages; returns the `COPYUID` answer when the server sent one.
+    fn move_uids(&mut self, set: &str, target: &str) -> Result<Option<CopyUid>> {
         if self.has_cap("MOVE")? {
             return self
                 .command(&format!("UID MOVE {set} {}", quote(target)))
-                .map(|_| ());
+                .map(|r| copyuid(&r));
         }
         if !self.has_cap("UIDPLUS")? {
             return Err(err(
-                "serwer nie obsługuje MOVE ani UIDPLUS, więc nie da się bezpiecznie przenieść wiadomości do Kosza",
+                "serwer nie obsługuje MOVE ani UIDPLUS, więc nie da się bezpiecznie przenieść wiadomości",
             ));
         }
-        self.command(&format!("UID COPY {set} {}", quote(target)))?;
-        self.expunge_uids(set)
+        let copied = self.command(&format!("UID COPY {set} {}", quote(target)))?;
+        self.expunge_uids(set)?;
+        Ok(copyuid(&copied))
+    }
+
+    pub fn delimiter(&self) -> &str {
+        &self.delimiter
+    }
+
+    /// Server name of the folder with this local label; created when there is none.
+    fn ensure_label_folder(&mut self, label: &str) -> Result<String> {
+        let folders = self.list_folders()?;
+        if let Some(f) = folders
+            .iter()
+            .find(|f| f.label == label)
+            .or_else(|| folders.iter().find(|f| f.name == label))
+        {
+            return Ok(f.name.clone());
+        }
+        if matches!(label, "SENT" | "DRAFT" | "SPAM" | "TRASH") {
+            return Err(err("na serwerze nie ma takiego folderu"));
+        }
+        self.create_folder(label)?;
+        Ok(label.to_string())
+    }
+
+    /// Creates a folder (Gmail: a label).
+    pub fn create_folder(&mut self, name: &str) -> Result<()> {
+        crate::changes::check_folder_name(name)?;
+        self.command(&format!("CREATE {}", quote(name)))?;
+        // Most clients show only subscribed folders; a server without it is no reason to fail.
+        let _ = self.command(&format!("SUBSCRIBE {}", quote(name)));
+        if let Some(map) = &mut self.plain {
+            map.insert(name.to_string(), name.to_string());
+        }
+        Ok(())
+    }
+
+    pub fn rename_folder(&mut self, old: &str, new: &str) -> Result<()> {
+        crate::changes::check_folder_name(old)?;
+        crate::changes::check_folder_name(new)?;
+        self.selected = None;
+        self.command(&format!("RENAME {} {}", quote(old), quote(new)))?;
+        let _ = self.command(&format!("SUBSCRIBE {}", quote(new)));
+        Ok(())
+    }
+
+    /// Deletes a folder. On Gmail this removes only the label. Elsewhere the messages in it would
+    /// be lost, so only an empty folder is deleted.
+    pub fn delete_folder(&mut self, name: &str) -> Result<()> {
+        crate::changes::check_folder_name(name)?;
+        if self.plain.is_some() {
+            let status = self.select(name)?;
+            if status.exists != Some(0) {
+                return Err(err(
+                    "folder na serwerze nie jest pusty; najpierw przenieś lub usuń z niego wiadomości",
+                ));
+            }
+            // DELETE of the selected folder is refused by some servers.
+            self.select("INBOX")?;
+        }
+        self.selected = None;
+        self.command(&format!("DELETE {}", quote(name))).map(|_| ())
     }
 
     pub fn logout(&mut self) -> Result<()> {
@@ -1085,12 +1231,65 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
             ChangeAction::Flag => self.command(&store("+", "\\Flagged")).map(|_| ()),
             ChangeAction::Unflag => self.command(&store("-", "\\Flagged")).map(|_| ()),
             ChangeAction::Trash => match self.trash_folder()? {
-                Some(trash) if trash != folder => self.move_uids(&set, &trash),
+                Some(trash) if trash != folder => self.move_uids(&set, &trash).map(|_| ()),
                 Some(_) => self.expunge_uids(&set),
                 None => Err(err("na serwerze nie ma folderu Kosz")),
             },
             ChangeAction::Delete => self.expunge_uids(&set),
+            ChangeAction::Label | ChangeAction::Unlabel | ChangeAction::Move => {
+                Err(err("this change needs a label"))
+            }
         }
+    }
+
+    fn change_label(&mut self, folder: &str, add: bool, label: &str, uids: &[u32]) -> Result<()> {
+        if self.plain.is_some() || self.standard_selected {
+            return Err(err("labels exist only on Gmail"));
+        }
+        if uids.is_empty() || uids.contains(&0) {
+            return Err(err("invalid UID"));
+        }
+        let name = if label == "INBOX" {
+            "\\Inbox".to_string()
+        } else {
+            crate::changes::check_folder_name(label)?;
+            if add {
+                self.ensure_label_folder(label)?;
+            }
+            quote(label)
+        };
+        self.ensure_selected(folder)?;
+        let op = if add { "+" } else { "-" };
+        self.command(&format!(
+            "UID STORE {} {op}X-GM-LABELS.SILENT ({name})",
+            uid_set(uids)
+        ))
+        .map(|_| ())
+    }
+
+    fn move_to(&mut self, folder: &str, label: &str, uids: &[u32]) -> Result<Moved> {
+        if self.standard_selected {
+            return Err(err(
+                "unconditional writes are unavailable for standard IMAP",
+            ));
+        }
+        if uids.is_empty() || uids.contains(&0) {
+            return Err(err("invalid UID"));
+        }
+        let target = self.ensure_label_folder(label)?;
+        if target == folder {
+            return Ok(Moved {
+                folder: target,
+                ..Moved::default()
+            });
+        }
+        self.ensure_selected(folder)?;
+        let copied = self.move_uids(&uid_set(uids), &target)?.unwrap_or_default();
+        Ok(Moved {
+            folder: target,
+            uidvalidity: copied.0,
+            uids: copied.1,
+        })
     }
 
     fn fetch_state(&mut self, folder: &str, up_to_uid: u32) -> Result<Vec<GmailMeta>> {
@@ -1782,5 +1981,61 @@ mod tests {
         assert_eq!(a, synthetic_msgid("INBOX", 7));
         assert_ne!(a, synthetic_msgid("Sent", 7));
         assert!((a as i64) > 0 && a & 0xffff_ffff == 7);
+    }
+
+    #[test]
+    fn gmail_labels_are_stored_encoded_and_created_when_missing() {
+        let mut c = ImapClient::new(scripted(
+            "* OK ready\r\n\
+             * LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n\
+             * LIST (\\All \\HasNoChildren) \"/\" \"[Gmail]/All Mail\"\r\n\
+             * LIST (\\HasNoChildren) \"/\" \"Klienci\"\r\n\
+             A1 OK\r\nA2 OK created\r\nA3 OK\r\n\
+             * OK [UIDVALIDITY 1] v\r\n* OK [UIDNEXT 9] n\r\nA4 OK\r\nA5 OK\r\nA6 OK\r\n",
+        ))
+        .unwrap();
+        c.change_label("[Gmail]/All Mail", true, "Łódź", &[3, 5])
+            .unwrap();
+        c.change_label("[Gmail]/All Mail", false, "INBOX", &[3])
+            .unwrap();
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        assert!(out.contains("A2 CREATE \"&AUEA8w-d&AXo-\"\r\n"), "{out}");
+        assert!(
+            out.contains("A5 UID STORE 3,5 +X-GM-LABELS.SILENT (\"&AUEA8w-d&AXo-\")\r\n"),
+            "{out}"
+        );
+        assert!(
+            out.ends_with("A6 UID STORE 3 -X-GM-LABELS.SILENT (\\Inbox)\r\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn move_reads_copyuid_and_only_empty_folders_are_deleted() {
+        let mut c = ImapClient::new(scripted(
+            "* OK ready\r\n\
+             * LIST (\\HasNoChildren) \".\" INBOX\r\n\
+             * LIST (\\HasNoChildren) \".\" Faktury\r\nA1 OK\r\n\
+             * OK [UIDVALIDITY 1] v\r\n* OK [UIDNEXT 9] n\r\nA2 OK\r\n\
+             * CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\nA3 OK\r\n\
+             * OK [COPYUID 44 3:4,8 101:103] moved\r\nA4 OK\r\n\
+             * 2 EXISTS\r\n* OK [UIDVALIDITY 1] v\r\n* OK [UIDNEXT 9] n\r\nA5 OK\r\n",
+        ))
+        .unwrap();
+        c.plain_mode();
+        let m = c.move_to("INBOX", "Faktury", &[3, 4, 8]).unwrap();
+        assert_eq!(
+            m,
+            Moved {
+                folder: "Faktury".into(),
+                uidvalidity: 44,
+                uids: vec![(3, 101), (4, 102), (8, 103)]
+            }
+        );
+        assert_eq!(c.delimiter(), ".");
+        assert!(c.delete_folder("Faktury").is_err());
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        assert!(out.contains("A4 UID MOVE 3,4,8 \"Faktury\"\r\n"), "{out}");
+        assert!(!out.contains("DELETE"), "{out}");
     }
 }

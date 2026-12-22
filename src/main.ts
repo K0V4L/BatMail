@@ -21,6 +21,7 @@ import { TRANSPARENCY_LEVELS, currentTransparency, initTransparency, previewTran
 import { THEMES, currentTheme, initTheme, previewTheme, setTheme } from "./theme";
 import { folderIcon } from "./folder-icons";
 import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t, type Key } from "./i18n";
+import { renamedLabel, renameInConfig } from "./lib/folders";
 import { INTERVALS, Scheduler, checkInterval, setCheckInterval, singleFlight } from "./mailcheck";
 import { showAbout } from "./about";
 import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./updates";
@@ -89,13 +90,13 @@ const emailOnly = (addr: string) => (addr.match(/<([^>]+)>/)?.[1] ?? addr).trim(
 /** To, Cc and Bcc together, for signature rules. */
 const allRecipients = () => ["comp-to", "comp-cc", "comp-bcc"].flatMap((id) => splitRecipients(input(id).value));
 
-const SYSTEM_LABELS = new Set(["INBOX", "SENT", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "DRAFT", "SPAM", "TRASH"]);
+const SYSTEM_LABELS = new Set(["ALL", "INBOX", "SENT", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "DRAFT", "SPAM", "TRASH"]);
 const labelName = (l: string) => (SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
 /** System folders first, user labels after, like the folder tree of The Bat!. */
-const LABEL_ORDER = ["INBOX", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "SENT"];
+const LABEL_ORDER = ["INBOX", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "ALL", "SENT"];
 /** Always shown, after every other folder: local Trash ("Delete locally") and the server's Trash. */
 const TRASH = "TRASH";
-const VIRTUAL = new Set(["STARRED", "UNREAD", "PARKED", "ATTACHMENTS"]);
+const VIRTUAL = new Set(["ALL", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS"]);
 
 /** Time today, otherwise the date. */
 function formatDate(ts: number): string {
@@ -411,6 +412,9 @@ function removeIdentity(id: string): void {
   }
 }
 
+/** Folders of the account shown, in tree order (for "Move to"). */
+let folderList: string[] = [];
+
 async function renderFolders(): Promise<void> {
   const labels = await backend.listLabels();
   const rank = (l: LabelInfo) => { if (l.label === TRASH) return LABEL_ORDER.length + 1; const i = LABEL_ORDER.indexOf(l.label); return i < 0 ? LABEL_ORDER.length : i; };
@@ -418,6 +422,7 @@ async function renderFolders(): Promise<void> {
   const known = new Set(sorted.map((l) => l.label));
   const all: LabelInfo[] = [...LABEL_ORDER, TRASH].filter((l) => !known.has(l)).map((label) => ({ label, total: 0, unread: 0 })).concat(sorted)
     .sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, locale()));
+  folderList = all.map((l) => l.label);
   const sum = all.reduce((t, l) => ({ unread: t.unread + (l.label === "INBOX" ? l.unread : 0), total: t.total + (l.label === "INBOX" ? l.total : 0) }), { unread: 0, total: 0 });
   const accounts = await backend.listAccounts();
   const activeId = await backend.activeAccount();
@@ -477,7 +482,7 @@ function renderTable(): void {
   document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.filter === state.filter)));
   $("msg-rows").innerHTML = rows.length
     ? rows.map((r) => html`
-      <div data-id="${r.id}" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${r.id === state.selectedId ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
+      <div data-id="${r.id}" draggable="true" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${r.id === state.selectedId ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
         <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
           <button data-trash="${r.id}" aria-label="${t(inTrash(r) ? "msg.deleteForever" : "msg.delete")}" title="${t(inTrash(r) ? "msg.deleteForever" : "msg.delete")}" class="row-trash leading-none">${TRASH_SVG}</button>
           ${r.trashed ? html`<button data-restore="${r.id}" aria-label="${t("msg.restore")}" title="${t("msg.restore")}" class="leading-none hover:text-sky-500">↺</button>` : ""}
@@ -1219,10 +1224,138 @@ $("folder-tree").addEventListener("click", (e) => {
   if (label) void selectLabel(label);
 });
 $("folder-tree").addEventListener("contextmenu", (e) => {
-  if ((e.target as HTMLElement).closest<HTMLElement>("[data-label]")?.dataset.label !== TRASH) return;
+  const label = (e.target as HTMLElement).closest<HTMLElement>("[data-label]")?.dataset.label;
+  if (!label) return;
   e.preventDefault();
+  if (label !== TRASH) { showContextMenu(e.clientX, e.clientY, folderItems(label)); return; }
   showContextMenu(e.clientX, e.clientY, [{ icon: "trash", iconClass: "trash-icon", label: t("msg.emptyTrash"), run: () => void emptyTrash() }]);
 });
+
+// ---------- moving messages and managing folders ----------
+
+const listStatus = (text: string) => { $("delete-message-status").textContent = text; };
+
+/** Folders a message can be moved to from the one shown now. */
+const moveTargets = (): string[] => folderList.filter((l) => l !== state.activeLabel && !VIRTUAL.has(l) && !["SENT", "DRAFT", TRASH].includes(l));
+
+async function moveTo(ids: number[], to: string): Promise<void> {
+  try {
+    const n = await backend.moveMessages(ids, state.activeLabel, to);
+    listStatus(n ? t("fo.moved", { folder: labelName(to), n }) : "");
+  } catch (e) {
+    listStatus(t("fo.failed", { e: errorText(e) }));
+  }
+  await Promise.all([renderFolders(), refreshList()]);
+}
+
+const moveItems = (ids: number[]): MenuItem[] => moveTargets().map((l) => ({ label: labelName(l), run: () => void moveTo(ids, l) }));
+const spamItem = (ids: number[]): MenuItem => state.activeLabel === "SPAM"
+  ? { label: t("m.notSpam"), disabled: !ids.length, run: () => void moveTo(ids, "INBOX") }
+  : { label: t("m.spam"), disabled: !ids.length || state.activeLabel === TRASH, run: () => void moveTo(ids, "SPAM") };
+
+/** Only the user's own folders can be renamed or deleted. */
+const ownFolder = (l: string) => !SYSTEM_LABELS.has(l);
+
+async function askFolderName(title: string, submit: string, value = ""): Promise<string | null> {
+  const v = await formDialog({
+    title, note: t("fo.nameNote"), submit,
+    fields: [{ id: "name", label: t("fo.name"), type: "text", value }],
+    check: (v) => (String(v.name).trim() ? null : t("fo.empty")),
+  });
+  return v ? String(v.name).trim() : null;
+}
+
+/** Runs a folder operation and shows what happened, or why it did not. */
+async function folderAction(run: () => Promise<string>): Promise<void> {
+  try { listStatus(await run()); } catch (e) { listStatus(t("fo.failed", { e: errorText(e) })); }
+  await Promise.all([renderFolders(), refreshList()]);
+}
+
+async function newFolder(): Promise<void> {
+  const name = await askFolderName(t("m.folderNew"), t("fo.create"));
+  if (name) await folderAction(async () => { await backend.createFolder(name); return t("fo.created", { folder: name }); });
+}
+
+async function renameFolder(label: string): Promise<void> {
+  const name = await askFolderName(t("m.folderRename"), t("fo.rename"), label);
+  if (!name || name === label) return;
+  await folderAction(async () => {
+    const delimiter = await backend.renameFolder(label, name);
+    const renamed = (l: string) => renamedLabel(l, label, name, delimiter);
+    renameInConfig(config, renamed);
+    saveConfig();
+    filterEditor.render();
+    $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
+    for (const [l, color] of Object.entries(folderColors)) {
+      if (renamed(l) !== l) { setFolderColor(l, null); setFolderColor(renamed(l), color); }
+    }
+    state.activeLabel = renamed(state.activeLabel);
+    return t("fo.renamed", { folder: name });
+  });
+}
+
+async function deleteFolder(label: string): Promise<void> {
+  const mode = await backend.folderMode();
+  const ask = mode === "gmail" ? "fo.deleteGmail" : mode === "imap" ? "fo.deleteImap" : "fo.deleteLocal";
+  if (!window.confirm(t(ask, { folder: label }))) return;
+  await folderAction(async () => {
+    await backend.deleteFolder(label);
+    if (state.activeLabel === label) state.activeLabel = "INBOX";
+    return t("fo.deleted", { folder: label });
+  });
+}
+
+const folderItems = (label: string): MenuItem[] => [
+  { label: t("m.folderNew"), run: () => void newFolder() },
+  { label: t("m.folderRename"), disabled: !ownFolder(label), run: () => void renameFolder(label) },
+  { label: t("m.folderDelete"), disabled: !ownFolder(label), run: () => void deleteFolder(label) },
+  { label: t("m.folderRead"), run: () => void folderAction(async () => t("fo.read", { n: await backend.markFolderRead(label) })) },
+];
+
+$("msg-rows").addEventListener("contextmenu", (e) => {
+  const id = Number((e.target as HTMLElement).closest<HTMLElement>("[data-id]")?.dataset.id);
+  if (!id) return;
+  e.preventDefault();
+  const { clientX: x, clientY: y } = e;
+  if (state.selectedId !== id) void selectMessage(id);
+  const targets = moveItems([id]);
+  showContextMenu(x, y, [
+    { label: `${t("m.moveTo")}…`, disabled: !targets.length || state.activeLabel === TRASH, run: () => showContextMenu(x, y, targets) },
+    spamItem([id]),
+  ]);
+});
+
+/** Dragging a message onto a folder moves it there. */
+const DRAG_TYPE = "application/x-batmail-messages";
+$("msg-rows").addEventListener("dragstart", (e) => {
+  const id = (e.target as HTMLElement).closest<HTMLElement>("[data-id]")?.dataset.id;
+  if (!id || !e.dataTransfer) return;
+  e.dataTransfer.setData(DRAG_TYPE, JSON.stringify([Number(id)]));
+  e.dataTransfer.effectAllowed = "move";
+});
+const dropFolder = (e: DragEvent): HTMLElement | null => {
+  const button = (e.target as HTMLElement).closest<HTMLElement>("[data-label]");
+  return button && e.dataTransfer?.types.includes(DRAG_TYPE) && state.activeLabel !== TRASH && moveTargets().includes(button.dataset.label ?? "") ? button : null;
+};
+const clearDrop = () => document.querySelectorAll(".folder-drop").forEach((x) => x.classList.remove("folder-drop"));
+$("folder-tree").addEventListener("dragover", (e) => {
+  clearDrop();
+  const folder = dropFolder(e);
+  if (!folder) return;
+  e.preventDefault();
+  folder.classList.add("folder-drop");
+});
+$("folder-tree").addEventListener("dragleave", clearDrop);
+document.addEventListener("dragend", clearDrop);
+$("folder-tree").addEventListener("drop", (e) => {
+  clearDrop();
+  const folder = dropFolder(e);
+  if (!folder) return;
+  e.preventDefault();
+  void moveTo(JSON.parse(e.dataTransfer!.getData(DRAG_TYPE)) as number[], folder.dataset.label!);
+});
+// A file dropped on the window must not replace the application with that file.
+for (const type of ["dragover", "drop"] as const) window.addEventListener(type, (e) => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); });
 
 $("msg-rows").addEventListener("click", (e) => {
   void (async () => {
@@ -1891,6 +2024,7 @@ $("to-suggestions").addEventListener("mousedown", (e) => {
 $("btn-run-filters").addEventListener("click", () => {
   void (async () => {
     const out = $("filters-result");
+    if ((await backend.folderMode()) !== "local" && !window.confirm(t("rules.confirmServer"))) return;
     try {
       const r = await backend.runFilters(config.filters ?? []);
       out.textContent = r.skipped_effects
@@ -1969,6 +2103,9 @@ mountMenus($("menubar"), {
     { label: t("m.forward"), hint: "⌘J", run: startForward, disabled: !cur() },
     { label: t("msg.deleteServer"), run: () => void removeCurrentMessage(true), disabled: !cur() || deletingMessage },
     { sep: true, label: "" },
+    { label: t("m.moveTo"), disabled: !cur() || state.activeLabel === TRASH || !moveTargets().length, items: () => { const m = cur(); return m ? moveItems([m.id]) : []; } },
+    spamItem(cur() ? [cur()!.id] : []),
+    { sep: true, label: "" },
     ...exportMessageItems(),
     { sep: true, label: "" },
     { label: cur()?.starred ? t("m.unstar") : t("m.star"), disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
@@ -1983,6 +2120,8 @@ mountMenus($("menubar"), {
     { label: t("m.import"), run: () => $("btn-import").click() },
   ],
   folder: () => [
+    ...folderItems(state.activeLabel),
+    { sep: true, label: "" },
     ...Object.entries(FOLDER_COLORS).map(([id, [name]]): MenuItem => ({ label: t("m.folderColor", { name: t(name) }), run: () => setFolderColor(state.activeLabel, id) })),
     { label: t("m.folderColorNone"), run: () => setFolderColor(state.activeLabel, null) },
     { sep: true, label: "" },

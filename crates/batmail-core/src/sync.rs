@@ -42,6 +42,30 @@ pub trait MailServer {
     fn apply_change(&mut self, _folder: &str, _action: ChangeAction, _uids: &[u32]) -> Result<()> {
         Err(Error::Server("this server does not accept changes".into()))
     }
+    /// Gmail: adds or removes one label on these messages of the selected folder.
+    fn change_label(
+        &mut self,
+        _folder: &str,
+        _add: bool,
+        _label: &str,
+        _uids: &[u32],
+    ) -> Result<()> {
+        Err(Error::Server("this server does not accept labels".into()))
+    }
+    /// Moves these messages to the folder with the local label `label` (created if missing).
+    fn move_to(&mut self, _folder: &str, _label: &str, _uids: &[u32]) -> Result<Moved> {
+        Err(Error::Server("this server does not accept moves".into()))
+    }
+}
+
+/// Where a server move put the messages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Moved {
+    /// Server name of the target folder.
+    pub folder: String,
+    pub uidvalidity: u32,
+    /// Old UID, new UID; empty when the server did not report them (`COPYUID`).
+    pub uids: Vec<(u32, u32)>,
 }
 
 /// What a sync may change on the server.
@@ -69,12 +93,15 @@ pub struct SyncReport {
     pub push_error: Option<String>,
 }
 
-/// Order in which queued changes are sent: flags before deleting.
-const PUSH_ORDER: [ChangeAction; 6] = [
+/// Order in which queued changes are sent: flags and labels, then moves, then deleting.
+const PUSH_ORDER: [ChangeAction; 9] = [
     ChangeAction::Seen,
     ChangeAction::Unseen,
     ChangeAction::Flag,
     ChangeAction::Unflag,
+    ChangeAction::Label,
+    ChangeAction::Unlabel,
+    ChangeAction::Move,
     ChangeAction::Trash,
     ChangeAction::Delete,
 ];
@@ -95,25 +122,56 @@ pub fn push_changes(
         .partition(|c| c.uidvalidity == status.uidvalidity && c.uid != 0);
     store.finish_server_changes(&stale.iter().map(|c| c.id).collect::<Vec<_>>())?;
     let mut pushed = 0;
+    // One command per action and label, in PUSH_ORDER.
+    let mut groups: Vec<(ChangeAction, &str, Vec<&ServerChange>)> = Vec::new();
     for action in PUSH_ORDER {
-        let group: Vec<&ServerChange> = current.iter().filter(|c| c.action == action).collect();
+        for c in current.iter().filter(|c| c.action == action) {
+            match groups
+                .iter_mut()
+                .find(|(a, arg, _)| *a == action && *arg == c.arg)
+            {
+                Some(g) => g.2.push(c),
+                None => groups.push((action, &c.arg, vec![c])),
+            }
+        }
+    }
+    let mut refused: Option<String> = None;
+    let mut done: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    for (action, arg, group) in &groups {
+        let action = *action;
         for chunk in group.chunks(BATCH as usize) {
             let uids: Vec<u32> = chunk.iter().map(|c| c.uid).collect();
             let ids: Vec<i64> = chunk.iter().map(|c| c.id).collect();
-            if let Err(e) = server.apply_change(folder, action, &uids) {
+            let mut moved = Moved::default();
+            let result = match action {
+                ChangeAction::Label | ChangeAction::Unlabel => {
+                    server.change_label(folder, action == ChangeAction::Label, arg, &uids)
+                }
+                ChangeAction::Move => server.move_to(folder, arg, &uids).map(|m| moved = m),
+                _ => server.apply_change(folder, action, &uids),
+            };
+            if let Err(e) = result {
                 let msg = e.to_string();
                 let rest: Vec<i64> = current
                     .iter()
-                    .filter(|c| {
-                        PUSH_ORDER.iter().position(|a| *a == c.action)
-                            >= PUSH_ORDER.iter().position(|a| *a == action)
-                    })
                     .map(|c| c.id)
+                    .filter(|id| !done.contains(id))
                     .collect();
+                // A label or folder the server refuses must not hold up the other changes.
+                if matches!(
+                    action,
+                    ChangeAction::Label | ChangeAction::Unlabel | ChangeAction::Move
+                ) && !e.is_connection()
+                {
+                    store.fail_server_changes(&ids, &msg)?;
+                    refused.get_or_insert(msg);
+                    continue;
+                }
                 store.fail_server_changes(&rest, &msg)?;
                 return Ok((pushed, Some(msg)));
             }
             store.finish_server_changes(&ids)?;
+            done.extend(&ids);
             for c in chunk {
                 match action {
                     ChangeAction::Seen | ChangeAction::Unseen => store.set_remote_seen_to(
@@ -124,13 +182,24 @@ pub fn push_changes(
                     ChangeAction::Trash | ChangeAction::Delete => {
                         store.delete_by_msgid(account_id, c.gm_msgid)?
                     }
+                    // Already in the target folder: nothing moved.
+                    ChangeAction::Move if moved.folder == folder => {}
+                    ChangeAction::Move => {
+                        let new = moved.uids.iter().find(|(old, _)| *old == c.uid);
+                        store.relocate(
+                            account_id,
+                            c.gm_msgid,
+                            &moved.folder,
+                            new.map(|(_, uid)| (moved.uidvalidity, *uid)),
+                        )?
+                    }
                     _ => {}
                 }
             }
             pushed += chunk.len() as u32;
         }
     }
-    Ok((pushed, None))
+    Ok((pushed, refused))
 }
 
 /// Selects the folder and sends only its queued changes, without downloading anything
@@ -260,6 +329,7 @@ pub fn sync_folder_with(
                     if meta.gm_thrid == 0 {
                         meta.gm_thrid = header_thread_id(&parsed, meta.gm_msgid);
                     }
+                    store.adopt_moved(folder_id, &meta, &parsed.message_id)?;
                     match store.upsert_message(account_id, folder_id, &meta, &parsed)? {
                         Upserted::Inserted(_) => {
                             report.added += 1;
@@ -302,6 +372,12 @@ pub(crate) mod fake {
         pub applied: Vec<(ChangeAction, Vec<u32>)>,
         /// Refuse every change (server error).
         pub refuse: bool,
+        /// Refuse only label changes.
+        pub refuse_labels: bool,
+        /// Report new UIDs of moved messages (`COPYUID`).
+        pub report_uids: bool,
+        /// Messages moved out, with the UID they got in the target folder.
+        pub moved: Vec<FetchedMessage>,
     }
 
     impl MailServer for FakeServer {
@@ -346,6 +422,46 @@ pub(crate) mod fake {
                 m.meta.seen = true;
             }
             Ok(())
+        }
+        fn change_label(&mut self, _: &str, add: bool, label: &str, uids: &[u32]) -> Result<()> {
+            if self.refuse || self.refuse_labels {
+                return Err(Error::Server("NO [CANNOT] label refused".into()));
+            }
+            for m in self
+                .messages
+                .iter_mut()
+                .filter(|m| uids.contains(&m.meta.uid))
+            {
+                m.meta.labels.retain(|l| l != label);
+                if add {
+                    m.meta.labels.push(label.into());
+                }
+            }
+            Ok(())
+        }
+        fn move_to(&mut self, _: &str, label: &str, uids: &[u32]) -> Result<Moved> {
+            let mut out = Moved {
+                folder: label.into(),
+                uidvalidity: 9,
+                uids: Vec::new(),
+            };
+            for uid in uids {
+                let i = self
+                    .messages
+                    .iter()
+                    .position(|m| m.meta.uid == *uid)
+                    .unwrap();
+                let mut m = self.messages.remove(i);
+                let new = 77 + self.moved.len() as u32;
+                m.meta.uid = new;
+                m.meta.gm_msgid = crate::imap::synthetic_msgid(label, new);
+                m.meta.labels = vec![label.into()];
+                if self.report_uids {
+                    out.uids.push((*uid, new));
+                }
+                self.moved.push(m);
+            }
+            Ok(out)
         }
         fn apply_change(&mut self, _: &str, action: ChangeAction, uids: &[u32]) -> Result<()> {
             if self.refuse {

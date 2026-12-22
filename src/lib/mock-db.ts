@@ -65,6 +65,8 @@ for (const a of attachmentFiles.values()) a.info.size = a.data?.length ?? 0;
 messages[1].has_attachments = true;
 messages[5].has_attachments = true;
 
+/** Folders created in the preview (they may be empty). */
+const extraFolders: string[] = [];
 const outboxRows: OutboxEntry[] = [];
 const contacts: SavedContact[] = [];
 let contactSeq = 0;
@@ -76,7 +78,7 @@ const fold = (s: string) => s.replace(/[łŁ]/g, "l").normalize("NFD").replace(/
 
 const matches = (x: MockMessage, label: string, q: string) =>
   (label === "TRASH" ? trashed.has(x.id) || x.labels.includes("TRASH") : !trashed.has(x.id)) &&
-  (label === "TRASH" || label === "STARRED" ? x.starred : label === "UNREAD" ? !x.seen : label === "PARKED" ? parked.has(x.id) : label === "ATTACHMENTS" ? x.has_attachments : x.labels.includes(label)) &&
+  (label === "TRASH" || label === "STARRED" ? x.starred : label === "ALL" ? !x.labels.includes("SPAM") : label === "UNREAD" ? !x.seen : label === "PARKED" ? parked.has(x.id) : label === "ATTACHMENTS" ? x.has_attachments : x.labels.includes(label)) &&
   (!q || q.split(/\s+/).every((w) => fold(`${x.subject} ${x.from_name} ${x.from_email} ${x.body_text}`).includes(w)));
 
 const snippet = (x: MockMessage) => x.body_text.split(/\s+/).join(" ").slice(0, 120);
@@ -103,6 +105,8 @@ export const mockBackend = {
         const ms = messagesShown.filter((x) => x.labels.includes(label));
         return { label, total: ms.length, unread: ms.filter((x) => !x.seen).length };
       }),
+      ...extraFolders.filter((l) => !labels.includes(l)).map((label) => ({ label, total: 0, unread: 0 })),
+      { label: "ALL", total: messagesShown.filter((x) => matches(x, "ALL", "")).length, unread: messagesShown.filter((x) => matches(x, "ALL", "") && !x.seen).length },
       { label: "STARRED", total: starred.length, unread: starred.filter((x) => !x.seen).length },
       { label: "UNREAD", total: messagesShown.filter((x) => !x.seen).length, unread: messagesShown.filter((x) => !x.seen).length },
       { label: "PARKED", total: messagesShown.filter((x) => parked.has(x.id)).length, unread: messagesShown.filter((x) => parked.has(x.id) && !x.seen).length },
@@ -166,6 +170,33 @@ export const mockBackend = {
   },
   async setMessageParked(id: number, value: boolean) { if (value) parked.add(id); else parked.delete(id); },
   async setMessageStarred(id: number, starred: boolean) { const x = messages.find((m) => m.id === id); if (x) x.starred = starred; },
+  async moveMessages(ids: number[], from: string, to: string): Promise<number> {
+    let n = 0;
+    for (const x of messages.filter((m) => ids.includes(m.id))) {
+      if (from === to || x.labels.includes(to)) continue;
+      x.labels = [...x.labels.filter((l) => l !== from && l !== "INBOX"), to];
+      n++;
+    }
+    return n;
+  },
+  async markFolderRead(label: string): Promise<number> {
+    const unread = messages.filter((x) => matches(x, label, "") && !x.seen);
+    for (const x of unread) x.seen = true;
+    return unread.length;
+  },
+  async createFolder(name: string): Promise<void> { extraFolders.push(name.trim()); },
+  async renameFolder(label: string, name: string): Promise<string> {
+    const renamed = (l: string) => (l === label ? name : l.startsWith(`${label}/`) ? name + l.slice(label.length) : l);
+    for (const x of messages) x.labels = x.labels.map(renamed);
+    extraFolders.splice(0, extraFolders.length, ...extraFolders.map(renamed));
+    return "/";
+  },
+  async deleteFolder(label: string): Promise<void> {
+    for (const x of messages) x.labels = x.labels.filter((l) => l !== label);
+    const i = extraFolders.indexOf(label);
+    if (i >= 0) extraFolders.splice(i, 1);
+  },
+  async folderMode() { return "local" as const; },
   async queueSend(payloadJson: string) {
     const id = outboxRows.length + 1;
     outboxRows.push({ id, kind: "send_message", payload: JSON.parse(payloadJson), status: "legacy", error: "" });

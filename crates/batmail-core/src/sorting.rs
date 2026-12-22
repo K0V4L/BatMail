@@ -14,6 +14,7 @@
 //! Files and programs are checked by the app against folders and programs the user approved.
 
 use crate::{
+    changes::{check_folder_name, ChangeAction, ServerMode},
     filters::{evaluate_for, Action, Category, Filter, MessageFacts, Outcome},
     import::IMPORT_FOLDER,
     smtp::{Draft, OutgoingAttachment},
@@ -205,53 +206,68 @@ fn own_addresses(store: &Store, account_id: i64, own: &[String]) -> Result<HashS
     Ok(set)
 }
 
-/// Applies labels, flags, colour and parking; returns how many rows changed.
-fn apply_local(conn: &Connection, id: i64, out: &Outcome) -> Result<usize> {
-    let tx = conn.unchecked_transaction()?;
+/// Applies labels, moves, flags, colour and parking here, and queues for the server what it can
+/// keep, so the next sync does not undo it. Returns how many rows changed.
+fn apply_local(
+    store: &mut Store,
+    account_id: i64,
+    id: i64,
+    out: &Outcome,
+    mode: ServerMode,
+) -> Result<usize> {
     let mut changed = 0;
-    for label in &out.add_labels {
-        changed += tx.execute(
-            "INSERT OR IGNORE INTO message_labels(message_id, label) VALUES (?1, ?2)",
-            params![id, label],
-        )?;
+    if let Some(to) = &out.move_to {
+        // A folder name that cannot be used does not stop the rest of the filters.
+        if check_folder_name(to).is_ok() || matches!(to.as_str(), "INBOX" | "SPAM") {
+            changed += usize::from(store.move_message(account_id, id, mode, "INBOX", to)?);
+        }
     }
-    for label in &out.remove_labels {
-        changed += tx.execute(
-            "DELETE FROM message_labels WHERE message_id = ?1 AND label = ?2",
-            params![id, label],
-        )?;
-    }
-    if out.mark_read {
-        changed += tx.execute(
+    changed += usize::from(store.change_labels(
+        account_id,
+        id,
+        mode,
+        &out.add_labels,
+        &out.remove_labels,
+    )?);
+    let mut flags: Vec<ChangeAction> = Vec::new();
+    for (wanted, sql, action) in [
+        (
+            out.mark_read,
             "UPDATE messages SET seen = 1 WHERE id = ?1 AND seen = 0",
-            [id],
-        )?;
-    }
-    if out.mark_unread {
-        changed += tx.execute(
+            Some(ChangeAction::Seen),
+        ),
+        (
+            out.mark_unread,
             "UPDATE messages SET seen = 0 WHERE id = ?1 AND seen = 1",
-            [id],
-        )?;
-    }
-    if out.star {
-        changed += tx.execute(
+            (mode != ServerMode::Gmail { keep_read: true }).then_some(ChangeAction::Unseen),
+        ),
+        (
+            out.star,
             "UPDATE messages SET starred = 1 WHERE id = ?1 AND starred = 0",
-            [id],
-        )?;
-    }
-    if out.park {
-        changed += tx.execute(
+            Some(ChangeAction::Flag),
+        ),
+        (
+            out.park,
             "UPDATE messages SET parked = 1 WHERE id = ?1 AND parked = 0",
-            [id],
-        )?;
+            None,
+        ),
+    ] {
+        if wanted && store.conn.execute(sql, [id])? > 0 {
+            changed += 1;
+            flags.extend(action);
+        }
     }
     if let Some(color) = &out.color {
-        changed += tx.execute(
+        changed += store.conn.execute(
             "UPDATE messages SET color = ?2 WHERE id = ?1 AND color IS NOT ?2",
             params![id, color],
         )?;
     }
-    tx.commit()?;
+    if mode != ServerMode::Local {
+        for action in flags {
+            store.queue_server_change(account_id, id, action)?;
+        }
+    }
     Ok(changed)
 }
 
@@ -353,6 +369,31 @@ pub fn apply_event(
     own: &[String],
     now: i64,
 ) -> Result<EventRun> {
+    apply_event_on(
+        store,
+        account_id,
+        filters,
+        event,
+        ids,
+        own,
+        now,
+        ServerMode::Local,
+    )
+}
+
+/// [`apply_event`] for an account with a server: label, folder and flag changes are also queued
+/// for it (see [`Store::change_labels`]).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_event_on(
+    store: &mut Store,
+    account_id: i64,
+    filters: &[Filter],
+    event: Category,
+    ids: &[i64],
+    own: &[String],
+    now: i64,
+    mode: ServerMode,
+) -> Result<EventRun> {
     let own = own_addresses(store, account_id, own)?;
     let arrival = matches!(event, Category::Incoming | Category::Outgoing);
     let targets: Vec<i64> = if arrival && ids.is_empty() {
@@ -388,6 +429,16 @@ pub fn apply_event(
                 .execute("UPDATE messages SET answered = 1 WHERE id = ?1", [id])?;
         }
         run.processed += 1;
+        // Spam must never be answered, forwarded or filed; Trash and drafts are not new mail.
+        if arrival
+            && ["SPAM", "TRASH", "DRAFT"]
+                .iter()
+                .map(|l| store.message_has_label(account_id, id, l))
+                .collect::<Result<Vec<_>>>()?
+                .contains(&true)
+        {
+            continue;
+        }
         let from_self = own.contains(&msg.from_email.to_lowercase());
         let category = if arrival {
             if from_self {
@@ -402,7 +453,7 @@ pub fn apply_event(
         if out.matched.is_empty() {
             continue;
         }
-        if apply_local(&store.conn, id, &out)? > 0 {
+        if apply_local(store, account_id, id, &out, mode)? > 0 {
             run.changed += 1;
         }
         for (filter_id, action) in out.effects {
@@ -464,6 +515,7 @@ pub(crate) fn run_manual(
     store: &mut Store,
     account_id: i64,
     filters: &[Filter],
+    mode: ServerMode,
 ) -> Result<crate::store::FilterReport> {
     let own = own_addresses(store, account_id, &[])?;
     let ids: Vec<i64> = {
@@ -499,7 +551,7 @@ pub(crate) fn run_manual(
             if out.matched.is_empty() {
                 continue;
             }
-            changed += apply_local(&store.conn, id, &out)?;
+            changed += apply_local(store, account_id, id, &out, mode)?;
             for (_, action) in out.effects {
                 if action == Action::CaptureAddress {
                     changed += capture(&store.conn, account_id, &msg, category)?;

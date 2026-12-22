@@ -149,6 +149,7 @@ export type FilterCondition =
 export type FilterAction =
   | { type: "add_label"; label: string }
   | { type: "remove_label"; label: string }
+  | { type: "move_to"; label: string }
   | { type: "mark_read" }
   | { type: "star" }
   | { type: "set_color"; color: string }
@@ -161,6 +162,8 @@ export type FilterAction =
   | { type: "export"; folder: string }
   | { type: "save_attachments"; folder: string }
   | { type: "run_program"; path: string };
+/** What folders mean in the account shown: Gmail labels, IMAP folders, or only BatMail's own. */
+export type FolderMode = "gmail" | "imap" | "local";
 /** When a filter runs, like the filter groups of The Bat!'s Sorting Office. */
 export type FilterCategory = "incoming" | "outgoing" | "read" | "replied";
 export interface FilterDef {

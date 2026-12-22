@@ -5,7 +5,7 @@ import { resolveSignatureLocal } from "./signatures";
 import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
 import type { AccountSync, MailAccount, MailAccountView, Preset, TestResult } from "./accounts";
 import type {
-  Approved, EventReport, FilterCategory,
+  Approved, EventReport, FilterCategory, FolderMode,
   AccountInfo, AttachmentList, ServerDelete, ComposeContext, Contact, ContactFormat, ContactGroup, ContactImportReport, ContactInput, DeliveryResult, ExportScope, Exported, MessageFormat, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
 
@@ -37,6 +37,14 @@ export interface Backend {
   setMessageSeen(id: number, seen: boolean): Promise<void>;
   setMessageStarred(id: number, starred: boolean): Promise<void>;
   setMessageParked(id: number, parked: boolean): Promise<void>;
+  /** Moves messages out of the folder they are shown in; the server follows in the background. */
+  moveMessages(ids: number[], from: string, to: string): Promise<number>;
+  markFolderRead(label: string): Promise<number>;
+  createFolder(name: string): Promise<void>;
+  /** Resolves to the delimiter between folder levels (nested folders are renamed too). */
+  renameFolder(label: string, name: string): Promise<string>;
+  deleteFolder(label: string): Promise<void>;
+  folderMode(): Promise<FolderMode>;
   queueSend(payloadJson: string): Promise<number>;
   outbox(): Promise<OutboxEntry[]>;
   runFilters(filters: unknown[]): Promise<FilterReport>;
@@ -77,6 +85,12 @@ const tauriBackend: Backend = {
   setMessageSeen: (id, seen) => invoke("set_message_seen", { id, seen }),
   setMessageStarred: (id, starred) => invoke("set_message_starred", { id, starred }),
   setMessageParked: (id, parked) => invoke("set_message_parked", { id, parked }),
+  moveMessages: (ids, from, to) => invoke("move_messages", { ids, from, to }),
+  markFolderRead: (label) => invoke("mark_folder_read", { label }),
+  createFolder: (name) => invoke("folder_create", { name }),
+  renameFolder: (label, name) => invoke("folder_rename", { label, name }),
+  deleteFolder: (label) => invoke("folder_delete", { label }),
+  folderMode: () => invoke("folder_mode"),
   queueSend: (payloadJson) => invoke("queue_send", { payloadJson }),
   outbox: () => invoke("outbox"),
   runFilters: (filters) => invoke("run_filters", { filters }),

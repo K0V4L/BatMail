@@ -354,6 +354,10 @@ fn sync_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<(), S
     let account = store
         .ensure_account(&a.email, &a.name)
         .map_err(|e| e.to_string())?;
+    let labels: Vec<String> = folders.iter().map(|f| f.label.clone()).collect();
+    store
+        .set_server_folders(account, &labels)
+        .map_err(|e| e.to_string())?;
     for f in &folders {
         match sync_folder(&mut store, &mut client, account, &f.name) {
             Ok(r) => {
@@ -375,6 +379,22 @@ fn sync_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<(), S
     }
     let _ = client.logout();
     Ok(())
+}
+
+/// Connects and runs one folder operation (create, rename, delete) for an IMAP account.
+pub fn with_client<T>(
+    dir: &Path,
+    a: &MailAccount,
+    f: impl FnOnce(&mut imap::ImapClient<imap::TlsStream>) -> batmail_core::Result<T>,
+) -> Result<T, String> {
+    let _guard = SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    let pw = password(dir, a)?;
+    let mut client =
+        imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)
+            .map_err(|e| e.to_string())?;
+    let out = f(&mut client).map_err(|e| e.to_string())?;
+    let _ = client.logout();
+    Ok(out)
 }
 
 /// Sends the changes made here right away, without downloading (POP3: one short session, which

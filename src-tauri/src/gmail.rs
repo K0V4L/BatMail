@@ -482,6 +482,7 @@ pub fn sync(dir: &Path) -> Result<SyncSummary, String> {
     let mut client =
         imap::connect_gmail(&s.email, &tokens.access_token).map_err(|e| e.to_string())?;
     let folder = client.find_all_mail_folder().map_err(|e| e.to_string())?;
+    let folders = client.list_folders().map_err(|e| e.to_string())?;
     let mut store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
     let account = store
         .ensure_account(&s.email, "")
@@ -496,6 +497,31 @@ pub fn sync(dir: &Path) -> Result<SyncSummary, String> {
         },
     )
     .map_err(|e| e.to_string())?;
+    store
+        .set_server_folders(account, &imap::gmail_user_labels(&folders))
+        .map_err(|e| e.to_string())?;
+    // All Mail leaves Spam out, so that folder is downloaded on its own. A failure here must not
+    // hide the result of the main download.
+    let mut report = report;
+    if let Some(spam) = folders.iter().find(|f| f.label == "SPAM") {
+        match sync_folder_with(
+            &mut store,
+            &mut client,
+            account,
+            &spam.name,
+            SyncOptions::default(),
+        ) {
+            Ok(r) => {
+                report.pushed += r.pushed;
+                report.push_error = report.push_error.or(r.push_error);
+            }
+            Err(e) => {
+                report
+                    .push_error
+                    .get_or_insert(format!("{}: {e}", spam.name));
+            }
+        }
+    }
     let _ = client.logout();
     Ok(SyncSummary {
         folder,
@@ -507,6 +533,24 @@ pub fn sync(dir: &Path) -> Result<SyncSummary, String> {
         removed: report.removed,
         push_error: report.push_error,
     })
+}
+
+/// Connects and runs one folder operation (create, rename, delete) for the Gmail account.
+pub fn with_client<T>(
+    dir: &Path,
+    f: impl FnOnce(&mut imap::ImapClient<imap::TlsStream>) -> batmail_core::Result<T>,
+) -> Result<T, String> {
+    let _guard = lock_sync()?;
+    let s = load(dir);
+    let refresh =
+        secret::load(dir, &s.email).ok_or("Brak tokenu w Pęku kluczy; połącz konto ponownie")?;
+    let tokens =
+        oauth::refresh(&UreqHttp, &client_config(&s), &refresh).map_err(|e| e.to_string())?;
+    let mut client =
+        imap::connect_gmail(&s.email, &tokens.access_token).map_err(|e| e.to_string())?;
+    let out = f(&mut client).map_err(|e| e.to_string())?;
+    let _ = client.logout();
+    Ok(out)
 }
 
 /// Sends the changes made here (read, star, moving to Trash) to Gmail right away, without
@@ -534,10 +578,17 @@ pub fn push(dir: &Path) -> Result<u32, String> {
         oauth::refresh(&UreqHttp, &client_config(&s), &refresh).map_err(|e| e.to_string())?;
     let mut client =
         imap::connect_gmail(&s.email, &tokens.access_token).map_err(|e| e.to_string())?;
-    let folder = client.find_all_mail_folder().map_err(|e| e.to_string())?;
-    let (pushed, error) =
-        batmail_core::sync::push_folder(&mut store, &mut client, account, &folder)
+    client.list_folders().map_err(|e| e.to_string())?;
+    let (mut pushed, mut error) = (0, None);
+    for folder in store
+        .folders_with_changes(account)
+        .map_err(|e| e.to_string())?
+    {
+        let (n, e) = batmail_core::sync::push_folder(&mut store, &mut client, account, &folder)
             .map_err(|e| e.to_string())?;
+        pushed += n;
+        error = error.or(e);
+    }
     let _ = client.logout();
     match error {
         Some(e) => Err(e),

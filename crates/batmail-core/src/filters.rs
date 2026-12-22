@@ -86,6 +86,10 @@ pub enum Action {
     RemoveLabel {
         label: String,
     },
+    /// Moves the message to a folder (Gmail: adds the label and takes it out of the inbox).
+    MoveTo {
+        label: String,
+    },
     MarkRead,
     Star,
     /// Colour group: green, blue, red, yellow, purple or gray.
@@ -197,6 +201,8 @@ pub struct MessageFacts {
 pub struct Outcome {
     pub add_labels: Vec<String>,
     pub remove_labels: Vec<String>,
+    /// Folder of the last matching "move" action.
+    pub move_to: Option<String>,
     pub mark_read: bool,
     pub mark_unread: bool,
     pub star: bool,
@@ -282,6 +288,10 @@ fn run<'a>(filters: impl Iterator<Item = &'a Filter>, m: &MessageFacts) -> Outco
                         out.remove_labels.push(label.clone());
                     }
                 }
+                Action::MoveTo { label } if !label.trim().is_empty() => {
+                    out.move_to = Some(label.trim().to_string())
+                }
+                Action::MoveTo { .. } => {}
                 Action::MarkRead => (out.mark_read, out.mark_unread) = (true, false),
                 Action::MarkUnread => (out.mark_read, out.mark_unread) = (false, true),
                 Action::Star => out.star = true,
