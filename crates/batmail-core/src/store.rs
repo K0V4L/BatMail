@@ -180,7 +180,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 16;
+pub(crate) const SCHEMA_VERSION: i64 = 17;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -795,6 +795,13 @@ impl Store {
             )?;
         }
         conn.execute_batch(crate::schedule::SCHEMA)?;
+        // v17: headers for filters. Mail stored earlier has none.
+        let has_headers = conn
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'headers'")?
+            .exists([])?;
+        if !has_headers {
+            conn.execute_batch("ALTER TABLE messages ADD COLUMN headers TEXT NOT NULL DEFAULT ''")?;
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn,
@@ -968,8 +975,8 @@ impl Store {
                 tx.execute(
                     "INSERT INTO messages(account_id, folder_id, uid, gm_msgid, gm_thrid, rfc_message_id,
                         in_reply_to, references_json, subject, from_name, from_email, date_ts, snippet,
-                        body_text, body_html, has_attachments, seen, starred, remote_seen)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?17)",
+                        body_text, body_html, has_attachments, seen, starred, remote_seen, headers)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?17,?19)",
                     params![
                         account_id,
                         folder_id,
@@ -989,6 +996,7 @@ impl Store {
                         msg.has_attachments,
                         meta.seen,
                         meta.starred,
+                        msg.headers,
                     ],
                 )?;
                 let id = tx.last_insert_rowid();
@@ -1871,6 +1879,9 @@ pub struct FilterReport {
     /// Effects (forward, auto-reply, export…) left out: a manual run only changes local state.
     #[serde(default)]
     pub skipped_effects: u32,
+    /// Messages to delete on the server, which the caller does.
+    #[serde(default)]
+    pub to_delete: Vec<i64>,
 }
 
 impl Store {
@@ -1891,7 +1902,10 @@ impl Store {
         filters: &[Filter],
         mode: crate::changes::ServerMode,
     ) -> Result<FilterReport> {
-        crate::sorting::run_manual(self, account_id, filters, mode)
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        crate::sorting::run_manual(self, account_id, filters, mode, now)
     }
 }
 

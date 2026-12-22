@@ -115,15 +115,32 @@ fn resolve_signature(
 
 /// Runs Sorting Office filters over the whole mailbox.
 #[tauri::command]
-fn run_filters(state: State<AppState>, filters: Vec<Filter>) -> CmdResult<FilterReport> {
-    let account_id = acc(&state)?;
-    let mut store = state.store.lock().map_err(err)?;
-    let mode = server_mode(&state.data_dir, &store, account_id);
-    let report = store
-        .run_filters_on(account_id, &filters, mode)
-        .map_err(err)?;
-    push_in_background(&state.data_dir, &store, account_id);
-    Ok(report)
+async fn run_filters(app: tauri::AppHandle, filters: Vec<Filter>) -> CmdResult<FilterReport> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let account_id = acc(&state)?;
+        let report = {
+            let mut store = state.store.lock().map_err(err)?;
+            let mode = server_mode(&state.data_dir, &store, account_id);
+            let report = store
+                .run_filters_on(account_id, &filters, mode)
+                .map_err(err)?;
+            push_in_background(&state.data_dir, &store, account_id);
+            report
+        };
+        delete_filtered(&state, &report.to_delete)?;
+        Ok(report)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// What is wrong with a regular expression of a filter; `None` when it can be used.
+#[tauri::command]
+fn check_pattern(pattern: String) -> Option<String> {
+    batmail_core::filters::pattern(&pattern)
+        .err()
+        .map(|e| e.to_string())
 }
 
 /// Imports an .mbox or .eml file sent as the raw request body (the label comes in the `label` header).
@@ -540,8 +557,8 @@ async fn recover_attachments(app: tauri::AppHandle, message_id: i64) -> CmdResul
 
 /// Prints what the page has put in its print area.
 #[tauri::command]
-fn print_page(window: tauri::WebviewWindow, title: String) -> CmdResult<()> {
-    print::print(&window, title).map_err(err)
+fn print_page(window: tauri::WebviewWindow, title: String, direct: bool) -> CmdResult<()> {
+    print::print(&window, title, direct).map_err(err)
 }
 
 // ---------- message source (F9 in The Bat!) ----------
@@ -972,61 +989,92 @@ async fn delete_messages_on_server(
     app: tauri::AppHandle,
     ids: Vec<i64>,
 ) -> CmdResult<ServerDelete> {
+    tauri::async_runtime::spawn_blocking(move || delete_on_server(&app.state::<AppState>(), &ids))
+        .await
+        .map_err(err)?
+}
+
+fn delete_on_server(state: &AppState, ids: &[i64]) -> CmdResult<ServerDelete> {
     use batmail_core::changes::{ChangeAction, POP3_FOLDER};
     const LOCAL_ONLY: &str =
         "Ta wiadomość nie pochodzi z serwera pocztowego; możesz usunąć ją tylko lokalnie";
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let (kinds, to_trash) = {
-            let mut store = state.store.lock().map_err(err)?;
-            // All or nothing: a message without a server copy stops the deletion before it starts.
-            let mut planned = Vec::with_capacity(ids.len());
-            let mut to_trash = true;
-            let mut kinds = Vec::new();
-            let mine = store.by_account(&ids).map_err(err)?;
-            for (account_id, _) in &mine {
-                kinds.push(server_kind(&state.data_dir, &store, *account_id).ok_or(LOCAL_ONLY)?);
-            }
-            let each = mine
-                .iter()
-                .flat_map(|(account_id, ids)| ids.iter().map(move |id| (*account_id, *id)));
-            for (account_id, id) in each {
-                let loc = store
-                    .message_location(account_id, id)
-                    .map_err(err)?
-                    .ok_or(LOCAL_ONLY)?;
-                // Already in Trash (or POP3): this deletes for good.
-                let in_trash = store
-                    .message_has_label(account_id, id, "TRASH")
-                    .map_err(err)?;
-                let action = if loc.folder == POP3_FOLDER {
-                    ChangeAction::Delete
-                } else {
-                    ChangeAction::Trash
-                };
-                to_trash &= action == ChangeAction::Trash && !in_trash;
-                planned.push((account_id, id, action));
-            }
-            for (account_id, id, action) in planned {
-                store
-                    .queue_server_change(account_id, id, action)
-                    .map_err(err)?;
-                store.delete_local_message(account_id, id).map_err(err)?;
-            }
-            (kinds, to_trash)
-        };
-        let errors: Vec<String> = kinds
+    let (kinds, to_trash) = {
+        let mut store = state.store.lock().map_err(err)?;
+        // All or nothing: a message without a server copy stops the deletion before it starts.
+        let mut planned = Vec::with_capacity(ids.len());
+        let mut to_trash = true;
+        let mut kinds = Vec::new();
+        let mine = store.by_account(ids).map_err(err)?;
+        for (account_id, _) in &mine {
+            kinds.push(server_kind(&state.data_dir, &store, *account_id).ok_or(LOCAL_ONLY)?);
+        }
+        let each = mine
             .iter()
-            .filter_map(|kind| push_now(&state.data_dir, kind).err())
-            .collect();
-        Ok(ServerDelete {
-            done: errors.is_empty(),
-            to_trash,
-            error: errors.join("; "),
-        })
+            .flat_map(|(account_id, ids)| ids.iter().map(move |id| (*account_id, *id)));
+        for (account_id, id) in each {
+            let loc = store
+                .message_location(account_id, id)
+                .map_err(err)?
+                .ok_or(LOCAL_ONLY)?;
+            // Already in Trash (or POP3): this deletes for good.
+            let in_trash = store
+                .message_has_label(account_id, id, "TRASH")
+                .map_err(err)?;
+            let action = if loc.folder == POP3_FOLDER {
+                ChangeAction::Delete
+            } else {
+                ChangeAction::Trash
+            };
+            to_trash &= action == ChangeAction::Trash && !in_trash;
+            planned.push((account_id, id, action));
+        }
+        for (account_id, id, action) in planned {
+            store
+                .queue_server_change(account_id, id, action)
+                .map_err(err)?;
+            store.delete_local_message(account_id, id).map_err(err)?;
+        }
+        (kinds, to_trash)
+    };
+    let errors: Vec<String> = kinds
+        .iter()
+        .filter_map(|kind| push_now(&state.data_dir, kind).err())
+        .collect();
+    Ok(ServerDelete {
+        done: errors.is_empty(),
+        to_trash,
+        error: errors.join("; "),
     })
-    .await
-    .map_err(err)?
+}
+
+/// "Delete from server" of a filter. Messages without a server copy are left alone, and so are
+/// those already in a Trash: deleting them again would be for good. Returns how many went.
+pub(crate) fn delete_filtered(state: &AppState, ids: &[i64]) -> CmdResult<u32> {
+    let wanted: Vec<i64> = {
+        let store = state.store.lock().map_err(err)?;
+        let mut wanted = Vec::new();
+        for (account_id, ids) in store.by_account(ids).map_err(err)? {
+            if server_kind(&state.data_dir, &store, account_id).is_none() {
+                continue;
+            }
+            for id in ids {
+                let on_server = store.message_location(account_id, id).map_err(err)?;
+                if on_server.is_some() && !store.in_trash(account_id, id).map_err(err)? {
+                    wanted.push(id);
+                }
+            }
+        }
+        wanted
+    };
+    if wanted.is_empty() {
+        return Ok(0);
+    }
+    let done = delete_on_server(state, &wanted)?;
+    // Queued changes go out with the next mail check, so a lost connection is not a failure.
+    if !done.error.is_empty() {
+        eprintln!("batmail: filter delete: {}", done.error);
+    }
+    Ok(wanted.len() as u32)
 }
 
 #[tauri::command]
@@ -1835,6 +1883,7 @@ pub fn run() {
             resolve_signature,
             expand_template,
             run_filters,
+            check_pattern,
             sorting_office::filter_event,
             sorting_office::sorting_approved,
             sorting_office::sorting_pick_folder,

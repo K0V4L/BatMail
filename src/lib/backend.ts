@@ -76,8 +76,10 @@ export interface Backend {
   /** Sends the read receipt a message asks for, or (`sender` null) declines it for good. */
   answerReceipt(id: number, sender: { name: string; email: string } | null, subject: string, text: string): Promise<DeliveryResult | null>;
   /** Opens the print dialog; `title` names the job and a saved PDF. */
-  print(title: string): Promise<void>;
+  print(title: string, direct?: boolean): Promise<void>;
   runFilters(filters: unknown[]): Promise<FilterReport>;
+  /** What is wrong with a regular expression; null: nothing. */
+  checkPattern(pattern: string): Promise<string | null>;
   importMail(data: Uint8Array, label: string): Promise<ImportReport>;
   suggestContacts(prefix: string, exclude: string[]): Promise<Contact[]>;
   listContacts(): Promise<SavedContact[]>;
@@ -132,13 +134,14 @@ const tauriBackend: Backend = {
   messageSource: (id) => invoke("message_source", { id }),
   redirect: (id, to, sender) => invoke("redirect_message", { id, to, sender }),
   answerReceipt: (id, sender, subject, text) => invoke("answer_receipt", { id, sender, subject, text }),
-  print: (title) => invoke("print_page", { title }),
+  print: (title, direct = false) => invoke("print_page", { title, direct }),
   listDrafts: async () => (await invoke<Parameters<typeof parseDraft>[0][]>("list_drafts")).map(parseDraft),
   saveDraft: (id, payload, files) => invoke("save_draft", { id, payloadJson: JSON.stringify(payload), filesJson: files && JSON.stringify(files) }),
   draftFiles: async (id) => JSON.parse(await invoke<string>("draft_files", { id })) as EncodedFile[],
   deleteDraft: (id) => invoke("delete_draft", { id }),
   outbox: () => invoke("outbox"),
   runFilters: (filters) => invoke("run_filters", { filters }),
+  checkPattern: (pattern) => invoke("check_pattern", { pattern }),
   // A raw body avoids JSON-encoding megabytes of mbox; the label travels in a header.
   importMail: (data, label) => invoke("import_mail", data, { headers: { label: encodeURIComponent(label) } }),
   suggestContacts: (prefix, exclude) => invoke("suggest_contacts", { prefix, exclude }),

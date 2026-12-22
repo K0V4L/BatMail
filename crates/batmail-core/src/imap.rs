@@ -1236,9 +1236,10 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
                 None => Err(err("na serwerze nie ma folderu Kosz")),
             },
             ChangeAction::Delete => self.expunge_uids(&set),
-            ChangeAction::Label | ChangeAction::Unlabel | ChangeAction::Move => {
-                Err(err("this change needs a label"))
-            }
+            ChangeAction::Label
+            | ChangeAction::Unlabel
+            | ChangeAction::Move
+            | ChangeAction::Copy => Err(err("this change needs a label")),
         }
     }
 
@@ -1290,6 +1291,24 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
             uidvalidity: copied.0,
             uids: copied.1,
         })
+    }
+
+    fn copy_to(&mut self, folder: &str, label: &str, uids: &[u32]) -> Result<()> {
+        if self.standard_selected {
+            return Err(err(
+                "unconditional writes are unavailable for standard IMAP",
+            ));
+        }
+        if uids.is_empty() || uids.contains(&0) {
+            return Err(err("invalid UID"));
+        }
+        let target = self.ensure_label_folder(label)?;
+        if target == folder {
+            return Ok(());
+        }
+        self.ensure_selected(folder)?;
+        self.command(&format!("UID COPY {} {}", uid_set(uids), quote(&target)))
+            .map(|_| ())
     }
 
     fn fetch_state(&mut self, folder: &str, up_to_uid: u32) -> Result<Vec<GmailMeta>> {

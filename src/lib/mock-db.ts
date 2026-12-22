@@ -399,5 +399,8 @@ export const mockBackend = {
     for (const g of groups) g.members = g.members.filter((m) => m !== id);
   },
   async importMail(): Promise<never> { throw new Error(t("be.onlyAppImport")); },
+  async checkPattern(pattern: string): Promise<string | null> {
+    try { new RegExp(pattern); return null; } catch (e) { return String(e instanceof Error ? e.message : e); }
+  },
   async runFilters(): Promise<never> { throw new Error(t("be.onlyAppFilters")); },
 };

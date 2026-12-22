@@ -10,7 +10,7 @@ import { chooseTemplate, quickTemplateAt, quickTemplateMap, type TemplateSource 
 import { DEMO_EMAIL, identityLabel, pruneDemoIdentities } from "./lib/demo-identities";
 import { aliasId, domainOf, parsePort, hostForProtocol, portForSecurity, summarize, type Incoming, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
 import { applyRestoredSettings, backupFileName, collectSettings } from "./lib/backup";
-import { mountFilterEditor, newFilter } from "./filter-editor";
+import { deletes, mountFilterEditor, newFilter } from "./filter-editor";
 import { SafeHtml, html } from "./lib/html";
 
 const TRASH_SVG = new SafeHtml('<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>');
@@ -1261,8 +1261,9 @@ const headerFields = (m: StoredMessage): [string, string][] => [
 const MAX_PRINTED = 100;
 
 /** Prints the selected messages as the reader shows them (HTML or text, the same images). */
-async function printMessages(): Promise<void> {
-  const ids = selectedIds();
+/** Prints the selected messages, or those a filter chose, then without asking. */
+async function printMessages(filtered?: number[]): Promise<void> {
+  const ids = filtered ?? selectedIds();
   if (!ids.length) return;
   if (ids.length > MAX_PRINTED) { listStatus(t("pr.tooMany", { n: MAX_PRINTED })); return; }
   try {
@@ -1285,7 +1286,7 @@ async function printMessages(): Promise<void> {
     const area = $("print-area");
     layOut(area, pages);
     await imagesReady(area);
-    await backend.print(pages.length === 1 ? pages[0].subject || t("comp.noSubject") : t("pr.many", { n: pages.length }));
+    await backend.print(pages.length === 1 ? pages[0].subject || t("comp.noSubject") : t("pr.many", { n: pages.length }), !!filtered);
   } catch (e) { listStatus(t("pr.failed", { e: errorText(e) })); }
 }
 
@@ -2772,6 +2773,7 @@ const filterEditor = mountFilterEditor($("filter-list"), () => (config.filters ?
   $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
 }, {
   approved: () => approvedPaths,
+  checkPattern: (p) => backend.checkPattern(p),
   pickFolder: async () => { const p = await sortingOffice.pickFolder(); await refreshApproved(); return p; },
   pickProgram: async () => { const p = await sortingOffice.pickProgram(); await refreshApproved(); return p; },
 });
@@ -2790,7 +2792,7 @@ function sortingSeq(event: FilterCategory, ids: number[]): Promise<EventReport |
 }
 
 function describeEvent(r: EventReport): string {
-  return r.errors.length ? t("so.errors", { errors: r.errors.join("; ") }) : t("so.report", { changed: r.changed, sent: r.sent, files: r.files, programs: r.programs, captured: r.captured, skipped: r.skipped });
+  return r.errors.length ? t("so.errors", { errors: r.errors.join("; ") }) : t("so.report", { changed: r.changed, sent: r.sent, files: r.files, programs: r.programs, captured: r.captured, deleted: r.deleted, printed: r.print.length, skipped: r.skipped });
 }
 
 /** Runs the filters of `event`; says what happened only when something did. */
@@ -2798,9 +2800,10 @@ async function sortingEvent(event: FilterCategory, ids: number[] = []): Promise<
   try {
     const r = await sortingSeq(event, ids);
     if (!r) return null;
-    const acted = r.changed + r.sent + r.files + r.programs + r.captured + r.skipped > 0;
+    const acted = r.changed + r.sent + r.files + r.programs + r.captured + r.deleted + r.print.length + r.skipped > 0;
     if (r.errors.length || acted) mailStatus(describeEvent(r), r.errors.length > 0);
-    if (r.changed > 0) await Promise.all([renderFolders(), refreshList()]);
+    if (r.print.length) await printMessages(r.print);
+    if (r.changed + r.deleted > 0) await Promise.all([renderFolders(), refreshList()]);
     return r;
   } catch (e) {
     mailStatus(t("so.errors", { errors: String(e instanceof Error ? e.message : e) }), true);
@@ -2971,6 +2974,8 @@ $("btn-run-filters").addEventListener("click", () => {
   void (async () => {
     const out = $("filters-result");
     if ((await backend.folderMode()) !== "local" && !window.confirm(t("rules.confirmServer"))) return;
+    const deleting = (config.filters ?? []).filter((f) => deletes(f as FilterDef)).map((f) => (f as FilterDef).name || (f as FilterDef).id);
+    if (deleting.length && !window.confirm(t("rules.confirmDelete", { names: deleting.join(", ") }))) return;
     try {
       const r = await backend.runFilters(config.filters ?? []);
       out.textContent = r.skipped_effects
