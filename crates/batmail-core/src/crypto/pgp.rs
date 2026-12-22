@@ -510,14 +510,17 @@ pub fn verify_detached(
 }
 
 /// Text of an inline `-----BEGIN PGP SIGNED MESSAGE-----` block and its signature check.
+/// Checks the first cleartext-signed block in `text`. Returns only the signed text (what the
+/// signature covers), the report, and whether `text` had anything else around the block.
 pub fn verify_cleartext(
     text: &str,
     keys: &[&SignedPublicKey],
-) -> Option<(String, SignatureReport)> {
+) -> Option<(String, SignatureReport, bool)> {
     let start = text.find("-----BEGIN PGP SIGNED MESSAGE-----")?;
     let end_marker = "-----END PGP SIGNATURE-----";
     let end = text[start..].find(end_marker)? + start + end_marker.len();
     let block = &text[start..end];
+    let outside = super::has_text_outside(text, start, end);
     let (msg, _) = match CleartextSignedMessage::from_string(block) {
         Ok(m) => m,
         Err(e) => {
@@ -528,6 +531,7 @@ pub fn verify_cleartext(
                     detail: format!("nie można odczytać podpisu: {e}"),
                     ..Default::default()
                 },
+                false,
             ))
         }
     };
@@ -540,8 +544,9 @@ pub fn verify_cleartext(
                 .iter()
                 .any(|s| msg.verify(&s.key).is_ok())
     });
-    let shown = format!("{}{}{}", &text[..start], msg.text(), &text[end..]);
-    Some((shown, report))
+    // Text around the block is not covered by the signature: anyone could have added it to a
+    // copy of a signed message, so it is never shown as if it were signed.
+    Some((msg.text().to_string(), report, outside))
 }
 
 pub enum Decrypted {

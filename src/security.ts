@@ -26,6 +26,8 @@ export interface Opened {
   kind: string; encrypted: boolean; decrypted: boolean; signatures: SignatureReport[];
   needs_passphrase: NeedsPassphrase | null; error: string; body_text: string | null; body_html: string | null;
   attachments: OpenedAttachment[]; collected: number;
+  /** Inline PGP had text outside the protected block; it is left out of body_text. */
+  unprotected_text?: boolean;
 }
 interface ImportReport { added: number; updated: number; keys: string[] }
 interface ImportOutcome { needs: "password" | "new_password" | null; report: ImportReport | null }
@@ -281,6 +283,7 @@ function renderBar(): void {
     const { tone, text } = sigLine(s);
     row(tone, text, s.status === "unknown_key" ? html`<button data-sec-import class="att-tool">${t("sec.importKey")}</button>` : "");
   }
+  if (o.unprotected_text) row("warn", t("sec.unprotected"));
   if (o.error) row("bad", t("sec.error", { e: o.error }));
   if (o.collected) row("info", t("sec.collected"));
   if (o.attachments.length) {

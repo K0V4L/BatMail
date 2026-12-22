@@ -10,7 +10,7 @@ import { applyGroup, contactLabel, emptyDetails, groupAddresses, initials as con
 import { chooseTemplate, quickTemplateAt, quickTemplateMap, type TemplateSource } from "./lib/template-choice";
 import { DEMO_EMAIL, identityLabel, pruneDemoIdentities } from "./lib/demo-identities";
 import { aliasId, domainOf, parsePort, hostForProtocol, portForSecurity, summarize, type Incoming, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
-import { applySettings, backupFileName, collectSettings } from "./lib/backup";
+import { applyRestoredSettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountFilterEditor, newFilter } from "./filter-editor";
 import { SafeHtml, html } from "./lib/html";
 
@@ -2127,8 +2127,8 @@ async function restoreBackup(): Promise<void> {
     if (!window.confirm(t("bk.confirm", { date, version: info.app_version || "?", accounts: info.accounts, messages: info.messages, contacts: info.contacts }))) return;
     backupStatus(t("bk.restoring"));
     const restored = await backups.restore(picked.path, password);
-    applySettings(localStorage, restored.ui_settings);
-    alert(t("bk.restored"));
+    const { disabled } = applyRestoredSettings(localStorage, restored.ui_settings);
+    alert(t("bk.restored") + (disabled.length ? "\n\n" + t("bk.filtersOff", { names: disabled.join(", ") }) : ""));
     // Settings are read at start-up, so the window starts afresh on the restored data.
     location.reload();
   } catch (e) {

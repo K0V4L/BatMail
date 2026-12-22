@@ -677,6 +677,10 @@ pub struct Opened {
     pub body_text: Option<String>,
     pub body_html: Option<String>,
     pub attachments: Vec<OpenedAttachment>,
+    /// Inline PGP: the message had text outside the encrypted or signed block. That text is not
+    /// protected (anyone could have added it around a copied block), so it is left out of
+    /// `body_text` and the reader says so.
+    pub unprotected_text: bool,
     /// S/MIME certificates from valid signatures (to collect into the store).
     #[serde(skip)]
     pub collected: Vec<openssl::x509::X509>,
@@ -931,8 +935,12 @@ fn open_inline(raw: &[u8], ctx: &Ctx, out: &mut Opened) {
         let block = text[a..b + end.len()].to_string();
         match decrypt_pgp(block.as_bytes(), ctx, out) {
             Ok(Some(plain)) => {
-                let plain = String::from_utf8_lossy(&plain).replace("\r\n", "\n");
-                text = format!("{}{}{}", &text[..a], plain, &text[b + end.len()..]);
+                // Only the decrypted block is shown: text around it was not encrypted, so it may
+                // come from whoever pasted a copied block into their own message.
+                if has_text_outside(&text, a, b + end.len()) {
+                    out.unprotected_text = true;
+                }
+                text = String::from_utf8_lossy(&plain).replace("\r\n", "\n");
                 out.body_text = Some(text.clone());
             }
             Ok(None) => return,
@@ -942,11 +950,21 @@ fn open_inline(raw: &[u8], ctx: &Ctx, out: &mut Opened) {
             }
         }
     }
-    if let Some((shown, mut report)) = pgp::verify_cleartext(&text, &ctx.keyring.pgp_publics()) {
+    if let Some((shown, mut report, outside)) =
+        pgp::verify_cleartext(&text, &ctx.keyring.pgp_publics())
+    {
+        if outside {
+            out.unprotected_text = true;
+        }
         report.kind = "pgp".into();
         out.signatures.push(report);
         out.body_text = Some(shown);
     }
+}
+
+/// True when `text` has anything but white space before `start` or after `end`.
+pub(crate) fn has_text_outside(text: &str, start: usize, end: usize) -> bool {
+    !text[..start].trim().is_empty() || !text[end..].trim().is_empty()
 }
 
 #[cfg(test)]
