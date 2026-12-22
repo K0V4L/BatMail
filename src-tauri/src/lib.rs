@@ -29,6 +29,9 @@ struct AppState {
     account_id: Mutex<i64>,
     data_dir: std::path::PathBuf,
     secrets: security::Secrets,
+    /// The backup file the user last chose in the open dialog. Only that file can be inspected
+    /// or restored, so the web view cannot point a restore at any other path on the disk.
+    picked_backup: Mutex<Option<std::path::PathBuf>>,
 }
 
 fn acc(state: &State<AppState>) -> CmdResult<i64> {
@@ -911,6 +914,7 @@ async fn pick_backup(app: tauri::AppHandle) -> CmdResult<Option<PickedBackup>> {
             return Ok(None);
         };
         let path = path.into_path().map_err(err)?;
+        *app.state::<AppState>().picked_backup.lock().map_err(err)? = Some(path.clone());
         let encrypted = backup::needs_password(&path).map_err(err)?;
         let info = if encrypted {
             None
@@ -927,11 +931,24 @@ async fn pick_backup(app: tauri::AppHandle) -> CmdResult<Option<PickedBackup>> {
     .map_err(err)?
 }
 
+/// The backup chosen in the dialog, if `path` names it (see [`AppState::picked_backup`]).
+fn picked_backup(state: &AppState, path: &str) -> CmdResult<std::path::PathBuf> {
+    let picked = state.picked_backup.lock().map_err(err)?.clone();
+    picked
+        .filter(|p| p.display().to_string() == path)
+        .ok_or_else(|| "Wybierz plik kopii zapasowej ponownie".to_string())
+}
+
 /// Opens a password-protected backup with the password and says what it holds.
 #[tauri::command]
-async fn inspect_backup(path: String, password: String) -> CmdResult<BackupInfo> {
+async fn inspect_backup(
+    app: tauri::AppHandle,
+    path: String,
+    password: String,
+) -> CmdResult<BackupInfo> {
     tauri::async_runtime::spawn_blocking(move || {
-        backup::inspect(std::path::Path::new(&path), Some(&password)).map_err(err)
+        let path = picked_backup(&app.state::<AppState>(), &path)?;
+        backup::inspect(&path, Some(&password)).map_err(err)
     })
     .await
     .map_err(err)?
@@ -954,11 +971,11 @@ async fn restore_backup(
         // No background sync may have the file open while it is replaced (and re-encrypted).
         let _sync = gmail::lock_sync()?;
         let state = app.state::<AppState>();
+        let path = picked_backup(&state, &path)?;
         let live = db_path(&state.data_dir);
         let staging = state.data_dir.join("batmail.restore.sqlite");
         let (_, extras) =
-            backup::prepare_restore(std::path::Path::new(&path), &staging, password.as_deref())
-                .map_err(err)?;
+            backup::prepare_restore(&path, &staging, password.as_deref()).map_err(err)?;
         let mut store = state.store.lock().map_err(err)?;
         let was_encrypted = store.is_encrypted();
         // Close the live database so its WAL is folded back in before the file is moved.
@@ -1017,31 +1034,62 @@ fn open_in_browser(url: &str) -> CmdResult<()> {
         .map_err(err)
 }
 
+/// What happens when something asks to navigate the main window.
+#[derive(Debug, PartialEq, Eq)]
+enum Navigation {
+    /// BatMail's own pages (and the frames it builds itself).
+    App,
+    /// A web link from a message: opened in the default browser, the window stays.
+    Browser,
+    /// mailto: goes to the composer.
+    Mailto,
+    Refuse,
+}
+
+/// The origin BatMail is served from. On macOS and Linux that is `tauri://localhost`; only on
+/// Windows and Android the app lives at `http://tauri.localhost`. Elsewhere such an address in a
+/// message is just a web link: treating it as the app let one click replace the whole window.
+const APP_ON_HTTP_LOCALHOST: bool = cfg!(any(windows, target_os = "android"));
+
+fn classify_navigation(url: &tauri::Url) -> Navigation {
+    match url.scheme() {
+        "tauri" if url.host_str() == Some("localhost") => Navigation::App,
+        // about:srcdoc / about:blank (the reader's frames) and blob: (previews) are built by the
+        // app; a message cannot link to them (its links are limited to http, https and mailto).
+        "about" | "blob" => Navigation::App,
+        "http" | "https" if APP_ON_HTTP_LOCALHOST && url.host_str() == Some("tauri.localhost") => {
+            Navigation::App
+        }
+        // `npm run dev` (debug builds only): the Vite server from tauri.conf.json devUrl.
+        "http"
+            if cfg!(debug_assertions)
+                && url.host_str() == Some("localhost")
+                && url.port() == Some(1420) =>
+        {
+            Navigation::App
+        }
+        "http" | "https" => Navigation::Browser,
+        "mailto" => Navigation::Mailto,
+        _ => Navigation::Refuse,
+    }
+}
+
 /// The window only ever shows BatMail itself. A link clicked in a message targets the whole window
 /// (`target="_top"`, allowed only on a click); that navigation is stopped here and the link goes
 /// to the default browser (http/https) or to the composer (mailto:). Anything else is refused.
 fn allow_navigation(app: &tauri::AppHandle, url: &tauri::Url) -> bool {
     use tauri::Emitter;
-    match url.scheme() {
-        "tauri" | "asset" | "ipc" | "about" | "blob" => true,
-        "http" | "https"
-            if matches!(
-                url.host_str(),
-                Some("tauri.localhost" | "ipc.localhost" | "asset.localhost")
-            ) || (cfg!(debug_assertions)
-                && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))) =>
-        {
-            true
-        }
-        "http" | "https" => {
+    match classify_navigation(url) {
+        Navigation::App => true,
+        Navigation::Browser => {
             let _ = open_in_browser(url.as_str());
             false
         }
-        "mailto" => {
+        Navigation::Mailto => {
             let _ = app.emit("mailto", url.as_str());
             false
         }
-        _ => false,
+        Navigation::Refuse => false,
     }
 }
 
@@ -1122,6 +1170,7 @@ pub fn run() {
                 account_id: Mutex::new(account_id),
                 data_dir: dir,
                 secrets: Default::default(),
+                picked_backup: Mutex::new(None),
             });
             // The main window is built here (not from the config alone) to guard navigation.
             let config = app
@@ -1228,7 +1277,39 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{percent_decode, write_attachment};
+    use super::{
+        classify_navigation, percent_decode, write_attachment, Navigation, APP_ON_HTTP_LOCALHOST,
+    };
+
+    /// Audit 2026-12-22: a message link to one of the app's *.localhost names used to navigate
+    /// the main window away from BatMail (tests/e2e/audit_navigation_e2e.py shows it live).
+    #[test]
+    fn message_links_never_take_over_the_window() {
+        let nav = |u: &str| classify_navigation(&tauri::Url::parse(u).unwrap());
+        assert_eq!(nav("tauri://localhost/"), Navigation::App);
+        assert_eq!(nav("tauri://localhost/index.html#x"), Navigation::App);
+        assert_eq!(nav("about:srcdoc"), Navigation::App);
+        assert_eq!(nav("mailto:a@example.com"), Navigation::Mailto);
+        assert_eq!(nav("https://example.com/x"), Navigation::Browser);
+        if !APP_ON_HTTP_LOCALHOST {
+            for u in [
+                "http://tauri.localhost/",
+                "https://tauri.localhost/",
+                "http://ipc.localhost/",
+                "http://asset.localhost/x",
+            ] {
+                assert_eq!(nav(u), Navigation::Browser, "{u}");
+            }
+        }
+        assert_eq!(nav("http://localhost:8080/"), Navigation::Browser);
+        assert_eq!(nav("http://127.0.0.1/"), Navigation::Browser);
+        assert_eq!(nav("tauri://evil.example/"), Navigation::Refuse);
+        assert_eq!(nav("ipc://localhost/x"), Navigation::Refuse);
+        assert_eq!(nav("asset://localhost/etc/passwd"), Navigation::Refuse);
+        assert_eq!(nav("file:///etc/passwd"), Navigation::Refuse);
+        assert_eq!(nav("javascript:alert(1)"), Navigation::Refuse);
+        assert_eq!(nav("data:text/html,hi"), Navigation::Refuse);
+    }
 
     #[test]
     fn decodes_labels() {

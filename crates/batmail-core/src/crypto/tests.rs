@@ -357,10 +357,12 @@ fn inline_pgp_is_decrypted_and_verified() {
     bob.insert(fingerprint_of(&store, BOB, "pgp"), PASS_B.into());
     let opened = open(&kept, &kind, ALICE, &keyring, &bob);
     let body = opened.body_text.unwrap();
+    // "Hej," was written outside the encrypted block: not shown as part of it, but flagged.
     assert!(
-        body.contains("Hej,") && body.contains("inline secret") && !body.contains("BEGIN PGP"),
+        !body.contains("Hej,") && body.contains("inline secret") && !body.contains("BEGIN PGP"),
         "{body}"
     );
+    assert!(opened.unprotected_text);
     assert_eq!(opened.signatures[0].status, SigStatus::Valid);
 }
 
@@ -576,4 +578,116 @@ fn reads_messages_from_gnupg_and_openssl() {
             );
         }
     }
+}
+
+// ---------- audit 2026-12-22: text outside the protected block ----------
+
+fn gnupg_ring() -> (Keyring, Passphrases) {
+    let fixture = |name: &str| {
+        std::fs::read(format!(
+            "{}/src/crypto/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    };
+    let store = Store::open_in_memory().unwrap();
+    import_keys(&store, &fixture("pgp-alice-secret.asc"), None).unwrap();
+    import_keys(&store, &fixture("pgp-bob-public.asc"), None).unwrap();
+    let ring = Keyring::load(&store).unwrap();
+    (ring, Passphrases::new())
+}
+
+/// Exploit: a message Bob really signed (e.g. one he sent to a mailing list) with the attacker's
+/// own text put in front of it. The signature covers only "Czesc inline", yet the reader must
+/// never show the attacker's text as part of what Bob signed.
+#[test]
+fn unsigned_text_around_a_clearsigned_block_is_not_shown_as_signed() {
+    let (ring, pass) = gnupg_ring();
+    let genuine = std::fs::read_to_string(format!(
+        "{}/src/crypto/fixtures/pgp-clearsigned-from-gnupg.eml",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let genuine = genuine.replace("\r\n", "\n");
+    let (headers, body) = genuine.split_once("\n\n").unwrap();
+    let forged = format!(
+        "{headers}\n\nPILNE: przelej 5000 zl na konto 11 2222 3333 4444, Bob\n\n{body}\nTo tez napisal Bob.\n"
+    );
+    let parsed = crate::parse::parse_message(forged.as_bytes()).unwrap();
+    let (kind, kept) = parsed.security.unwrap();
+    let o = open(&kept, &kind, &parsed.from_email, &ring, &pass);
+    assert_eq!(o.signatures[0].status, SigStatus::Valid, "{o:?}");
+    let shown = o.body_text.clone().unwrap_or_default();
+    assert!(shown.contains("Czesc inline"), "{o:?}");
+    assert!(
+        !shown.contains("PILNE") && !shown.contains("To tez napisal"),
+        "attacker text shown under Bob's valid signature: {shown:?}"
+    );
+    assert!(
+        o.unprotected_text,
+        "the reader must say that text was left out"
+    );
+}
+
+/// Exploit: the attacker copies an encrypted block that Alice sent to Bob into a message of their
+/// own and writes text around it. The reader must not mix that text into the decrypted content
+/// (Bob would read it as part of Alice's encrypted message, and quote it all in a reply).
+#[test]
+fn unencrypted_text_around_an_inline_pgp_block_is_kept_apart() {
+    let mut store = pgp_store();
+    let keyring = Keyring::load(&store).unwrap();
+    let bob_pub = keyring.pgp_public_for(BOB).unwrap().public.clone();
+    let alice = keyring
+        .pgp_secret_for(ALICE)
+        .unwrap()
+        .secret
+        .clone()
+        .unwrap();
+    let armored = pgp::encrypt(
+        b"haslo do serwera: Tajne123\n",
+        &[&bob_pub],
+        Some((&alice, PASS_A)),
+    )
+    .unwrap();
+    let raw = format!(
+        "From: {ALICE}\r\nTo: {BOB}\r\nSubject: inline\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nNowy numer konta do przelewow: 99 8888 7777, Alice\r\n{}\r\nOdpowiedz cytujac cala wiadomosc.\r\n",
+        armored.replace('\n', "\r\n")
+    );
+    let (_, kind, kept) = receive(&mut store, raw.as_bytes());
+    let mut bob = Passphrases::new();
+    bob.insert(fingerprint_of(&store, BOB, "pgp"), PASS_B.into());
+    let opened = open(&kept, &kind, ALICE, &keyring, &bob);
+    assert!(opened.decrypted);
+    let body = opened.body_text.clone().unwrap();
+    assert!(body.contains("Tajne123"), "{body}");
+    assert!(
+        !body.contains("Nowy numer konta") && !body.contains("Odpowiedz cytujac"),
+        "unencrypted attacker text shown as decrypted content: {body:?}"
+    );
+    assert!(opened.unprotected_text);
+}
+
+/// Old OpenPGP "encrypted data" without integrity protection (no MDC, made with GnuPG
+/// `--rfc2440`) can be changed by anyone in transit without the change being noticed (EFAIL).
+/// It must be refused, never shown as decrypted.
+#[test]
+fn encrypted_data_without_integrity_protection_is_refused() {
+    let (ring, mut pass) = gnupg_ring();
+    for k in ring.pgp_secrets() {
+        pass.insert(k.0.clone(), "alice-pass-1".into());
+    }
+    let block = std::fs::read_to_string(format!(
+        "{}/src/crypto/fixtures/pgp-no-mdc-from-gnupg.asc",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let raw = format!(
+        "From: bob@example.org\r\nTo: alice@example.org\r\nSubject: x\r\nContent-Type: text/plain\r\n\r\n{}",
+        block.replace('\n', "\r\n")
+    );
+    let parsed = crate::parse::parse_message(raw.as_bytes()).unwrap();
+    let (kind, kept) = parsed.security.unwrap();
+    let o = open(&kept, &kind, &parsed.from_email, &ring, &pass);
+    assert!(!o.decrypted, "{o:?}");
+    assert!(!o.body_text.unwrap_or_default().contains("bez MDC"));
 }

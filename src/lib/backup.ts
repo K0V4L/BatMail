@@ -34,6 +34,36 @@ export function applySettings(storage: KeyValueStore, json: string): number {
   return entries.length;
 }
 
+/** Filter actions that send mail, write files or start programs (see filters.rs). */
+const OUTWARD_ACTIONS = new Set(["forward", "redirect", "auto_reply", "export", "save_attachments", "run_program"]);
+const CONFIG_KEY = "batmail.config";
+
+/**
+ * Restores a backup's settings like `applySettings`, then switches off every Sorting Office
+ * filter that sends mail, writes files or runs a program. A backup file can come from anyone:
+ * restored as it is, a planted "forward everything" filter would quietly send each new message
+ * away. The user turns such filters back on in the filter editor after looking at them.
+ * Returns how many settings were restored and the names of the filters switched off.
+ */
+export function applyRestoredSettings(storage: KeyValueStore, json: string): { applied: number; disabled: string[] } {
+  const applied = applySettings(storage, json);
+  const disabled: string[] = [];
+  const raw = storage.getItem(CONFIG_KEY);
+  if (!raw) return { applied, disabled };
+  let config: { filters?: unknown };
+  try { config = JSON.parse(raw); } catch { return { applied, disabled }; }
+  if (!config || typeof config !== "object" || !Array.isArray(config.filters)) return { applied, disabled };
+  for (const f of config.filters as { id?: unknown; name?: unknown; enabled?: unknown; actions?: unknown }[]) {
+    if (!f || typeof f !== "object" || f.enabled === false) continue;
+    const outward = Array.isArray(f.actions) && f.actions.some((a) => !!a && typeof a === "object" && OUTWARD_ACTIONS.has(String((a as { type?: unknown }).type)));
+    if (!outward) continue;
+    f.enabled = false;
+    disabled.push(String(f.name || f.id || "?"));
+  }
+  if (disabled.length) storage.setItem(CONFIG_KEY, JSON.stringify(config));
+  return { applied, disabled };
+}
+
 export function backupFileName(now: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `BatMail-${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}.${BACKUP_EXTENSION}`;
