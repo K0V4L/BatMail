@@ -1,4 +1,5 @@
 // Drafts: what the composer keeps of an unfinished message.
+import { isQuoteLine } from "./templates";
 import type { ComposeAction, SendDraft } from "./types";
 
 export type EncodedFile = SendDraft["attachments"][number];
@@ -55,7 +56,7 @@ export function draftMatches(d: DraftPayload, query: string): boolean {
 export function withoutSignature(body: string): string {
   const lines = body.split(/\r?\n/);
   const at = lines.reduce((last, l, i) => (/^-- ?$/.test(l) ? i : last), -1);
-  return at < 0 || lines.slice(at).some((l) => l.startsWith(">")) ? body : lines.slice(0, at).join("\n").trimEnd();
+  return at < 0 || lines.slice(at).some(isQuoteLine) ? body : lines.slice(0, at).join("\n").trimEnd();
 }
 
 /** Work on one message, from opening the composer until it is sent or discarded. */

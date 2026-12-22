@@ -191,6 +191,9 @@ export const sortingOffice = {
       : Promise.resolve(null),
   approved: (): Promise<Approved> => (isTauri() ? invoke("sorting_approved") : Promise.resolve({ folders: [], programs: [] })),
   pickFolder: (): Promise<string | null> => (isTauri() ? invoke("sorting_pick_folder") : Promise.reject(new Error(t("be.onlyAppFilters")))),
+  /** A file for %Put, %Cookie or %AttachFile; templates may use only files picked this way. */
+  pickFile: (): Promise<string | null> => (isTauri() ? invoke("template_pick_file") : Promise.reject(new Error(t("be.onlyAppFilters")))),
+  readFile: (path: string): Promise<EncodedFile> => (isTauri() ? invoke("template_read_file", { path }) : Promise.reject(new Error(t("be.onlyAppFilters")))),
   pickProgram: (): Promise<string | null> => (isTauri() ? invoke("sorting_pick_program") : Promise.reject(new Error(t("be.onlyAppFilters")))),
 };
 

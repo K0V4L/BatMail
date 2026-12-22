@@ -10,6 +10,7 @@ import { chooseTemplate, quickTemplateAt, quickTemplateMap, type TemplateSource 
 import { DEMO_EMAIL, identityLabel, pruneDemoIdentities } from "./lib/demo-identities";
 import { aliasId, domainOf, parsePort, hostForProtocol, portForSecurity, summarize, type Incoming, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
 import { applyRestoredSettings, backupFileName, collectSettings } from "./lib/backup";
+import { mountSignatureEditor, mountTemplateEditor } from "./template-editor";
 import { deletes, mountFilterEditor, newFilter } from "./filter-editor";
 import { SafeHtml, html } from "./lib/html";
 
@@ -415,9 +416,17 @@ async function editAsNew(m: StoredMessage): Promise<void> {
 const withPrefix = (prefix: string, subject: string) =>
   new RegExp(`^${prefix}:`, "i").test(subject) ? subject : `${prefix}: ${subject}`;
 
+/** Date and time as The Bat! writes them with %DateEn and %TimeLongEn. */
+const inEnglish = (d: Date) => ({
+  date_en: d.toLocaleDateString("en-US", { dateStyle: "full" }),
+  time_en: d.toLocaleTimeString("en-US").replace(/\s/g, " "),
+});
+
 const nowParts = () => {
   const d = new Date();
   return {
+    ...inEnglish(d),
+    random: Math.floor(Math.random() * 1e9),
     date: d.toLocaleDateString(locale()),
     time: d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }),
   };
@@ -435,6 +444,7 @@ function composeContext(parent: StoredMessage | null): MacroContext {
       subject: parent.subject,
       date: new Date(parent.date_ts * 1000).toLocaleDateString(locale()),
       time: new Date(parent.date_ts * 1000).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }),
+      ...inEnglish(new Date(parent.date_ts * 1000)),
       message_id: parent.rfc_message_id,
       body: decryptedBody(parent.id) ?? parent.body_text,
       to: parent.to.join(", "),
@@ -471,11 +481,29 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
     recipients: splitRecipients(input("comp-to").value),
   });
   $("comp-template-source").textContent = t("comp.templateFrom", { source: templateSourceLabel(source) });
-  const { text, cursor } = await expandTemplate(template, ctx);
+  const { text, cursor, attach } = await expandTemplate(template, ctx);
   setBody(text, richByDefault(), cursor);
   state.pendingCursor = cursor;
   setAction(action);
   openComposer();
+  await attachFromTemplate(attach);
+}
+
+/** Adds the files a template asks for with %AttachFile; says which ones it could not. */
+async function attachFromTemplate(paths: string[]): Promise<void> {
+  if (!paths.length) return;
+  const into = session;
+  const files: File[] = [], refused: string[] = [];
+  for (const path of paths) {
+    try { files.push(decodeFile(await sortingOffice.readFile(path))); } catch { refused.push(path); }
+  }
+  if (session !== into) return; // another message meanwhile
+  if (files.length && withinAttachmentLimit([...state.composeAttachments, ...files])) {
+    state.composeAttachments = [...state.composeAttachments, ...files];
+    renderComposeAttachments();
+    session.filesDirty = true;
+  } else if (files.length) $("comp-status").textContent = t("att.limit");
+  if (refused.length) $("comp-status").textContent = t("te.fileRefused", { files: refused.join(", ") });
 }
 
 /** New message, optionally already addressed (set before the template, so %To macros see it). */
@@ -2777,7 +2805,33 @@ const filterEditor = mountFilterEditor($("filter-list"), () => (config.filters ?
   pickFolder: async () => { const p = await sortingOffice.pickFolder(); await refreshApproved(); return p; },
   pickProgram: async () => { const p = await sortingOffice.pickProgram(); await refreshApproved(); return p; },
 });
-const renderFilterList = () => { filterEditor.render(); renderQuickList(); renderQuickSelect(); };
+const configChanged = () => {
+  saveConfig();
+  $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
+};
+const templateEditor = mountTemplateEditor($("template-editor"), {
+  config: () => config,
+  changed: configChanged,
+  folders: () => folderList,
+  folderName: labelName,
+  askContact: async () => String((await formDialog({ title: t("te.title"), submit: "OK", fields: [{ id: "key", type: "text", label: t("te.askContact"), autofocus: true }] }))?.key ?? ""),
+  pickFile: () => sortingOffice.pickFile(),
+  expand: expandTemplate,
+  sample: () => {
+    const me = Object.values(config.aliases)[0];
+    const d = new Date(Date.now() - 86_400_000);
+    return {
+      original: {
+        from_name: "Anna Nowak", from_addr: "anna@example.com", subject: t("te.sampleSubject"), body: t("te.sampleBody"), to: me?.email ?? "",
+        date: d.toLocaleDateString(locale()), time: d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }), ...inEnglish(d),
+      },
+      from_name: me?.name ?? "", from_addr: me?.email ?? "", to_name: "Anna Nowak", to_addr: "anna@example.com", subject: `Re: ${t("te.sampleSubject")}`,
+      ...nowParts(), quick_templates: quickTemplateMap(config.quick_templates),
+    };
+  },
+});
+const signatureEditor = mountSignatureEditor($("signature-editor"), { config: () => config, changed: () => { configChanged(); void updateComposerPreview(); } });
+const renderFilterList = () => { filterEditor.render(); templateEditor.render(); signatureEditor.render(); renderQuickList(); renderQuickSelect(); };
 void refreshApproved().then(() => { if (state.activeTab === "rules") filterEditor.render(); });
 
 // ----- Sorting Office events (new mail, read, replied) -----
@@ -2860,10 +2914,11 @@ $("btn-quick-new").addEventListener("click", () => {
 
 /** Puts in the expanded Quick Template with the caret at its %Cursor. `back`: characters before the caret that go away (the typed name). */
 async function insertQuickTemplate(q: QuickTemplate, back: number): Promise<void> {
-  const { text, cursor } = await expandTemplate(q.text, composeContext(state.parent));
+  const { text, cursor, attach } = await expandTemplate(q.text, composeContext(state.parent));
   const clean = text.split(SIGNATURE_MARKER).join("");
   insertText(clean, back, cursor);
   draftEdited();
+  await attachFromTemplate(attach);
 }
 $<HTMLSelectElement>("comp-quick").addEventListener("change", (e) => {
   const sel = e.target as HTMLSelectElement;

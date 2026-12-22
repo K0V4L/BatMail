@@ -7,8 +7,9 @@
 //! cannot write to new places or start anything until the user approves the folder or program.
 
 use crate::{err, gmail, AppState, CmdResult};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use batmail_core::{
-    attachments::{safe_filename, unique_name},
+    attachments::{safe_filename, unique_name, MAX_ATTACHMENT_BYTES},
     filters::{Action, Category, Filter},
     sorting::{self, PendingEffect, Sender},
     store::Store,
@@ -24,6 +25,9 @@ pub struct Approved {
     pub folders: Vec<String>,
     #[serde(default)]
     pub programs: Vec<String>,
+    /// Files that templates may insert (`%Put`, `%Cookie`) or attach (`%AttachFile`).
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 fn approved_path(dir: &Path) -> PathBuf {
@@ -37,14 +41,11 @@ pub fn load_approved(dir: &Path) -> Approved {
         .unwrap_or_default()
 }
 
-fn approve(dir: &Path, folder: Option<String>, program: Option<String>) -> CmdResult<()> {
+fn approve(dir: &Path, list: fn(&mut Approved) -> &mut Vec<String>, item: String) -> CmdResult<()> {
     let mut a = load_approved(dir);
-    for (list, item) in [(&mut a.folders, folder), (&mut a.programs, program)] {
-        if let Some(item) = item {
-            if !list.contains(&item) {
-                list.push(item);
-            }
-        }
+    let items = list(&mut a);
+    if !items.contains(&item) {
+        items.push(item);
     }
     let json = serde_json::to_vec_pretty(&a).map_err(err)?;
     gmail::write_private(&approved_path(dir), &json)
@@ -70,8 +71,8 @@ pub async fn sorting_pick_folder(app: tauri::AppHandle) -> CmdResult<Option<Stri
             .into_owned();
         approve(
             &app.state::<AppState>().data_dir,
-            Some(folder.clone()),
-            None,
+            |a| &mut a.folders,
+            folder.clone(),
         )?;
         Ok(Some(folder))
     })
@@ -108,11 +109,94 @@ pub async fn sorting_pick_program(app: tauri::AppHandle) -> CmdResult<Option<Str
         if !yes {
             return Ok(None);
         }
-        approve(&app.state::<AppState>().data_dir, None, Some(path.clone()))?;
+        approve(
+            &app.state::<AppState>().data_dir,
+            |a| &mut a.programs,
+            path.clone(),
+        )?;
         Ok(Some(path))
     })
     .await
     .map_err(err)?
+}
+
+/// Asks for a file that templates may insert or attach. Templates come with backups and pasted
+/// JSON, so without this list one of them could put any file of this Mac into a message.
+#[tauri::command]
+pub async fn template_pick_file(app: tauri::AppHandle) -> CmdResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(file) = app.dialog().file().blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = file
+            .into_path()
+            .map_err(err)?
+            .to_string_lossy()
+            .into_owned();
+        approve(
+            &app.state::<AppState>().data_dir,
+            |a| &mut a.files,
+            path.clone(),
+        )?;
+        Ok(Some(path))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// A file for the composer, in the form in which it sends attachments.
+#[derive(Debug, Serialize)]
+pub struct TemplateFile {
+    filename: String,
+    content_type: String,
+    content_base64: String,
+}
+
+/// An approved file, for `%AttachFile`.
+#[tauri::command]
+pub async fn template_read_file(app: tauri::AppHandle, path: String) -> CmdResult<TemplateFile> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if !load_approved(&state.data_dir).files.contains(&path) {
+            return Err("Plik nie jest zatwierdzony".into());
+        }
+        let file = Path::new(&path);
+        if file.metadata().map_err(err)?.len() > MAX_ATTACHMENT_BYTES as u64 {
+            return Err("Plik jest za duży".into());
+        }
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        Ok(TemplateFile {
+            filename: name.into_owned(),
+            content_type: "application/octet-stream".into(),
+            content_base64: STANDARD.encode(std::fs::read(file).map_err(err)?),
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Longest text file that a template may insert.
+const MAX_TEMPLATE_TEXT: u64 = 256 * 1024;
+
+/// Texts of the approved files that `texts` (a template and the Quick Templates) name.
+pub fn template_files<'a>(
+    dir: &Path,
+    texts: impl Iterator<Item = &'a String> + Clone,
+) -> std::collections::BTreeMap<String, String> {
+    load_approved(dir)
+        .files
+        .into_iter()
+        .filter(|path| texts.clone().any(|t| t.contains(path.as_str())))
+        .filter(|path| {
+            Path::new(path)
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= MAX_TEMPLATE_TEXT)
+        })
+        .filter_map(|path| {
+            let text = String::from_utf8(std::fs::read(&path).ok()?).ok()?;
+            Some((path, text))
+        })
+        .collect()
 }
 
 /// What an event did, for the status line.
@@ -380,8 +464,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("batmail-so-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(load_approved(&dir), Approved::default());
-        approve(&dir, Some("/tmp/a".into()), None).unwrap();
-        approve(&dir, Some("/tmp/a".into()), Some("/usr/bin/true".into())).unwrap();
+        for _ in 0..2 {
+            approve(&dir, |a| &mut a.folders, "/tmp/a".into()).unwrap();
+        }
+        approve(&dir, |a| &mut a.programs, "/usr/bin/true".into()).unwrap();
         let a = load_approved(&dir);
         assert_eq!(a.folders, vec!["/tmp/a"]);
         assert_eq!(a.programs, vec!["/usr/bin/true"]);

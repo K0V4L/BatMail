@@ -108,5 +108,130 @@
     },
     "expected_text": "xab-c||ooooo",
     "expected_cursor": 3
+  },
+  {
+    "name": "quote style with initials",
+    "template": "%QuoteStyle=\"%OInitials>\"%Quotes",
+    "context": {
+      "original": {
+        "from_name": "Anna Nowak",
+        "from_addr": "anna@klient.pl",
+        "body": "Cześć\n\n> stare\nJK> dawne",
+        "date_en": "Friday, December 18, 2026",
+        "time_en": "2:20:00 PM"
+      }
+    },
+    "expected_text": "AN> Cześć\nAN>\n>> stare\nJK>> dawne",
+    "expected_cursor": null
+  },
+  {
+    "name": "quote style without an angle bracket",
+    "template": "%QuoteStyle=\"|\"%Quotes",
+    "context": {
+      "original": {
+        "from_name": "Anna Nowak",
+        "from_addr": "anna@klient.pl",
+        "body": "Cześć\n\n> stare\nJK> dawne",
+        "date_en": "Friday, December 18, 2026",
+        "time_en": "2:20:00 PM"
+      }
+    },
+    "expected_text": "| Cześć\n|\n| > stare\n| JK> dawne",
+    "expected_cursor": null
+  },
+  {
+    "name": "English dates",
+    "template": "On %ODateEn, %OTimeLongEn you wrote. %DateEn",
+    "context": {
+      "original": {
+        "from_name": "Anna Nowak",
+        "from_addr": "anna@klient.pl",
+        "body": "Cześć\n\n> stare\nJK> dawne",
+        "date_en": "Friday, December 18, 2026",
+        "time_en": "2:20:00 PM"
+      },
+      "date_en": "Monday, December 21, 2026"
+    },
+    "expected_text": "On Friday, December 18, 2026, 2:20:00 PM you wrote. Monday, December 21, 2026",
+    "expected_cursor": null
+  },
+  {
+    "name": "condition, equal ignoring case",
+    "template": "%If:\"%OFromName\"=\"anna nowak\":\"Aniu,%Cursor\":\"Dzień dobry,\"!",
+    "context": {
+      "original": {
+        "from_name": "Anna Nowak",
+        "from_addr": "anna@klient.pl",
+        "body": "Cześć\n\n> stare\nJK> dawne",
+        "date_en": "Friday, December 18, 2026",
+        "time_en": "2:20:00 PM"
+      }
+    },
+    "expected_text": "Aniu,!",
+    "expected_cursor": 5
+  },
+  {
+    "name": "condition, different",
+    "template": "%If:\"%OFromAddr\"<>\"anna@klient.pl\":\"obcy\":\"znajomy\"",
+    "context": {
+      "original": {
+        "from_name": "Anna Nowak",
+        "from_addr": "anna@klient.pl",
+        "body": "Cześć\n\n> stare\nJK> dawne",
+        "date_en": "Friday, December 18, 2026",
+        "time_en": "2:20:00 PM"
+      }
+    },
+    "expected_text": "znajomy",
+    "expected_cursor": null
+  },
+  {
+    "name": "condition on an empty value, no else",
+    "template": "Hej%If:\"%ToFName\":\" %ToFName\"!",
+    "context": {},
+    "expected_text": "Hej!",
+    "expected_cursor": null
+  },
+  {
+    "name": "nested condition in other quotes",
+    "template": "%If:\"%ToFName\"=\"\":\"Witam\":\"%If:'%ToFName'='Jan':'Janku':'Hej %ToFName'\"",
+    "context": {
+      "to_name": "Ola Lis"
+    },
+    "expected_text": "Hej Ola",
+    "expected_cursor": null
+  },
+  {
+    "name": "unfinished condition stays as written",
+    "template": "%If:\"a\"=\"b\" x",
+    "context": {},
+    "expected_text": "%If:\"a\"=\"b\" x",
+    "expected_cursor": null
+  },
+  {
+    "name": "random line of a quick template",
+    "template": "%Cookie=\"Myśli\"",
+    "context": {
+      "quick_templates": {
+        "myśli": "raz\n\ndwa\ntrzy\n"
+      },
+      "random": 4
+    },
+    "expected_text": "dwa",
+    "expected_cursor": null
+  },
+  {
+    "name": "text file and attachments",
+    "template": "A %Put=\"/a.txt\" %Put='/obcy.txt'B%AttachFile=\"/c.pdf\"%AttachFile(\"/c.pdf\")",
+    "context": {
+      "files": {
+        "/a.txt": "plik %Date\n"
+      }
+    },
+    "expected_text": "A plik %Date B",
+    "expected_cursor": null,
+    "expected_attach": [
+      "/c.pdf"
+    ]
   }
 ]

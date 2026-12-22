@@ -1,7 +1,7 @@
 // Formatted text of the HTML composer: what may be in it, and its plain text version.
 import { escapeHtml } from "./html";
 import { withSignature } from "./compose";
-import { SIGNATURE_MARKER } from "./templates";
+import { isQuoteLine, SIGNATURE_MARKER } from "./templates";
 import type { Placement } from "./types";
 
 /** Elements the editor keeps, with the attributes allowed on each. Others leave only their text. */
@@ -49,7 +49,7 @@ export function richFromText(text: string): string {
     quote = [];
   };
   for (const line of text.split("\n")) {
-    if (line.startsWith(">")) { quote.push(line.replace(/^> ?/, "")); continue; }
+    if (isQuoteLine(line)) { quote.push(line.replace(/^\p{Lu}{0,3}> ?/u, "")); continue; }
     flush();
     out.push(`<div>${escapeHtml(line) || "<br>"}</div>`);
   }

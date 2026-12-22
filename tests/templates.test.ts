@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
 import fixtures from "./fixtures/templates.json";
 import { withSignature } from "../src/lib/compose";
-import { expandTemplateLocal, quote, SIGNATURE_MARKER } from "../src/lib/templates";
+import { expandTemplateLocal, quote, SIGNATURE_MARKER, type MacroContext } from "../src/lib/templates";
 
 describe("template macros (TS fallback)", () => {
   // Same fixtures as crates/batmail-core/src/templates.rs.
   for (const c of fixtures) {
     it(c.name, () => {
-      const e = expandTemplateLocal(c.template, c.context);
+      const e = expandTemplateLocal(c.template, c.context as MacroContext);
       expect(e.text).toBe(c.expected_text);
       expect(e.cursor).toBe(c.expected_cursor);
+      expect(e.attach).toEqual((c as { expected_attach?: string[] }).expected_attach ?? []);
     });
   }
   it("quotes lines and nests existing quotes", () => {
