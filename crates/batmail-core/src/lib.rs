@@ -15,6 +15,7 @@ pub mod finder;
 pub mod images;
 pub mod imap;
 pub mod import;
+pub mod maintenance;
 pub mod oauth;
 pub mod parse;
 pub mod pop3;
@@ -26,6 +27,7 @@ pub mod sorting;
 pub mod store;
 pub mod sync;
 pub mod templates;
+pub mod tnef;
 
 /// Errors from the store, parser and sync engine.
 #[derive(Debug, thiserror::Error)]

@@ -220,6 +220,19 @@ export const backups = {
 };
 
 /** Backups made by themselves; the folder is chosen in a system dialog. */
+export interface DatabaseStats { bytes: number; free_bytes: number; messages: number; attachments: number; attachment_bytes: number; duplicates: number }
+export interface Freed { attachments: number; bytes: number }
+/** Maintenance of the local database (app only); see crates/batmail-core/src/maintenance.rs. */
+export const maintenance = {
+  stats: (): Promise<DatabaseStats> => invoke("maintenance_stats"),
+  check: (): Promise<{ damage: string[]; index_rebuilt: boolean }> => invoke("maintenance_check"),
+  /** Bytes given back to the disk. */
+  compact: (): Promise<number> => invoke("maintenance_compact"),
+  duplicates: (): Promise<number> => invoke("maintenance_duplicates"),
+  /** Local copies of attachments from before `before`; without `run` only counts them. */
+  attachments: (before: number, minBytes: number, run: boolean): Promise<Freed> => invoke("maintenance_attachments", { before, minBytes, run }),
+};
+
 export const autoBackup = {
   available: isTauri,
   status: (): Promise<AutoBackupStatus> => (isTauri() ? invoke("auto_backup_status") : noBackup()),

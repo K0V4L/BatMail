@@ -180,7 +180,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 17;
+pub(crate) const SCHEMA_VERSION: i64 = 18;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -321,6 +321,62 @@ pub struct OutboxRecord {
     pub error: String,
 }
 
+/// Replaces stored `winmail.dat` attachments with the files in them.
+fn unpack_stored_tnef(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT a.id, a.message_id, a.filename, a.content_type, a.content, trim(m.body_text) = ''
+         FROM message_attachments a JOIN messages m ON m.id = a.message_id
+         WHERE a.content IS NOT NULL
+           AND (lower(filename) = 'winmail.dat' OR lower(content_type) LIKE 'application/%ms-tnef')",
+    )?;
+    let stored = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                crate::parse::ParsedAttachment {
+                    filename: r.get(2)?,
+                    content_type: r.get(3)?,
+                    content_id: None,
+                    size: 0,
+                    content: r.get(4)?,
+                },
+                r.get::<_, bool>(5)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for (id, message_id, packed, no_text) in stored {
+        let mut files = vec![packed.clone()];
+        let inside = crate::parse::unpack_tnef(&mut files);
+        // Without files in it there is nothing to replace it with.
+        let Some(inside) = inside.filter(|_| !files.is_empty()) else {
+            continue;
+        };
+        if no_text && (inside.rtf || !inside.text.trim().is_empty()) {
+            files.push(packed);
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM message_attachments WHERE id = ?1", [id])?;
+        for file in &files {
+            insert_attachment(&tx, message_id, file)?;
+        }
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn insert_attachment(
+    conn: &Connection,
+    message_id: i64,
+    attachment: &crate::parse::ParsedAttachment,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO message_attachments(message_id, filename, content_type, size, content, content_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![message_id, attachment.filename, attachment.content_type, attachment.size as i64, attachment.content, attachment.content_id],
+    )?;
+    Ok(())
+}
+
 fn save_parsed_attachments(
     tx: &rusqlite::Transaction<'_>,
     id: i64,
@@ -331,10 +387,7 @@ fn save_parsed_attachments(
         params![id, msg.attachments_state, msg.has_attachments],
     )?;
     for attachment in &msg.attachments {
-        tx.execute(
-            "INSERT INTO message_attachments(message_id, filename, content_type, size, content, content_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, attachment.filename, attachment.content_type, attachment.size as i64, attachment.content, attachment.content_id],
-        )?;
+        insert_attachment(tx, id, attachment)?;
     }
     Ok(())
 }
@@ -801,6 +854,11 @@ impl Store {
             .exists([])?;
         if !has_headers {
             conn.execute_batch("ALTER TABLE messages ADD COLUMN headers TEXT NOT NULL DEFAULT ''")?;
+        }
+        // v18: files packed in winmail.dat by mail stored earlier.
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 18 {
+            unpack_stored_tnef(&conn)?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
@@ -1525,6 +1583,11 @@ impl Store {
                 "wiadomość uległa zmianie; wybierz ją ponownie".into(),
             ));
         }
+        // Entries whose content was dropped to save space give way to the downloaded ones.
+        tx.execute(
+            "DELETE FROM message_attachments WHERE message_id = ?1",
+            [message_id],
+        )?;
         save_parsed_attachments(&tx, message_id, msg)?;
         tx.commit()?;
         Ok(())

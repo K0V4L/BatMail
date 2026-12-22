@@ -454,7 +454,10 @@ pub fn push(dir: &Path, a: &MailAccount) -> Result<u32, String> {
 
 // ---------- sending ----------
 
-fn delivery_context(dir: &Path, account_id: i64) -> Result<Option<(MailAccount, Store)>, String> {
+pub(crate) fn delivery_context(
+    dir: &Path,
+    account_id: i64,
+) -> Result<Option<(MailAccount, Store)>, String> {
     let store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
     let Some(info) = store
         .list_accounts()

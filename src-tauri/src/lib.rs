@@ -20,6 +20,7 @@ mod dbkey;
 mod exchange;
 mod gmail;
 mod idle;
+mod maintenance;
 mod print;
 mod security;
 mod sorting_office;
@@ -2044,6 +2045,11 @@ pub fn run() {
             mail_account_test,
             sync_all_accounts,
             idle::set_instant_mail,
+            maintenance::maintenance_stats,
+            maintenance::maintenance_check,
+            maintenance::maintenance_compact,
+            maintenance::maintenance_duplicates,
+            maintenance::maintenance_attachments,
             create_backup,
             autobackup::auto_backup_status,
             autobackup::auto_backup_folder,

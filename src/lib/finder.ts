@@ -9,6 +9,8 @@ export interface Finder {
   text?: string;
   from?: string;
   to?: string;
+  /** Address of the sender or a recipient: all mail exchanged with it. */
+  party?: string;
   subject?: string;
   body?: string;
   /** Unix time: from, and up to (not including). */
@@ -53,7 +55,7 @@ export function finderFrom(v: Values): Finder {
   const out: Finder = {};
   if (v.account) out.account = Number(v.account);
   if (v.label) out.label = String(v.label);
-  for (const k of ["text", "from", "to", "subject", "body"] as const) {
+  for (const k of ["text", "from", "to", "party", "subject", "body"] as const) {
     const s = String(v[k] ?? "").trim();
     if (s) out[k] = s;
   }
@@ -69,7 +71,7 @@ export function finderFrom(v: Values): Finder {
 
 /** The dialog's fields for a search: the reverse of `finderFrom`. */
 export const valuesOf = (f: Finder): Values => ({
-  account: f.account ? String(f.account) : "", label: f.label ?? "", text: f.text ?? "", from: f.from ?? "", to: f.to ?? "",
+  account: f.account ? String(f.account) : "", label: f.label ?? "", text: f.text ?? "", from: f.from ?? "", to: f.to ?? "", party: f.party ?? "",
   subject: f.subject ?? "", body: f.body ?? "",
   since: f.since === undefined ? "" : dayOf(f.since),
   until: f.until === undefined ? "" : dayOf(f.until - DAY / 2000),

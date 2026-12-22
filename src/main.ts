@@ -1,7 +1,7 @@
 import "./styles.css";
 import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
-import { autoBackup, BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
+import { autoBackup, maintenance, BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
 import { listen } from "@tauri-apps/api/event";
 import { cidOf, renderMessageHtml } from "./lib/html-message";
 import { domainOf as emailDomain, loadPolicy, savePolicy, trustFor, withDomain, withSender, type ImagePolicy } from "./lib/image-policy";
@@ -1016,7 +1016,7 @@ async function openFinder(edit?: VirtualFolder, asFolder = false): Promise<void>
       { id: "account", label: t("fd.account"), type: "select", value: String(now.account), options: [["", t("fd.anyAccount")], ...accounts.map((a): [string, string] => [String(a.id), a.email])] },
       text("from", "fd.from"),
       { id: "label", label: t("fd.folder"), type: "select", value: String(now.label), options: [["", t("fd.anyFolder")], ...folders.map((l): [string, string] => [l, labelName(l)])] },
-      text("to", "fd.to"), text("subject", "fd.subject"), text("body", "fd.body"),
+      text("to", "fd.to"), text("party", "fd.party"), text("subject", "fd.subject"), text("body", "fd.body"),
       { id: "name", label: t(edit || asFolder ? "fd.nameEdit" : "fd.name"), type: "text", value: edit?.name },
       text("since", "fd.since", "date"), text("until", "fd.until", "date"), text("min", "fd.min", "number"), text("max", "fd.max", "number"),
       check("attachments", "fd.attachments"), check("unread", "fd.unread"), check("starred", "fd.starred"), check("reminder", "fd.reminder"),
@@ -1044,6 +1044,74 @@ async function openFinder(edit?: VirtualFolder, asFolder = false): Promise<void>
   input("search-input").value = "";
   switchTab("mail");
   await selectLabel(label);
+}
+
+/** All mail exchanged with an address, like the address history of The Bat!. */
+async function showParty(address: string): Promise<void> {
+  if (!address) return;
+  lastSearch = { party: address };
+  foundCounts.delete(RESULTS);
+  input("search-input").value = "";
+  switchTab("mail");
+  await selectLabel(RESULTS);
+}
+
+/** The other side of a message: its sender, or whom I wrote to. */
+async function showPartyOf(id: number): Promise<void> {
+  const m = await backend.getMessage(id);
+  if (m) await showParty(ownEmails().has(m.from_email.toLowerCase()) ? emailOnly(m.to[0] ?? "") : m.from_email);
+}
+
+// ---------- maintenance of the database ----------
+
+const megabytes = (n: number): string => `${(n / 1048576).toLocaleString(locale(), { maximumFractionDigits: 1 })} MB`;
+
+async function openMaintenance(): Promise<void> {
+  try {
+    mailStatus(t("mt.reading"));
+    const s = await maintenance.stats();
+    mailStatus("");
+    const v = await formDialog({
+      title: t("mt.title"), submit: t("mt.run"),
+      note: t("mt.stats", { size: megabytes(s.bytes), free: megabytes(s.free_bytes), messages: s.messages, attachments: s.attachments, attached: megabytes(s.attachment_bytes) }),
+      fields: [{ id: "what", label: t("mt.what"), type: "select", options: [
+        ["check", t("mt.check")], ["compact", t("mt.compact")], ["duplicates", t("mt.duplicates", { n: s.duplicates })], ["attachments", t("mt.attachments")],
+      ] }],
+    });
+    if (!v) return;
+    if (v.what === "attachments") return await freeAttachments();
+    mailStatus(t("mt.working"));
+    if (v.what === "check") {
+      const c = await maintenance.check();
+      if (c.damage.length) alert(t("mt.damaged", { list: c.damage.slice(0, 5).join("\n") }));
+      mailStatus(t(c.damage.length ? "mt.bad" : c.index_rebuilt ? "mt.reindexed" : "mt.ok"), c.damage.length > 0);
+    } else if (v.what === "compact") mailStatus(t("mt.compacted", { size: megabytes(Math.max(0, await maintenance.compact())) }));
+    else {
+      mailStatus(t("mt.trashed", { n: await maintenance.duplicates() }));
+      await Promise.all([renderFolders(), refreshList()]);
+    }
+  } catch (e) { mailStatus(errorText(e), true); }
+}
+
+async function freeAttachments(): Promise<void> {
+  const v = await formDialog({
+    title: t("mt.attachments"), note: t("mt.attachmentsNote"), submit: t("mt.count"),
+    fields: [
+      { id: "months", label: t("mt.months"), type: "number", value: "12", autofocus: true },
+      { id: "mb", label: t("mt.mb"), type: "number", value: "1" },
+    ],
+    check: (x) => (Number(x.months) > 0 && Number(x.mb) >= 0 ? null : t("mt.positive")),
+  });
+  if (!v) return;
+  const day = new Date();
+  day.setMonth(day.getMonth() - Number(v.months));
+  const before = Math.floor(day.getTime() / 1000), min = Math.round(Number(v.mb) * 1048576);
+  const found = await maintenance.attachments(before, min, false);
+  if (!found.attachments) { mailStatus(t("mt.nothing")); return; }
+  if (!window.confirm(t("mt.confirm", { n: found.attachments, size: megabytes(found.bytes) }))) return;
+  const freed = await maintenance.attachments(before, min, true);
+  mailStatus(t("mt.freed", { n: freed.attachments, size: megabytes(freed.bytes) }));
+  renderReader();
 }
 
 async function deleteVirtual(v: VirtualFolder): Promise<void> {
@@ -2232,6 +2300,7 @@ $("msg-rows").addEventListener("contextmenu", (e) => {
     { label: `${t("m.moveTo")}…`, disabled: !targets.length || state.activeLabel === TRASH, run: () => showContextMenu(x, y, targets) },
     spamItem(ids),
     { label: t("rm.menu"), disabled: ids.length !== 1, run: () => void askReminder(ids[0]) },
+    { label: t("fd.withSender"), disabled: ids.length !== 1, run: () => void showPartyOf(ids[0]) },
     { sep: true, label: "" },
     ...selectionItems(),
   ]);
@@ -2645,6 +2714,7 @@ function fillContactForm(c: SavedContact | null): void {
   $("contact-form-title").textContent = c ? t("ct.formEdit") : t("ct.formNew");
   $("btn-contact-delete").classList.toggle("hidden", !c);
   $("btn-contact-write").classList.toggle("hidden", !c);
+  $("btn-contact-mail").classList.toggle("hidden", !c);
   renderContactGroupChecks(c?.groups ?? (groupFilter ? [groupFilter] : []));
   renderPhoto(c);
 }
@@ -2755,6 +2825,7 @@ $("btn-contact-write").addEventListener("click", () => {
   const email = input("contact-email").value.trim();
   if (email) composeTo([email]);
 });
+$("btn-contact-mail").addEventListener("click", () => void showParty(input("contact-email").value.trim()));
 $("contact-list").addEventListener("click", (e) => {
   void (async () => {
     const id = Number((e.target as HTMLElement).closest<HTMLElement>("[data-contact]")?.dataset.contact);
@@ -3206,6 +3277,7 @@ mountMenus($("menubar"), {
     { label: t("m.moveTo"), disabled: !state.selection.size || state.activeLabel === TRASH || !moveTargets().length, items: () => moveItems(selectedIds()) },
     spamItem(selectedIds()),
     { label: t("rm.menu"), disabled: !cur(), run: () => { const m = cur(); if (m) void askReminder(m.id); } },
+    { label: t("fd.withSender"), disabled: !cur(), run: () => { const m = cur(); if (m) void showPartyOf(m.id); } },
     { sep: true, label: "" },
     ...exportMessageItems(),
     { sep: true, label: "" },
@@ -3255,6 +3327,7 @@ mountMenus($("menubar"), {
     { label: t("m.backup"), run: () => void makeBackup() },
     { label: t("bp.menu"), run: () => void autoBackupSettings() },
     { label: t("m.restore"), run: () => void restoreBackup() },
+    ...(isTauri() ? [{ label: t("mt.menu"), run: () => void openMaintenance() }] : []),
   ],
   view: () => [
     ...([["all", "m.viewAll"], ["unread", "m.viewUnread"], ["flagged", "m.viewFlagged"], ["parked", "m.viewParked"]] as const).map(([f, n]): MenuItem => ({

@@ -2,7 +2,7 @@
 
 use crate::{
     attachments::{safe_filename, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES},
-    Error, Result,
+    tnef, Error, Result,
 };
 use mail_parser::{MessageParser, PartKind};
 
@@ -127,7 +127,6 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
         })
         .take(MAX_ATTACHMENTS + 1)
         .collect();
-    let has_attachments = !parts.is_empty();
     let total = parts
         .iter()
         .try_fold(0usize, |n, part| n.checked_add(part.decoded_len()));
@@ -139,7 +138,7 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
         "ready"
     }
     .to_string();
-    let attachments = parts
+    let mut attachments: Vec<ParsedAttachment> = parts
         .into_iter()
         .take(MAX_ATTACHMENTS)
         .map(|part| {
@@ -170,6 +169,22 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
             }
         })
         .collect();
+    let packed = attachments
+        .iter()
+        .find(|a| tnef::is_tnef(&a.content_type, &a.filename))
+        .cloned();
+    if let Some(inside) = unpack_tnef(&mut attachments) {
+        if body_text.trim().is_empty() {
+            if inside.text.trim().is_empty() && inside.rtf {
+                // Its text cannot be read here, so another program should get the chance.
+                attachments.extend(packed);
+            } else {
+                body_text = inside.text;
+                body_html = body_html.or(inside.html);
+            }
+        }
+    }
+    let has_attachments = !attachments.is_empty();
     Ok(ParsedMessage {
         message_id: msg
             .message_id()
@@ -198,6 +213,29 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
         receipt_to: receipt_to(&msg),
         headers: header_lines(raw),
     })
+}
+
+/// Puts the files from `winmail.dat` in its place and returns the rest of what was in it.
+/// A `winmail.dat` in which there is nothing to show stays as it is.
+pub(crate) fn unpack_tnef(attachments: &mut Vec<ParsedAttachment>) -> Option<tnef::Tnef> {
+    let i = attachments
+        .iter()
+        .position(|a| tnef::is_tnef(&a.content_type, &a.filename))?;
+    let mut inside = tnef::parse(attachments[i].content.as_deref()?)?;
+    if inside.files.is_empty() && inside.text.trim().is_empty() {
+        return None;
+    }
+    let files = std::mem::take(&mut inside.files)
+        .into_iter()
+        .map(|f| ParsedAttachment {
+            filename: f.name,
+            content_id: f.content_id,
+            content_type: f.content_type,
+            size: f.data.len(),
+            content: Some(f.data),
+        });
+    attachments.splice(i..=i, files);
+    Some(inside)
 }
 
 /// Longest text of headers kept for filters.
@@ -395,6 +433,27 @@ mod tests {
     #[test]
     fn garbage_is_an_error_not_a_panic() {
         assert!(parse_message(b"").is_err());
+    }
+
+    #[test]
+    fn winmail_dat_gives_way_to_what_is_in_it() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let mail = |text: &str, dat: &[u8]| {
+            let raw = format!("From: a@example.org\r\nSubject: test\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\n{text}\r\n--x\r\nContent-Type: application/ms-tnef; name=winmail.dat\r\nContent-Disposition: attachment; filename=winmail.dat\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n--x--\r\n", STANDARD.encode(dat));
+            parse_message(raw.as_bytes()).unwrap()
+        };
+        let m = mail("", &crate::tnef::tests::sample());
+        assert_eq!(m.body_text, "Zażółć");
+        let names: Vec<_> = m.attachments.iter().map(|a| a.filename.as_str()).collect();
+        assert_eq!(names, ["Umowa żółta.pdf"]);
+        assert_eq!(
+            mail("hej", &crate::tnef::tests::sample()).body_text.trim(),
+            "hej"
+        );
+        assert_eq!(
+            mail("hej", b"smieci").attachments[0].filename,
+            "winmail.dat"
+        );
     }
 
     #[test]

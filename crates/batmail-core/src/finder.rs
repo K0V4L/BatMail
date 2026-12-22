@@ -22,6 +22,8 @@ pub struct Finder {
     pub from: String,
     /// To or Cc.
     pub to: String,
+    /// Address of the sender or of a recipient: all mail exchanged with it.
+    pub party: String,
     pub subject: String,
     pub body: String,
     /// Unix time, from and up to (not including).
@@ -98,6 +100,20 @@ impl Finder {
                 "EXISTS (SELECT 1 FROM message_recipients r WHERE r.message_id = m.id
                     AND (r.email LIKE $ ESCAPE '\\' OR r.name LIKE $ ESCAPE '\\'))",
                 Box::new(like(word)),
+            );
+        }
+        if !self.party.trim().is_empty() {
+            add(
+                "(m.from_email LIKE $ ESCAPE '\\' OR EXISTS (SELECT 1 FROM message_recipients r
+                    WHERE r.message_id = m.id AND r.email LIKE $ ESCAPE '\\'))",
+                // A whole address means just that one, a part of it (a domain) any that has it.
+                Box::new(match self.party.trim().split_once('@') {
+                    Some((user, host)) if !user.is_empty() && !host.is_empty() => {
+                        let any = like(self.party.trim());
+                        any[1..any.len() - 1].to_string()
+                    }
+                    _ => like(self.party.trim()),
+                }),
             );
         }
         for (condition, value) in [
@@ -343,6 +359,15 @@ mod tests {
             }),
             [ids[3]]
         );
+        let party = |p: &str| {
+            find(Finder {
+                party: text(p),
+                ..Default::default()
+            })
+        };
+        assert_eq!(party("LUCJA@klient.pl"), [ids[0], ids[3]]);
+        assert!(party("cja@klient.pl").is_empty());
+        assert_eq!(party("@firma.pl"), [ids[1]]);
         let day = 86_400;
         let first = s.get_message(a, ids[0]).unwrap().unwrap().date_ts;
         assert_eq!(
