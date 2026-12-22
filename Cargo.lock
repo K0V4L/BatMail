@@ -304,7 +304,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "batmail"
-version = "0.68.0"
+version = "0.69.0"
 dependencies = [
  "base64 0.22.1",
  "batmail-core",
@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "batmail-core"
-version = "0.68.0"
+version = "0.69.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
