@@ -83,22 +83,28 @@ CREATE TABLE IF NOT EXISTS message_attachments (
     content_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_attachments_message ON message_attachments(message_id);
+-- v20: one book per account, and shared ones (`account_id` NULL) seen by every account.
+CREATE TABLE IF NOT EXISTS address_books (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER UNIQUE REFERENCES accounts(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS contacts (
     id INTEGER PRIMARY KEY,
-    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    book_id INTEGER NOT NULL REFERENCES address_books(id) ON DELETE CASCADE,
     email TEXT NOT NULL COLLATE NOCASE,
     name TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
-    UNIQUE (account_id, email)
+    UNIQUE (book_id, email)
 );
 -- v10: groups of contacts (mailing lists in The Bat!). `hidden`: members go to Bcc when used.
 CREATE TABLE IF NOT EXISTS contact_groups (
     id INTEGER PRIMARY KEY,
-    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    book_id INTEGER NOT NULL REFERENCES address_books(id) ON DELETE CASCADE,
     name TEXT NOT NULL COLLATE NOCASE,
     note TEXT NOT NULL DEFAULT '',
     hidden INTEGER NOT NULL DEFAULT 1,
-    UNIQUE (account_id, name)
+    UNIQUE (book_id, name)
 );
 CREATE TABLE IF NOT EXISTS contact_group_members (
     group_id INTEGER NOT NULL REFERENCES contact_groups(id) ON DELETE CASCADE,
@@ -180,7 +186,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 17;
+pub(crate) const SCHEMA_VERSION: i64 = 20;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -321,6 +327,62 @@ pub struct OutboxRecord {
     pub error: String,
 }
 
+/// Replaces stored `winmail.dat` attachments with the files in them.
+fn unpack_stored_tnef(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT a.id, a.message_id, a.filename, a.content_type, a.content, trim(m.body_text) = ''
+         FROM message_attachments a JOIN messages m ON m.id = a.message_id
+         WHERE a.content IS NOT NULL
+           AND (lower(filename) = 'winmail.dat' OR lower(content_type) LIKE 'application/%ms-tnef')",
+    )?;
+    let stored = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                crate::parse::ParsedAttachment {
+                    filename: r.get(2)?,
+                    content_type: r.get(3)?,
+                    content_id: None,
+                    size: 0,
+                    content: r.get(4)?,
+                },
+                r.get::<_, bool>(5)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for (id, message_id, packed, no_text) in stored {
+        let mut files = vec![packed.clone()];
+        let inside = crate::parse::unpack_tnef(&mut files);
+        // Without files in it there is nothing to replace it with.
+        let Some(inside) = inside.filter(|_| !files.is_empty()) else {
+            continue;
+        };
+        if no_text && (inside.rtf || !inside.text.trim().is_empty()) {
+            files.push(packed);
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM message_attachments WHERE id = ?1", [id])?;
+        for file in &files {
+            insert_attachment(&tx, message_id, file)?;
+        }
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn insert_attachment(
+    conn: &Connection,
+    message_id: i64,
+    attachment: &crate::parse::ParsedAttachment,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO message_attachments(message_id, filename, content_type, size, content, content_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![message_id, attachment.filename, attachment.content_type, attachment.size as i64, attachment.content, attachment.content_id],
+    )?;
+    Ok(())
+}
+
 fn save_parsed_attachments(
     tx: &rusqlite::Transaction<'_>,
     id: i64,
@@ -331,10 +393,7 @@ fn save_parsed_attachments(
         params![id, msg.attachments_state, msg.has_attachments],
     )?;
     for attachment in &msg.attachments {
-        tx.execute(
-            "INSERT INTO message_attachments(message_id, filename, content_type, size, content, content_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, attachment.filename, attachment.content_type, attachment.size as i64, attachment.content, attachment.content_id],
-        )?;
+        insert_attachment(tx, id, attachment)?;
     }
     Ok(())
 }
@@ -643,7 +702,7 @@ impl Store {
         self.encrypted
     }
 
-    fn init(conn: Connection, encrypted: bool) -> Result<Self> {
+    pub(crate) fn init(conn: Connection, encrypted: bool) -> Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
         // v2: colour groups. Databases created by v1 lack the column.
@@ -795,12 +854,20 @@ impl Store {
             )?;
         }
         conn.execute_batch(crate::schedule::SCHEMA)?;
+        crate::books::init_schema(&conn)?;
+        // v19: SmartBat notes.
+        conn.execute_batch(crate::notes::SCHEMA)?;
         // v17: headers for filters. Mail stored earlier has none.
         let has_headers = conn
             .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'headers'")?
             .exists([])?;
         if !has_headers {
             conn.execute_batch("ALTER TABLE messages ADD COLUMN headers TEXT NOT NULL DEFAULT ''")?;
+        }
+        // v18: files packed in winmail.dat by mail stored earlier.
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 18 {
+            unpack_stored_tnef(&conn)?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
@@ -1525,6 +1592,11 @@ impl Store {
                 "wiadomość uległa zmianie; wybierz ją ponownie".into(),
             ));
         }
+        // Entries whose content was dropped to save space give way to the downloaded ones.
+        tx.execute(
+            "DELETE FROM message_attachments WHERE message_id = ?1",
+            [message_id],
+        )?;
         save_parsed_attachments(&tx, message_id, msg)?;
         tx.commit()?;
         Ok(())
@@ -1976,10 +2048,12 @@ impl Store {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         // Saved contacts win over what mail says (their name is the user's choice) and rank first.
         // Every address of a saved contact (primary and extra ones) is suggested.
-        let saved = self
-            .contact_addresses(account_id)?
-            .into_iter()
-            .flat_map(|(_, name, emails)| emails.into_iter().map(move |e| (name.clone(), e)));
+        let mut saved = Vec::new();
+        for book in self.visible_books(account_id)? {
+            for (_, name, emails) in self.contact_addresses(book.id)? {
+                saved.extend(emails.into_iter().map(|e| (name.clone(), e)));
+            }
+        }
         for (name, email) in saved {
             match all
                 .iter_mut()
@@ -2025,15 +2099,15 @@ impl Store {
 }
 
 impl Store {
-    pub fn list_contacts(&self, account_id: i64) -> Result<Vec<SavedContact>> {
+    pub fn list_contacts(&self, book_id: i64) -> Result<Vec<SavedContact>> {
         let mut members: std::collections::HashMap<i64, Vec<i64>> =
             std::collections::HashMap::new();
         {
             let mut stmt = self.conn.prepare(
                 "SELECT gm.contact_id, gm.group_id FROM contact_group_members gm
-                 JOIN contact_groups g ON g.id = gm.group_id WHERE g.account_id = ?1 ORDER BY g.name COLLATE NOCASE",
+                 JOIN contact_groups g ON g.id = gm.group_id WHERE g.book_id = ?1 ORDER BY g.name COLLATE NOCASE",
             )?;
-            let rows = stmt.query_map([account_id], |r| {
+            let rows = stmt.query_map([book_id], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
             })?;
             for row in rows {
@@ -2042,11 +2116,11 @@ impl Store {
             }
         }
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, email, note, details_json, photo FROM contacts WHERE account_id = ?1
+            "SELECT id, name, email, note, details_json, photo FROM contacts WHERE book_id = ?1
              ORDER BY name COLLATE NOCASE, email",
         )?;
         let v = stmt
-            .query_map([account_id], |r| {
+            .query_map([book_id], |r| {
                 let id: i64 = r.get(0)?;
                 let details: String = r.get(4)?;
                 Ok(SavedContact {
@@ -2066,7 +2140,7 @@ impl Store {
     /// Adds a contact (`id` None) or edits name, address and note only, keeping other fields.
     pub fn save_contact(
         &self,
-        account_id: i64,
+        book_id: i64,
         id: Option<i64>,
         name: &str,
         email: &str,
@@ -2074,7 +2148,7 @@ impl Store {
     ) -> Result<SavedContact> {
         let existing = match id {
             Some(id) => self
-                .list_contacts(account_id)?
+                .list_contacts(book_id)?
                 .into_iter()
                 .find(|c| c.id == id),
             None => None,
@@ -2093,7 +2167,7 @@ impl Store {
                 .unwrap_or_default(),
             groups: existing.map(|c| c.groups).unwrap_or_default(),
         };
-        self.save_contact_full(account_id, id, &input)
+        self.save_contact_full(book_id, id, &input)
     }
 
     /// Runs `f` in a transaction, or inside the caller's one when already in a transaction.
@@ -2108,19 +2182,19 @@ impl Store {
     }
 
     /// Adds a contact (`id` None) or replaces all of its fields and group memberships.
-    /// The address must look like one and be unique in the account.
+    /// The address must look like one and be unique in the book.
     pub fn save_contact_full(
         &self,
-        account_id: i64,
+        book_id: i64,
         id: Option<i64>,
         input: &ContactInput,
     ) -> Result<SavedContact> {
-        self.atomic(|| self.save_contact_inner(account_id, id, input))
+        self.atomic(|| self.save_contact_inner(book_id, id, input))
     }
 
     fn save_contact_inner(
         &self,
-        account_id: i64,
+        book_id: i64,
         id: Option<i64>,
         input: &ContactInput,
     ) -> Result<SavedContact> {
@@ -2146,7 +2220,7 @@ impl Store {
         // Every address belongs to one contact only, or suggestions and imports would not know
         // whose it is.
         for e in std::iter::once(email).chain(details.emails.iter().map(String::as_str)) {
-            if let Some(other) = self.contact_owning(account_id, e)? {
+            if let Some(other) = self.contact_owning(book_id, e)? {
                 if Some(other) != id {
                     return Err(crate::Error::Invalid(format!(
                         "adres {e} ma już inny kontakt"
@@ -2161,8 +2235,8 @@ impl Store {
             Some(id) => {
                 let n = self.conn.execute(
                     "UPDATE contacts SET name = ?3, email = ?4, note = ?5, details_json = ?6, photo = ?7
-                     WHERE id = ?1 AND account_id = ?2",
-                    params![id, account_id, name, email, note, details_json, photo],
+                     WHERE id = ?1 AND book_id = ?2",
+                    params![id, book_id, name, email, note, details_json, photo],
                 )?;
                 if n == 0 {
                     return Err(crate::Error::Invalid("nie ma takiego kontaktu".into()));
@@ -2171,9 +2245,9 @@ impl Store {
             }
             None => {
                 self.conn.execute(
-                    "INSERT INTO contacts(account_id, email, name, note, details_json, photo)
+                    "INSERT INTO contacts(book_id, email, name, note, details_json, photo)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![account_id, email, name, note, details_json, photo],
+                    params![book_id, email, name, note, details_json, photo],
                 )?;
                 self.conn.last_insert_rowid()
             }
@@ -2184,11 +2258,11 @@ impl Store {
         )?;
         let mut groups = Vec::new();
         for g in &input.groups {
-            // Only groups of the same account.
+            // Only groups of the same book.
             let n = self.conn.execute(
                 "INSERT OR IGNORE INTO contact_group_members(group_id, contact_id)
-                 SELECT id, ?2 FROM contact_groups WHERE id = ?1 AND account_id = ?3",
-                params![g, id, account_id],
+                 SELECT id, ?2 FROM contact_groups WHERE id = ?1 AND book_id = ?3",
+                params![g, id, book_id],
             )?;
             if n > 0 {
                 groups.push(*g);
@@ -2205,10 +2279,10 @@ impl Store {
         })
     }
 
-    pub fn delete_contact(&self, account_id: i64, id: i64) -> Result<()> {
+    pub fn delete_contact(&self, book_id: i64, id: i64) -> Result<()> {
         self.conn.execute(
-            "DELETE FROM contacts WHERE id = ?1 AND account_id = ?2",
-            params![id, account_id],
+            "DELETE FROM contacts WHERE id = ?1 AND book_id = ?2",
+            params![id, book_id],
         )?;
         Ok(())
     }
@@ -2216,12 +2290,12 @@ impl Store {
 
 impl Store {
     /// Id of the contact that has `email` as its primary or extra address.
-    pub(crate) fn contact_owning(&self, account_id: i64, email: &str) -> Result<Option<i64>> {
+    pub(crate) fn contact_owning(&self, book_id: i64, email: &str) -> Result<Option<i64>> {
         let primary: Option<i64> = self
             .conn
             .query_row(
-                "SELECT id FROM contacts WHERE account_id = ?1 AND email = ?2",
-                params![account_id, email],
+                "SELECT id FROM contacts WHERE book_id = ?1 AND email = ?2",
+                params![book_id, email],
                 |r| r.get(0),
             )
             .optional()?;
@@ -2229,7 +2303,7 @@ impl Store {
             return Ok(primary);
         }
         Ok(self
-            .contact_addresses(account_id)?
+            .contact_addresses(book_id)?
             .into_iter()
             .find(|(_, _, emails)| emails.iter().any(|e| e.eq_ignore_ascii_case(email)))
             .map(|(id, _, _)| id))
@@ -2238,13 +2312,13 @@ impl Store {
     /// `(id, name, every address)` of each contact, without photos (cheap enough per keystroke).
     pub(crate) fn contact_addresses(
         &self,
-        account_id: i64,
+        book_id: i64,
     ) -> Result<Vec<(i64, String, Vec<String>)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, email, details_json FROM contacts WHERE account_id = ?1 ORDER BY name COLLATE NOCASE, email",
+            "SELECT id, name, email, details_json FROM contacts WHERE book_id = ?1 ORDER BY name COLLATE NOCASE, email",
         )?;
         let rows = stmt
-            .query_map([account_id], |r| {
+            .query_map([book_id], |r| {
                 let details: String = r.get(3)?;
                 let details: ContactDetails = serde_json::from_str(&details).unwrap_or_default();
                 let mut emails = vec![r.get::<_, String>(2)?];

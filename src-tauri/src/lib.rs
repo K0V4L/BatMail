@@ -9,17 +9,21 @@ use batmail_core::{
     signatures::{self, ComposeContext, ResolvedSignature, SignatureConfig},
     sorting,
     store::{
-        AccountInfo, AttachmentList, Contact, FilterReport, LabelInfo, MessageRow, SavedContact,
-        Store, StoredMessage, WaitingDelivery,
+        AccountInfo, AttachmentList, Contact, FilterReport, LabelInfo, MessageRow, Store,
+        StoredMessage, WaitingDelivery,
     },
     templates::{self, Expanded, MacroContext},
 };
 mod accounts;
+mod applock;
 mod autobackup;
+mod books;
 mod dbkey;
+mod dispatcher;
 mod exchange;
 mod gmail;
 mod idle;
+mod maintenance;
 mod print;
 mod security;
 mod sorting_office;
@@ -38,6 +42,8 @@ struct AppState {
     /// The backup file the user last chose in the open dialog. Only that file can be inspected
     /// or restored, so the web view cannot point a restore at any other path on the disk.
     picked_backup: Mutex<Option<std::path::PathBuf>>,
+    /// Waiting for the application password; `store` is then an empty one in memory.
+    locked: std::sync::atomic::AtomicBool,
 }
 
 fn acc(state: &State<AppState>) -> CmdResult<i64> {
@@ -177,27 +183,6 @@ fn suggest_contacts(
         .map_err(err)
 }
 
-#[tauri::command]
-fn list_contacts(state: State<AppState>) -> CmdResult<Vec<SavedContact>> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .list_contacts(acc(&state)?)
-        .map_err(err)
-}
-
-#[tauri::command]
-fn delete_contact(state: State<AppState>, id: i64) -> CmdResult<()> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .delete_contact(acc(&state)?, id)
-        .map_err(err)
-}
-
-/// Expands `%Macro`s of a message template. Only files approved in a dialog can be inserted.
 #[tauri::command]
 fn expand_template(
     state: State<AppState>,
@@ -1096,6 +1081,24 @@ fn set_messages_parked(state: State<AppState>, ids: Vec<i64>, parked: bool) -> C
 }
 
 #[tauri::command]
+fn list_notes(state: State<AppState>) -> CmdResult<Vec<batmail_core::notes::Note>> {
+    state.store.lock().map_err(err)?.list_notes().map_err(err)
+}
+
+#[tauri::command]
+fn save_note(state: State<AppState>, id: Option<i64>, body: String) -> CmdResult<i64> {
+    applock::ensure_open(&state)?;
+    let store = state.store.lock().map_err(err)?;
+    store.save_note(id, &body).map_err(err)
+}
+
+#[tauri::command]
+fn delete_note(state: State<AppState>, id: i64) -> CmdResult<()> {
+    let store = state.store.lock().map_err(err)?;
+    store.delete_note(id).map_err(err)
+}
+
+#[tauri::command]
 fn list_drafts(state: State<AppState>) -> CmdResult<Vec<batmail_core::drafts::DraftRow>> {
     let store = state.store.lock().map_err(err)?;
     store.list_drafts(acc(&state)?).map_err(err)
@@ -1517,6 +1520,7 @@ async fn sync_all_accounts(app: tauri::AppHandle) -> CmdResult<Vec<accounts::Acc
                     folders: 1,
                     pushed: r.pushed,
                     removed: r.removed,
+                    too_big: 0,
                     error: r.push_error.unwrap_or_default(),
                 },
                 Err(error) => accounts::AccountSync {
@@ -1655,6 +1659,7 @@ async fn restore_backup(
         // No background sync may have the file open while it is replaced (and re-encrypted).
         let _sync = gmail::lock_sync()?;
         let state = app.state::<AppState>();
+        applock::ensure_open(&state)?;
         let path = picked_backup(&state, &path)?;
         let live = db_path(&state.data_dir);
         let staging = state.data_dir.join("batmail.restore.sqlite");
@@ -1881,27 +1886,12 @@ async fn set_db_encryption(app: tauri::AppHandle, on: bool) -> CmdResult<Encrypt
         // No background sync may have the file open while it is rewritten.
         let _sync = gmail::lock_sync()?;
         let state = app.state::<AppState>();
-        let path = db_path(&state.data_dir);
-        let mut store = state.store.lock().map_err(err)?;
-        if store.is_encrypted() != on {
-            if on {
-                let key = dbcrypt::new_key().map_err(err)?;
-                // The key is saved (and read back) before anything is encrypted with it.
-                dbkey::store(&state.data_dir, &key)?;
-                if let Err(e) = dbcrypt::convert(&mut store, &path, Some(key)) {
-                    // The key goes only if nothing was encrypted with it.
-                    if !store.is_encrypted() && !dbcrypt::is_encrypted_file(&path).unwrap_or(true) {
-                        dbkey::delete(&state.data_dir);
-                    }
-                    return Err(err(e));
-                }
-            } else {
-                dbcrypt::convert(&mut store, &path, None).map_err(err)?;
-                if !dbcrypt::is_encrypted_file(&path).unwrap_or(true) {
-                    dbkey::delete(&state.data_dir);
-                }
-            }
+        applock::ensure_open(&state)?;
+        if !on && applock::has_password(&state.data_dir)? {
+            return Err("Najpierw wyłącz hasło aplikacji".into());
         }
+        let mut store = state.store.lock().map_err(err)?;
+        encrypt_store(&state.data_dir, &mut store, on)?;
         Ok(EncryptionStatus {
             encrypted: store.is_encrypted(),
             keychain: dbkey::KEYCHAIN,
@@ -1909,6 +1899,39 @@ async fn set_db_encryption(app: tauri::AppHandle, on: bool) -> CmdResult<Encrypt
     })
     .await
     .map_err(err)?
+}
+
+/// The caller holds the sync lock.
+fn encrypt_store(dir: &std::path::Path, store: &mut Store, on: bool) -> CmdResult<()> {
+    let path = db_path(dir);
+    if store.is_encrypted() != on {
+        if on {
+            let key = dbcrypt::new_key().map_err(err)?;
+            // The key is saved (and read back) before anything is encrypted with it.
+            dbkey::store(dir, &key)?;
+            if let Err(e) = dbcrypt::convert(store, &path, Some(key)) {
+                // The key goes only if nothing was encrypted with it.
+                if !store.is_encrypted() && !dbcrypt::is_encrypted_file(&path).unwrap_or(true) {
+                    dbkey::delete(dir);
+                }
+                return Err(err(e));
+            }
+        } else {
+            dbcrypt::convert(store, &path, None).map_err(err)?;
+            if !dbcrypt::is_encrypted_file(&path).unwrap_or(true) {
+                dbkey::delete(dir);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Opens the mailbox for this run of the app: the database and the account shown first.
+fn open_mailbox(dir: &std::path::Path) -> batmail_core::Result<(Store, i64)> {
+    let mut store = Store::open(db_path(dir))?;
+    let account_id = demo::startup_account(&mut store, demo_wanted())?;
+    store.settle_interrupted_deliveries()?;
+    Ok((store, account_id))
 }
 
 /// The demo mailbox is for development builds; `BATMAIL_DEMO=1` or `0` decides otherwise.
@@ -1932,21 +1955,25 @@ pub fn run() {
             // Copies of attachments opened in other apps are only needed while they are open.
             let _ = std::fs::remove_dir_all(opened_dir(&dir));
             // An encrypted database is unlocked with the key from the Keychain.
-            if dbcrypt::is_encrypted_file(&db_path(&dir))? {
+            let locked = applock::must_ask(&dir)?;
+            if !locked && dbcrypt::is_encrypted_file(&db_path(&dir))? {
                 let key = dbkey::load(&dir)?.ok_or(
                     "Baza BatMail jest zaszyfrowana, a klucza nie ma w Pęku kluczy. Przywróć kopię zapasową.",
                 )?;
                 dbcrypt::set_key(Some(key));
             }
-            let mut store = Store::open(db_path(&dir))?;
-            let account_id = demo::startup_account(&mut store, demo_wanted())?;
-            store.settle_interrupted_deliveries()?;
+            let (store, account_id) = if locked {
+                (Store::open_in_memory()?, 0)
+            } else {
+                open_mailbox(&dir)?
+            };
             app.manage(AppState {
                 store: Mutex::new(store),
                 account_id: Mutex::new(account_id),
                 data_dir: dir,
                 secrets: Default::default(),
                 picked_backup: Mutex::new(None),
+                locked: locked.into(),
             });
             idle::start(app.handle().clone());
             // The main window is built here (not from the config alone) to guard navigation.
@@ -1978,15 +2005,24 @@ pub fn run() {
             sorting_office::template_read_file,
             import_mail,
             suggest_contacts,
-            list_contacts,
-            exchange::save_contact,
-            exchange::list_contact_groups,
-            exchange::save_contact_group,
-            exchange::delete_contact_group,
+            books::list_books,
+            books::save_book,
+            books::delete_book,
+            books::transfer_contact,
+            books::list_directories,
+            books::save_directory,
+            books::delete_directory,
+            books::search_directory,
+            books::suggest_from_directories,
+            books::list_contacts,
+            books::save_contact,
+            books::list_contact_groups,
+            books::save_contact_group,
+            books::delete_contact_group,
             exchange::import_contacts,
             exchange::export_contacts,
             exchange::export_messages,
-            delete_contact,
+            books::delete_contact,
             list_messages,
             take_arrivals,
             show_notification,
@@ -2044,6 +2080,23 @@ pub fn run() {
             mail_account_test,
             sync_all_accounts,
             idle::set_instant_mail,
+            applock::app_lock_status,
+            applock::app_unlock,
+            applock::app_start_over,
+            applock::app_lock,
+            applock::app_password_set,
+            applock::app_password_remove,
+            dispatcher::pop3_list,
+            dispatcher::pop3_peek,
+            dispatcher::pop3_dispatch,
+            list_notes,
+            save_note,
+            delete_note,
+            maintenance::maintenance_stats,
+            maintenance::maintenance_check,
+            maintenance::maintenance_compact,
+            maintenance::maintenance_duplicates,
+            maintenance::maintenance_attachments,
             create_backup,
             autobackup::auto_backup_status,
             autobackup::auto_backup_folder,

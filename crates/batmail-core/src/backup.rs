@@ -382,7 +382,13 @@ mod tests {
         let account = store.ensure_account(DEMO_ACCOUNT, "Jan Kowalski").unwrap();
         sync_folder(&mut store, &mut DemoServer, account, ALL_MAIL).unwrap();
         store
-            .save_contact(account, None, "Ala", "ala@example.com", "")
+            .save_contact(
+                store.main_book(account).unwrap(),
+                None,
+                "Ala",
+                "ala@example.com",
+                "",
+            )
             .unwrap();
         store
     }
@@ -469,7 +475,13 @@ mod tests {
         // Mail arriving after the backup is dropped by the restore.
         let account = store.list_accounts().unwrap()[0].id;
         store
-            .delete_contact(account, store.list_contacts(account).unwrap()[0].id)
+            .delete_contact(
+                store.main_book(account).unwrap(),
+                store
+                    .list_contacts(store.main_book(account).unwrap())
+                    .unwrap()[0]
+                    .id,
+            )
             .unwrap();
         drop(store);
 
@@ -483,7 +495,13 @@ mod tests {
 
         let restored = Store::open(&live).unwrap();
         assert_eq!(restored.message_count().unwrap(), messages);
-        assert_eq!(restored.list_contacts(account).unwrap().len(), 1);
+        assert_eq!(
+            restored
+                .list_contacts(restored.main_book(account).unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
         let has_meta: bool = restored
             .conn
             .prepare("SELECT 1 FROM sqlite_master WHERE name = 'batmail_backup'")

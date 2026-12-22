@@ -300,6 +300,7 @@ fn apply_local(
 /// "Capture address": the sender, or the recipients of outgoing mail, join the address book.
 /// Existing contacts are left as they are.
 fn capture(conn: &Connection, account_id: i64, msg: &Msg, category: Category) -> Result<usize> {
+    let book = crate::books::main_book(conn, account_id)?;
     let people: Vec<(String, String)> = if category == Category::Outgoing {
         msg.to
             .iter()
@@ -322,16 +323,19 @@ fn capture(conn: &Connection, account_id: i64, msg: &Msg, category: Category) ->
             .split_once('@')
             .is_some_and(|(l, d)| !l.is_empty() && d.contains('.'));
         // One address belongs to one contact: an extra address of someone else is not added again.
-        let owned_as_extra = conn
+        // The same goes for someone kept in a shared book.
+        let known = conn
             .prepare(
-                "SELECT 1 FROM contacts c, json_each(c.details_json, '$.emails') e
-                 WHERE c.account_id = ?1 AND lower(e.value) = lower(?2)",
+                "SELECT 1 FROM contacts c JOIN address_books b ON b.id = c.book_id
+                 WHERE (b.account_id = ?1 OR b.account_id IS NULL)
+                   AND (c.email = ?2 OR EXISTS (SELECT 1 FROM json_each(c.details_json, '$.emails') e
+                                                WHERE lower(e.value) = lower(?2)))",
             )?
             .exists(params![account_id, email])?;
-        if valid && !owned_as_extra && !email.contains(char::is_whitespace) {
+        if valid && !known && !email.contains(char::is_whitespace) {
             added += conn.execute(
-                "INSERT OR IGNORE INTO contacts(account_id, email, name) VALUES (?1, ?2, ?3)",
-                params![account_id, email, name],
+                "INSERT OR IGNORE INTO contacts(book_id, email, name) VALUES (?1, ?2, ?3)",
+                params![book, email, name],
             )?;
         }
     }
@@ -1129,7 +1133,7 @@ mod tests {
             out
         );
         let emails: Vec<String> = store
-            .list_contacts(acc)
+            .list_contacts(store.main_book(acc).unwrap())
             .unwrap()
             .into_iter()
             .map(|c| c.email)
@@ -1152,7 +1156,7 @@ mod tests {
         };
         store
             .save_contact_full(
-                acc,
+                store.main_book(acc).unwrap(),
                 None,
                 &crate::store::ContactInput {
                     name: "Anna".into(),
@@ -1175,7 +1179,13 @@ mod tests {
         let run =
             apply_event(&mut store, acc, &filters, Category::Incoming, &[], &[], NOW).unwrap();
         assert_eq!(run.captured, 0);
-        assert_eq!(store.list_contacts(acc).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .list_contacts(store.main_book(acc).unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

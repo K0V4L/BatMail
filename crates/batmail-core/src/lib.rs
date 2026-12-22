@@ -1,9 +1,11 @@
 //! BatMail core. Kept free of any Tauri/GUI dependency so it builds and tests on every platform.
 
 pub mod addressbook;
+pub mod applock;
 pub mod arrivals;
 pub mod attachments;
 pub mod backup;
+pub mod books;
 pub mod changes;
 pub mod crypto;
 pub mod dbcrypt;
@@ -15,6 +17,9 @@ pub mod finder;
 pub mod images;
 pub mod imap;
 pub mod import;
+pub mod ldap;
+pub mod maintenance;
+pub mod notes;
 pub mod oauth;
 pub mod parse;
 pub mod pop3;
@@ -26,6 +31,7 @@ pub mod sorting;
 pub mod store;
 pub mod sync;
 pub mod templates;
+pub mod tnef;
 
 /// Errors from the store, parser and sync engine.
 #[derive(Debug, thiserror::Error)]

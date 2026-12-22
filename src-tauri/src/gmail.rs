@@ -4,6 +4,7 @@
 //! lives in the macOS Keychain. Elsewhere (development on Linux/Windows) it falls back to a file
 //! readable only by the user.
 
+use crate::accounts;
 use batmail_core::{
     imap,
     oauth::{self, ClientConfig, UreqHttp},
@@ -476,6 +477,16 @@ pub fn recover_attachments(dir: &Path, account_id: i64, message_id: i64) -> Resu
         );
     }
     drop(store);
+    if let Some((account, mut store)) = accounts::delivery_context(dir, account_id)? {
+        if account.incoming == accounts::Incoming::Pop3 {
+            return Err("Z serwera POP3 nie da się pobrać załączników ponownie".into());
+        }
+        let mut client = accounts::open(dir, &account)?;
+        client.list_folders().map_err(|e| e.to_string())?;
+        download_attachments(&mut store, &mut client, account_id, message_id, &source)?;
+        let _ = client.logout();
+        return Ok(());
+    }
     let (settings, mut store) = delivery_context(dir, account_id)?;
     let refresh = secret::load(dir, &settings.email)
         .ok_or("Brak tokenu w Pęku kluczy; połącz konto ponownie")?;
@@ -483,6 +494,19 @@ pub fn recover_attachments(dir: &Path, account_id: i64, message_id: i64) -> Resu
         .map_err(|e| e.to_string())?;
     let mut client =
         imap::connect_gmail(&settings.email, &token.access_token).map_err(|e| e.to_string())?;
+    download_attachments(&mut store, &mut client, account_id, message_id, &source)?;
+    let _ = client.logout();
+    Ok(())
+}
+
+/// Fetches the message `source` points at and stores its attachments.
+pub(crate) fn download_attachments(
+    store: &mut Store,
+    client: &mut imap::ImapClient<imap::TlsStream>,
+    account_id: i64,
+    message_id: i64,
+    source: &batmail_core::store::AttachmentSource,
+) -> Result<(), String> {
     let status = client.select(&source.folder).map_err(|e| e.to_string())?;
     if source.uidvalidity == 0 || status.uidvalidity != source.uidvalidity {
         return Err(
@@ -502,9 +526,7 @@ pub fn recover_attachments(dir: &Path, account_id: i64, message_id: i64) -> Resu
     }
     store
         .recover_attachments(account_id, message_id, source.gm_msgid, &parsed)
-        .map_err(|e| e.to_string())?;
-    let _ = client.logout();
-    Ok(())
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn lock_sync() -> Result<std::sync::MutexGuard<'static, ()>, String> {

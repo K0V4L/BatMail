@@ -1,3 +1,6 @@
+import type { AddressBook, BooksApi } from "../address-books";
+import type { DispatcherApi } from "../dispatcher";
+import type { Note, NotesApi } from "../notes";
 import type { Finder } from "./finder";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { mockBackend, scheduleMock } from "./mock-db";
@@ -82,12 +85,14 @@ export interface Backend {
   checkPattern(pattern: string): Promise<string | null>;
   importMail(data: Uint8Array, label: string): Promise<ImportReport>;
   suggestContacts(prefix: string, exclude: string[]): Promise<Contact[]>;
-  listContacts(): Promise<SavedContact[]>;
-  saveContact(id: number | null, contact: ContactInput): Promise<SavedContact>;
+  /** Contacts of one book (null: the account's own), or of every book when `book` is left out. */
+  listContacts(book?: number | null): Promise<SavedContact[]>;
+  /** Adds to `book` (null: the account's own) or changes the contact where it is. */
+  saveContact(id: number | null, contact: ContactInput, book: number | null): Promise<SavedContact>;
   deleteContact(id: number): Promise<void>;
-  listGroups(): Promise<ContactGroup[]>;
+  listGroups(book?: number | null): Promise<ContactGroup[]>;
   /** Adds (`id` null) or edits a group; `members` null keeps the current members. */
-  saveGroup(id: number | null, name: string, note: string, hidden: boolean, members: number[] | null): Promise<ContactGroup>;
+  saveGroup(id: number | null, name: string, note: string, hidden: boolean, members: number[] | null, book: number | null): Promise<ContactGroup>;
   /** Deletes the group only; its contacts stay. */
   deleteGroup(id: number): Promise<void>;
   listAccounts(): Promise<AccountInfo[]>;
@@ -145,16 +150,45 @@ const tauriBackend: Backend = {
   // A raw body avoids JSON-encoding megabytes of mbox; the label travels in a header.
   importMail: (data, label) => invoke("import_mail", data, { headers: { label: encodeURIComponent(label) } }),
   suggestContacts: (prefix, exclude) => invoke("suggest_contacts", { prefix, exclude }),
-  listContacts: () => invoke("list_contacts"),
-  saveContact: (id, contact) => invoke("save_contact", { id, contact }),
+  listContacts: async (book) => invoke("list_contacts", { book: await bookId(book) }),
+  saveContact: (id, contact, book) => invoke("save_contact", { id, contact, book }),
   deleteContact: (id) => invoke("delete_contact", { id }),
-  listGroups: () => invoke("list_contact_groups"),
-  saveGroup: (id, name, note, hidden, members) => invoke("save_contact_group", { id, name, note, hidden, members }),
+  listGroups: async (book) => invoke("list_contact_groups", { book: await bookId(book) }),
+  saveGroup: (id, name, note, hidden, members, book) => invoke("save_contact_group", { id, name, note, hidden, members, book }),
   deleteGroup: (id) => invoke("delete_contact_group", { id }),
   listAccounts: () => invoke("list_accounts"),
   activeAccount: () => invoke("active_account"),
   setActiveAccount: (id) => invoke("set_active_account", { id }),
   deleteAccount: (id) => invoke("delete_account", { id }),
+};
+
+/** The core reads "no book" as "every book"; the account's own one has to be named. */
+async function bookId(book: number | null | undefined): Promise<number | null> {
+  if (book !== null) return book ?? null;
+  return (await invoke<AddressBook[]>("list_books")).find((b) => !b.shared)?.id ?? null;
+}
+
+/** Address books and LDAP directories; the browser preview has only the account's own book. */
+export const books: BooksApi = isTauri() ? {
+  list: () => invoke("list_books"),
+  save: (id, name) => invoke("save_book", { id, name }),
+  remove: (id) => invoke("delete_book", { id }),
+  transfer: (id, to, keep) => invoke("transfer_contact", { id, to, keep }),
+  directories: () => invoke("list_directories"),
+  saveDirectory: (directory, password) => invoke("save_directory", { directory, password }),
+  removeDirectory: (id) => invoke("delete_directory", { id }),
+  search: (id, query) => invoke("search_directory", { id, query }),
+  suggest: (query) => invoke("suggest_from_directories", { query }),
+} : {
+  list: async () => [{ id: 1, name: "", shared: false, contacts: 0 }],
+  save: async () => noExchange(),
+  remove: async () => noExchange(),
+  transfer: async () => noExchange(),
+  directories: async () => [],
+  saveDirectory: async () => noExchange(),
+  removeDirectory: async () => noExchange(),
+  search: async () => [],
+  suggest: async () => [],
 };
 
 /** Gmail login and sync exist only in the app (Rust core); a browser has nothing to connect to. */
@@ -220,6 +254,54 @@ export const backups = {
 };
 
 /** Backups made by themselves; the folder is chosen in a system dialog. */
+export interface DatabaseStats { bytes: number; free_bytes: number; messages: number; attachments: number; attachment_bytes: number; duplicates: number }
+export interface Freed { attachments: number; bytes: number }
+/** Maintenance of the local database (app only); see crates/batmail-core/src/maintenance.rs. */
+export const maintenance = {
+  stats: (): Promise<DatabaseStats> => invoke("maintenance_stats"),
+  check: (): Promise<{ damage: string[]; index_rebuilt: boolean }> => invoke("maintenance_check"),
+  /** Bytes given back to the disk. */
+  compact: (): Promise<number> => invoke("maintenance_compact"),
+  duplicates: (): Promise<number> => invoke("maintenance_duplicates"),
+  /** Local copies of attachments from before `before`; without `run` only counts them. */
+  attachments: (before: number, minBytes: number, run: boolean): Promise<Freed> => invoke("maintenance_attachments", { before, minBytes, run }),
+};
+
+/** Application password (app only); see src-tauri/src/applock.rs. */
+export const appLock = {
+  available: isTauri,
+  status: (): Promise<{ locked: boolean; has_password: boolean }> => invoke("app_lock_status"),
+  unlock: (password: string): Promise<void> => invoke("app_unlock", { password }),
+  /** Forgotten password: the locked database is put aside; resolves to its new path. */
+  startOver: (): Promise<string> => invoke("app_start_over"),
+  lock: (): Promise<void> => invoke("app_lock"),
+  set: (current: string, password: string): Promise<void> => invoke("app_password_set", { current, password }),
+  remove: (password: string): Promise<void> => invoke("app_password_remove", { password }),
+};
+
+export const dispatcher: DispatcherApi = {
+  list: (email) => invoke("pop3_list", { email }),
+  peek: (email, uidl) => invoke("pop3_peek", { email, uidl }),
+  dispatch: (email, orders) => invoke("pop3_dispatch", { email, orders }),
+};
+
+const mockNotes: Note[] = [];
+export const notes: NotesApi = isTauri() ? {
+  list: () => invoke("list_notes"),
+  save: (id, body) => invoke("save_note", { id, body }),
+  remove: (id) => invoke("delete_note", { id }),
+} : {
+  list: async () => structuredClone(mockNotes),
+  save: async (id, body) => {
+    const updated_ts = Math.floor(Date.now() / 1000), old = mockNotes.find((n) => n.id === id);
+    if (old) return Object.assign(old, { body, updated_ts }).id;
+    const fresh = Math.max(0, ...mockNotes.map((n) => n.id)) + 1;
+    mockNotes.unshift({ id: fresh, body, updated_ts });
+    return fresh;
+  },
+  remove: async (id) => { const i = mockNotes.findIndex((n) => n.id === id); if (i >= 0) mockNotes.splice(i, 1); },
+};
+
 export const autoBackup = {
   available: isTauri,
   status: (): Promise<AutoBackupStatus> => (isTauri() ? invoke("auto_backup_status") : noBackup()),
@@ -235,9 +317,9 @@ export const exchange = {
   /** `null` when the user cancels the dialog. */
   exportMessages: (scope: ExportScope, format: MessageFormat, lang: string, fileName: string): Promise<Exported | null> =>
     isTauri() ? invoke("export_messages", { scope, format, lang, fileName }) : noExchange(),
-  importContacts: (): Promise<ContactImportReport | null> => (isTauri() ? invoke("import_contacts") : noExchange()),
-  exportContacts: (format: ContactFormat, groupId: number | null, fileName: string): Promise<Exported | null> =>
-    isTauri() ? invoke("export_contacts", { format, groupId, fileName }) : noExchange(),
+  importContacts: (book: number | null): Promise<ContactImportReport | null> => (isTauri() ? invoke("import_contacts", { book }) : noExchange()),
+  exportContacts: (book: number | null, format: ContactFormat, groupId: number | null, fileName: string): Promise<Exported | null> =>
+    isTauri() ? invoke("export_contacts", { book, format, groupId, fileName }) : noExchange(),
 };
 
 export const backend: Backend = isTauri() ? tauriBackend : mockBackend;

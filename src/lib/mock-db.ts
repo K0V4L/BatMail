@@ -112,7 +112,9 @@ export async function scheduleMock(draft: SendDraft): Promise<DeliveryResult> {
 function found(x: MockMessage, f: Finder): boolean {
   const has = (text: string, words?: string) => !words || fold(words).split(/\s+/).every((w) => fold(text).includes(w));
   const size = new TextEncoder().encode(x.body_text).length;
-  return has([x.subject, x.from_name, x.from_email, x.body_text].join(" "), f.text) && has(`${x.from_name} ${x.from_email}`, f.from)
+  const party = f.party?.trim().toLowerCase();
+  const addresses = [x.from_email, ...x.to, ...x.cc].map((a) => (/<([^>]+)>/.exec(a)?.[1] ?? a).toLowerCase());
+  return (!party || addresses.some((a) => (/.@./.test(party) ? a === party : a.includes(party)))) && has([x.subject, x.from_name, x.from_email, x.body_text].join(" "), f.text) && has(`${x.from_name} ${x.from_email}`, f.from)
     && has([...x.to, ...x.cc].join(" "), f.to) && has(x.subject, f.subject) && has(x.body_text, f.body)
     && (!f.label || x.labels.includes(f.label)) && (f.account === undefined || f.account === x.account_id)
     && x.date_ts >= (f.since ?? 0) && x.date_ts < (f.until ?? Infinity) && size >= (f.min_size ?? 0) && size <= (f.max_size ?? Infinity)

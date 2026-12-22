@@ -221,7 +221,8 @@ mod tests {
         let demo = startup_account(&mut store, true).unwrap();
         assert_eq!(store.message_count().unwrap(), 6);
         let gmail = store.ensure_account("me@gmail.com", "").unwrap();
-        store.save_contact(demo, None, "", "x@y.pl", "").unwrap();
+        let book = store.main_book(demo).unwrap();
+        store.save_contact(book, None, "", "x@y.pl", "").unwrap();
         store.queue_outbox(demo, "send_message", "{}").unwrap();
         // A restart with both accounts keeps showing the demo first.
         assert_eq!(startup_account(&mut store, true).unwrap(), demo);
@@ -235,7 +236,7 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM messages_fts", [], |r| r.get(0))
             .unwrap();
         assert_eq!(fts, 0);
-        assert!(store.list_contacts(demo).unwrap().is_empty());
+        assert!(store.list_contacts(book).unwrap().is_empty());
         assert_eq!(startup_account(&mut store, true).unwrap(), gmail);
         assert_eq!(store.list_accounts().unwrap().len(), 1);
 
@@ -706,7 +707,7 @@ mod tests {
 
         let c = store
             .save_contact(
-                acc,
+                store.main_book(acc).unwrap(),
                 None,
                 " Ania N. ",
                 "ANNA.NOWAK@klient.pl",
@@ -726,7 +727,13 @@ mod tests {
 
         // A contact nobody wrote to yet is suggested too.
         store
-            .save_contact(acc, None, "Zenon Nowy", "zenon@nowy.pl", "")
+            .save_contact(
+                store.main_book(acc).unwrap(),
+                None,
+                "Zenon Nowy",
+                "zenon@nowy.pl",
+                "",
+            )
             .unwrap();
         assert_eq!(
             store.suggest_contacts(acc, "zen", &own, 10).unwrap()[0].email,
@@ -734,27 +741,63 @@ mod tests {
         );
 
         // Validation and uniqueness (case-insensitive).
-        assert!(store.save_contact(acc, None, "x", "bez-malpy", "").is_err());
-        assert!(store.save_contact(acc, None, "x", "a b@c.pl", "").is_err());
         assert!(store
-            .save_contact(acc, None, "Dup", "anna.nowak@KLIENT.pl", "")
+            .save_contact(store.main_book(acc).unwrap(), None, "x", "bez-malpy", "")
+            .is_err());
+        assert!(store
+            .save_contact(store.main_book(acc).unwrap(), None, "x", "a b@c.pl", "")
+            .is_err());
+        assert!(store
+            .save_contact(
+                store.main_book(acc).unwrap(),
+                None,
+                "Dup",
+                "anna.nowak@KLIENT.pl",
+                ""
+            )
             .is_err());
 
         // Edit keeps the id; renaming onto another contact's address is refused.
         let edited = store
-            .save_contact(acc, Some(c.id), "Anna Nowak", "anna.nowak@klient.pl", "")
+            .save_contact(
+                store.main_book(acc).unwrap(),
+                Some(c.id),
+                "Anna Nowak",
+                "anna.nowak@klient.pl",
+                "",
+            )
             .unwrap();
         assert_eq!(edited.id, c.id);
         assert!(store
-            .save_contact(acc, Some(c.id), "Anna", "zenon@nowy.pl", "")
+            .save_contact(
+                store.main_book(acc).unwrap(),
+                Some(c.id),
+                "Anna",
+                "zenon@nowy.pl",
+                ""
+            )
             .is_err());
         assert!(store
-            .save_contact(acc, Some(9999), "?", "kto@gdzies.pl", "")
+            .save_contact(
+                store.main_book(acc).unwrap(),
+                Some(9999),
+                "?",
+                "kto@gdzies.pl",
+                ""
+            )
             .is_err());
 
-        let list = store.list_contacts(acc).unwrap();
+        let list = store.list_contacts(store.main_book(acc).unwrap()).unwrap();
         assert_eq!(list.len(), 2);
-        store.delete_contact(acc, c.id).unwrap();
-        assert_eq!(store.list_contacts(acc).unwrap().len(), 1);
+        store
+            .delete_contact(store.main_book(acc).unwrap(), c.id)
+            .unwrap();
+        assert_eq!(
+            store
+                .list_contacts(store.main_book(acc).unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

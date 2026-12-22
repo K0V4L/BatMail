@@ -1,7 +1,7 @@
 import "./styles.css";
 import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
-import { autoBackup, BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
+import { appLock, autoBackup, books, dispatcher, maintenance, notes, BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
 import { listen } from "@tauri-apps/api/event";
 import { cidOf, renderMessageHtml } from "./lib/html-message";
 import { domainOf as emailDomain, loadPolicy, savePolicy, trustFor, withDomain, withSender, type ImagePolicy } from "./lib/image-policy";
@@ -12,6 +12,10 @@ import { aliasId, domainOf, parsePort, hostForProtocol, portForSecurity, summari
 import { applyRestoredSettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountSignatureEditor, mountTemplateEditor } from "./template-editor";
 import { deletes, mountFilterEditor, newFilter } from "./filter-editor";
+import { IdleClock, LOCK_AFTER, lockAfter, setLockAfter } from "./lib/auto-lock";
+import { bookName, editBook, editDirectory, sourceOf, sourceValue, transferContact, type AddressBook, type Directory, type FoundPerson, type Source } from "./address-books";
+import { openDispatcher } from "./dispatcher";
+import { openNotes } from "./notes";
 import { SafeHtml, html } from "./lib/html";
 
 const TRASH_SVG = new SafeHtml('<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>');
@@ -24,7 +28,9 @@ import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t,
 import { loadNotify, notificationText, saveNotify, type NotifyMode, type NotifySettings } from "./lib/notify";
 import { replyRecipients } from "./lib/reply";
 import { afterRemoval, nextUnread, range } from "./lib/selection";
-import { LIST_COMMANDS, shortcutFor, type Command } from "./lib/shortcuts";
+import { hintFor, LIST_COMMANDS, shortcutFor, type Command } from "./lib/shortcuts";
+import { openShortcuts, openToolbarSettings } from "./customize";
+import { buttonFor, NEEDS_MESSAGE, renderToolbar } from "./toolbar";
 import { renamedLabel, renameInConfig } from "./lib/folders";
 import { INTERVALS, Scheduler, checkInterval, setCheckInterval, singleFlight } from "./mailcheck";
 import { showAbout } from "./about";
@@ -1016,7 +1022,7 @@ async function openFinder(edit?: VirtualFolder, asFolder = false): Promise<void>
       { id: "account", label: t("fd.account"), type: "select", value: String(now.account), options: [["", t("fd.anyAccount")], ...accounts.map((a): [string, string] => [String(a.id), a.email])] },
       text("from", "fd.from"),
       { id: "label", label: t("fd.folder"), type: "select", value: String(now.label), options: [["", t("fd.anyFolder")], ...folders.map((l): [string, string] => [l, labelName(l)])] },
-      text("to", "fd.to"), text("subject", "fd.subject"), text("body", "fd.body"),
+      text("to", "fd.to"), text("party", "fd.party"), text("subject", "fd.subject"), text("body", "fd.body"),
       { id: "name", label: t(edit || asFolder ? "fd.nameEdit" : "fd.name"), type: "text", value: edit?.name },
       text("since", "fd.since", "date"), text("until", "fd.until", "date"), text("min", "fd.min", "number"), text("max", "fd.max", "number"),
       check("attachments", "fd.attachments"), check("unread", "fd.unread"), check("starred", "fd.starred"), check("reminder", "fd.reminder"),
@@ -1044,6 +1050,74 @@ async function openFinder(edit?: VirtualFolder, asFolder = false): Promise<void>
   input("search-input").value = "";
   switchTab("mail");
   await selectLabel(label);
+}
+
+/** All mail exchanged with an address, like the address history of The Bat!. */
+async function showParty(address: string): Promise<void> {
+  if (!address) return;
+  lastSearch = { party: address };
+  foundCounts.delete(RESULTS);
+  input("search-input").value = "";
+  switchTab("mail");
+  await selectLabel(RESULTS);
+}
+
+/** The other side of a message: its sender, or whom I wrote to. */
+async function showPartyOf(id: number): Promise<void> {
+  const m = await backend.getMessage(id);
+  if (m) await showParty(ownEmails().has(m.from_email.toLowerCase()) ? emailOnly(m.to[0] ?? "") : m.from_email);
+}
+
+// ---------- maintenance of the database ----------
+
+const megabytes = (n: number): string => `${(n / 1048576).toLocaleString(locale(), { maximumFractionDigits: 1 })} MB`;
+
+async function openMaintenance(): Promise<void> {
+  try {
+    mailStatus(t("mt.reading"));
+    const s = await maintenance.stats();
+    mailStatus("");
+    const v = await formDialog({
+      title: t("mt.title"), submit: t("mt.run"),
+      note: t("mt.stats", { size: megabytes(s.bytes), free: megabytes(s.free_bytes), messages: s.messages, attachments: s.attachments, attached: megabytes(s.attachment_bytes) }),
+      fields: [{ id: "what", label: t("mt.what"), type: "select", options: [
+        ["check", t("mt.check")], ["compact", t("mt.compact")], ["duplicates", t("mt.duplicates", { n: s.duplicates })], ["attachments", t("mt.attachments")],
+      ] }],
+    });
+    if (!v) return;
+    if (v.what === "attachments") return await freeAttachments();
+    mailStatus(t("mt.working"));
+    if (v.what === "check") {
+      const c = await maintenance.check();
+      if (c.damage.length) alert(t("mt.damaged", { list: c.damage.slice(0, 5).join("\n") }));
+      mailStatus(t(c.damage.length ? "mt.bad" : c.index_rebuilt ? "mt.reindexed" : "mt.ok"), c.damage.length > 0);
+    } else if (v.what === "compact") mailStatus(t("mt.compacted", { size: megabytes(Math.max(0, await maintenance.compact())) }));
+    else {
+      mailStatus(t("mt.trashed", { n: await maintenance.duplicates() }));
+      await Promise.all([renderFolders(), refreshList()]);
+    }
+  } catch (e) { mailStatus(errorText(e), true); }
+}
+
+async function freeAttachments(): Promise<void> {
+  const v = await formDialog({
+    title: t("mt.attachments"), note: t("mt.attachmentsNote"), submit: t("mt.count"),
+    fields: [
+      { id: "months", label: t("mt.months"), type: "number", value: "12", autofocus: true },
+      { id: "mb", label: t("mt.mb"), type: "number", value: "1" },
+    ],
+    check: (x) => (Number(x.months) > 0 && Number(x.mb) >= 0 ? null : t("mt.positive")),
+  });
+  if (!v) return;
+  const day = new Date();
+  day.setMonth(day.getMonth() - Number(v.months));
+  const before = Math.floor(day.getTime() / 1000), min = Math.round(Number(v.mb) * 1048576);
+  const found = await maintenance.attachments(before, min, false);
+  if (!found.attachments) { mailStatus(t("mt.nothing")); return; }
+  if (!window.confirm(t("mt.confirm", { n: found.attachments, size: megabytes(found.bytes) }))) return;
+  const freed = await maintenance.attachments(before, min, true);
+  mailStatus(t("mt.freed", { n: freed.attachments, size: megabytes(freed.bytes) }));
+  renderReader();
 }
 
 async function deleteVirtual(v: VirtualFolder): Promise<void> {
@@ -1180,6 +1254,7 @@ function renderTable(): void {
   $("list-more").textContent = listMore ? t("list.more", { n: state.rows.length }) : "";
   for (const id of ["btn-reply", "btn-reply-all", "btn-forward"]) $<HTMLButtonElement>(id).disabled = !state.current;
   $<HTMLButtonElement>("btn-delete-server").disabled = !state.selection.size || deletingMessage;
+  for (const id of NEEDS_MESSAGE) { const b = buttonFor(id); if (b) b.disabled = !state.selection.size; }
 }
 
 /** Messages loaded at once; scrolling to the end loads as many again. */
@@ -1971,13 +2046,13 @@ const selectionItems = (): MenuItem[] => {
   const rows = selectedRows();
   const none = !rows.length;
   return [
-    { label: t("m.markRead"), hint: "⌃M", disabled: none || rows.every((r) => r.seen), run: () => void markSelected(true) },
-    { label: t("m.markUnread"), hint: "⌘U", disabled: none || rows.every((r) => !r.seen), run: () => void markSelected(false) },
-    { label: t(!none && rows.every((r) => r.starred) ? "m.unstar" : "m.star"), hint: "⌘G", disabled: none, run: () => void starSelected() },
-    { label: t(!none && rows.every((r) => r.parked) ? "m.unpark" : "m.park"), hint: "⇧⌘J", disabled: none, run: () => void parkSelected() },
+    { label: t("m.markRead"), hint: hintFor("markRead"), disabled: none || rows.every((r) => r.seen), run: () => void markSelected(true) },
+    { label: t("m.markUnread"), hint: hintFor("markUnread"), disabled: none || rows.every((r) => !r.seen), run: () => void markSelected(false) },
+    { label: t(!none && rows.every((r) => r.starred) ? "m.unstar" : "m.star"), hint: hintFor("star"), disabled: none, run: () => void starSelected() },
+    { label: t(!none && rows.every((r) => r.parked) ? "m.unpark" : "m.park"), hint: hintFor("park"), disabled: none, run: () => void parkSelected() },
     { sep: true, label: "" },
     ...(rows.some((r) => r.trashed) ? [{ label: t("msg.restore"), run: () => void restoreMessages(rows.filter((r) => r.trashed).map((r) => r.id)) }] : []),
-    { icon: "trash", iconClass: "trash-icon", label: t(rows.some(inTrash) ? "msg.deleteForever" : "msg.delete"), hint: "⌫", disabled: none || deletingMessage, run: () => void removeSelected() },
+    { icon: "trash", iconClass: "trash-icon", label: t(rows.some(inTrash) ? "msg.deleteForever" : "msg.delete"), hint: hintFor("delete"), disabled: none || deletingMessage, run: () => void removeSelected() },
     { label: t("msg.deleteServer"), disabled: none || deletingMessage, run: () => void removeSelected(true) },
   ];
 };
@@ -2029,6 +2104,94 @@ function renderSecurity(): void {
     btn.textContent = st.encrypted ? t("sec.encDisable") : t("sec.encEnable");
     $("enc-state").textContent = `${st.encrypted ? t("sec.encOn") : t("sec.encOff")}${st.keychain ? "" : ` ${t("sec.encKeyFile")}`}`;
   }).catch((e) => { $("enc-state").textContent = errorText(e); });
+  void renderLock();
+}
+
+/** Options > Security: the application password. */
+async function renderLock(): Promise<void> {
+  $("lock-section").classList.toggle("hidden", !appLock.available());
+  if (!appLock.available()) return;
+  try {
+    const { has_password: on } = await appLock.status();
+    $("lock-state").textContent = t(on ? "al.isOn" : "al.isOff");
+    $("lock-set").textContent = t(on ? "al.change" : "al.set");
+    $("lock-set").dataset.on = String(on);
+    for (const id of ["lock-remove", "lock-now", "lock-after-row"]) $(id).classList.toggle("hidden", !on);
+    $("lock-after").innerHTML = LOCK_AFTER.map((n) => html`<option value="${n}">${n ? t("al.minutes", { n }) : t("al.never")}</option>`.value).join("");
+    $<HTMLSelectElement>("lock-after").value = String(lockAfter());
+  } catch (e) { $("lock-state").textContent = errorText(e); }
+}
+
+async function changeAppPassword(): Promise<void> {
+  const on = $("lock-set").dataset.on === "true";
+  await formDialog({
+    title: t("al.title"), note: t("al.setNote"), submit: t("al.save"),
+    fields: [
+      ...(on ? [{ id: "current", label: t("al.current"), type: "password" as const }] : []),
+      { id: "password", label: t("al.new"), type: "password" },
+      { id: "repeat", label: t("al.repeat"), type: "password" },
+    ],
+    check: async (v) => {
+      if (v.password !== v.repeat) return t("al.differs");
+      await appLock.set(String(v.current ?? ""), String(v.password));
+      return null;
+    },
+  });
+  renderSecurity();
+}
+
+/** Closes the database and shows the password screen. */
+async function lockApp(): Promise<void> {
+  if (!(await releaseComposer())) return;
+  try {
+    await appLock.lock();
+    location.reload();
+  } catch (e) { mailStatus(errorText(e), true); }
+}
+
+const idleClock = new IdleClock();
+for (const type of ["keydown", "pointerdown", "pointermove", "wheel"]) window.addEventListener(type, () => idleClock.touch(), { capture: true, passive: true });
+async function lockWhenIdle(): Promise<void> {
+  if (!idleClock.expired(lockAfter()) || !appLock.available()) return;
+  // An unsaved encrypted message would be lost: it is never written to disk.
+  if (composerOpen() && session.dirty && confidential()) return;
+  if ((await composerWindows.count()) > 0 || !(await appLock.status()).has_password) return;
+  await lockApp();
+}
+
+$("lock-set").addEventListener("click", () => void changeAppPassword());
+$("lock-now").addEventListener("click", () => void lockApp());
+$("lock-after").addEventListener("change", () => setLockAfter(Number($<HTMLSelectElement>("lock-after").value)));
+$("lock-remove").addEventListener("click", async () => {
+  await formDialog({
+    title: t("al.remove"), submit: t("al.remove"), fields: [{ id: "password", label: t("al.current"), type: "password" }],
+    check: async (v) => { await appLock.remove(String(v.password)); return null; },
+  });
+  renderSecurity();
+});
+
+async function showDispatcher(): Promise<void> {
+  const email = await activeImapEmail();
+  const account = (await mailAccounts.list()).find((a) => a.email === email);
+  if (account?.incoming !== "pop3") { mailStatus(t("pd.onlyPop3"), true); return; }
+  openDispatcher(account.email, dispatcher, async (r) => {
+    await Promise.all([renderFolders(), refreshList()]);
+    if (r.downloaded) await sortingEvent("incoming");
+  });
+}
+
+const showNotes = (): Promise<void> => openNotes(notes, (title, body) => void mailNote(title, body)).catch((e) => mailStatus(errorText(e), true));
+
+/** The shortcut and the toolbar button; without a password there is nothing to lock with. */
+async function lockIfPossible(): Promise<void> {
+  if (appLock.available() && (await appLock.status()).has_password) return lockApp();
+  switchTab("security");
+}
+
+async function mailNote(title: string, body: string): Promise<void> {
+  await startNew("", "", title);
+  insertText(body, 0, null);
+  draftEdited();
 }
 
 input("img-always").addEventListener("change", () => setImagePolicy({ ...imagePolicy, always: input("img-always").checked }));
@@ -2232,6 +2395,7 @@ $("msg-rows").addEventListener("contextmenu", (e) => {
     { label: `${t("m.moveTo")}…`, disabled: !targets.length || state.activeLabel === TRASH, run: () => showContextMenu(x, y, targets) },
     spamItem(ids),
     { label: t("rm.menu"), disabled: ids.length !== 1, run: () => void askReminder(ids[0]) },
+    { label: t("fd.withSender"), disabled: ids.length !== 1, run: () => void showPartyOf(ids[0]) },
     { sep: true, label: "" },
     ...selectionItems(),
   ]);
@@ -2428,12 +2592,22 @@ async function runCommand(command: Command, shift: boolean): Promise<void> {
       return ids.length ? selectMany(ids, state.focusId ?? ids[0], state.anchorId ?? ids[0]) : undefined;
     }
     case "print": return printMessages();
+    case "notes": return showNotes();
+    case "lock": return lockIfPossible();
     case "expand": return foldFocused(true);
     case "collapse": return foldFocused(false);
     case "nextUnread": return goToUnread(1);
     case "prevUnread": return goToUnread(-1);
     default: return moveFocus(command, shift);
   }
+}
+
+const drawToolbar = (): void => renderToolbar((command) => void runCommand(command, false));
+/** Texts that name a key follow the user's choice. */
+function showKeys(): void {
+  drawToolbar();
+  const key = hintFor("search");
+  input("search-input").placeholder = t("search.placeholder") + (key ? ` (${key})` : "");
 }
 
 /** One place for every shortcut (see lib/shortcuts.ts). */
@@ -2601,6 +2775,16 @@ let editingPhoto = "";
 /** Group chosen in the filter (0: all contacts). */
 let groupFilter = 0;
 let groupsCache: ContactGroup[] = [];
+/** The book or LDAP directory in the list. */
+let source: Source = { book: null };
+let booksCache: AddressBook[] = [];
+let directories: Directory[] = [];
+/** Results of the last directory search. */
+let people: FoundPerson[] = [];
+const currentBook = (): number | null => ("book" in source ? source.book : null);
+const currentDirectory = (): Directory | undefined => ("directory" in source ? directories.find((d) => d.id === (source as { directory: number }).directory) : undefined);
+const loadDirectories = async (): Promise<void> => { directories = await books.directories().catch(() => []); };
+void loadDirectories();
 
 const CONTACT_FIELDS: [string, keyof ContactDetails][] = [
   ["contact-first", "first_name"], ["contact-last", "last_name"], ["contact-nickname", "nickname"],
@@ -2645,6 +2829,8 @@ function fillContactForm(c: SavedContact | null): void {
   $("contact-form-title").textContent = c ? t("ct.formEdit") : t("ct.formNew");
   $("btn-contact-delete").classList.toggle("hidden", !c);
   $("btn-contact-write").classList.toggle("hidden", !c);
+  $("btn-contact-mail").classList.toggle("hidden", !c);
+  $("btn-contact-move").classList.toggle("hidden", !c || !isTauri());
   renderContactGroupChecks(c?.groups ?? (groupFilter ? [groupFilter] : []));
   renderPhoto(c);
 }
@@ -2671,8 +2857,87 @@ function renderGroupEditor(): void {
   $("group-actions").classList.toggle("hidden", !g);
 }
 
+async function renderBooks(): Promise<void> {
+  [booksCache] = await Promise.all([books.list(), loadDirectories()]);
+  // The book or directory shown may have been deleted, or belong to the account shown before.
+  if ("directory" in source ? !currentDirectory() : source.book !== null && !booksCache.some((b) => b.shared && b.id === currentBook())) source = { book: null };
+  const select = $<HTMLSelectElement>("contact-book");
+  select.innerHTML = booksCache.map((b) => html`<option value="${b.shared ? b.id : ""}">${bookName(b)} (${b.contacts})</option>`.value).join("")
+    + directories.map((d) => html`<option value="ldap:${d.id}">LDAP: ${d.name}</option>`.value).join("");
+  select.value = sourceValue(source);
+}
+
+let directorySeq = 0;
+let directoryTimer: ReturnType<typeof setTimeout> | undefined;
+/** The list of a directory: only what a search finds, asked for shortly after the typing stops. */
+function renderDirectory(d: Directory): void {
+  const seq = ++directorySeq;
+  const say = (text: string, bad = false): void => { $("contact-list").innerHTML = html`<li class="p-4 text-center ${bad ? "text-red-600" : "text-slate-400"}">${text}</li>`.value; };
+  clearTimeout(directoryTimer);
+  people = [];
+  const query = input("contact-filter").value.trim();
+  if (query.length < 2) return say(t("ld.type"));
+  say(t("ld.searching"));
+  directoryTimer = setTimeout(() => {
+    books.search(d.id, query).then((found) => {
+      if (seq !== directorySeq) return;
+      people = found;
+      if (!found.length) return say(t("ct.noResults"));
+      $("contact-list").innerHTML = found.map((p, i) => html`
+        <li data-person="${i}" class="px-3 py-2 cursor-pointer hover:bg-slate-50">
+          <div class="font-medium text-slate-800 truncate">${p.name || p.email}</div>
+          <div class="text-slate-500 truncate">${p.email}${p.details.company ? ` · ${p.details.company}` : ""}</div>
+        </li>`.value).join("") + (found.length >= 100 ? html`<li class="p-2 text-center text-slate-400">${t("ld.many", { n: found.length })}</li>`.value : "");
+    }, (e) => { if (seq === directorySeq) say(errorText(e), true); });
+  }, 400);
+}
+
+function showPerson(p: FoundPerson): void {
+  fillContactForm({ id: 0, photo: "", groups: [], ...p });
+  editingContact = null;
+  for (const id of ["btn-contact-delete", "btn-contact-move"]) $(id).classList.add("hidden");
+  $("contact-form-title").textContent = t("ct.formNew");
+  $("contact-status").textContent = t("ld.fromDirectory");
+}
+
+async function manageBooks(): Promise<void> {
+  const book = booksCache.find((b) => b.shared && b.id === currentBook()), d = currentDirectory();
+  const select = async (next: Source | null): Promise<void> => {
+    if (next) source = next;
+    fillContactForm(null);
+    await renderContacts();
+  };
+  const run = (work: () => Promise<void>) => () => void work().catch((e) => { $("contacts-io-status").textContent = errorText(e); });
+  const at = $("btn-books").getBoundingClientRect();
+  showContextMenu(at.left, at.bottom, [
+    { label: `${t("bo.new")}…`, run: run(async () => { const id = await editBook(books, null); if (id) await select({ book: id }); }) },
+    { label: `${t("bo.rename")}…`, disabled: !book, run: run(async () => { if (await editBook(books, book!)) await renderContacts(); }) },
+    { label: `${t("bo.delete")}…`, disabled: !book, run: run(async () => {
+      if (!window.confirm(t("bo.confirmDelete", { name: book!.name, n: book!.contacts }))) return;
+      await books.remove(book!.id);
+      await select({ book: null });
+    }) },
+    { sep: true, label: "" },
+    { label: `${t("ld.new")}…`, run: run(async () => { const id = await editDirectory(books, null); if (id) await select({ directory: id }); }) },
+    { label: `${t("ld.edit")}…`, disabled: !d, run: run(async () => { if (await editDirectory(books, d!)) await renderContacts(); }) },
+    { label: `${t("ld.delete")}…`, disabled: !d, run: run(async () => {
+      if (!window.confirm(t("ld.confirmDelete", { name: d!.name }))) return;
+      await books.removeDirectory(d!.id);
+      await select({ book: null });
+    }) },
+  ]);
+}
+
 async function renderContacts(): Promise<void> {
-  groupsCache = await backend.listGroups();
+  await renderBooks();
+  const directory = currentDirectory();
+  $("contact-tools").classList.toggle("hidden", !!directory);
+  if (directory) {
+    groupsCache = await backend.listGroups(null);
+    return renderDirectory(directory);
+  }
+  directorySeq++;
+  groupsCache = await backend.listGroups(currentBook());
   if (groupFilter && !groupsCache.some((g) => g.id === groupFilter)) groupFilter = 0;
   const sel = $<HTMLSelectElement>("contact-group-filter");
   sel.innerHTML = html`<option value="0">${t("gr.all")}</option>`.value + groupsCache.map((g) => html`
@@ -2680,7 +2945,7 @@ async function renderContacts(): Promise<void> {
   sel.value = String(groupFilter);
   renderGroupEditor();
   const q = input("contact-filter").value.trim().toLowerCase();
-  const all = await backend.listContacts();
+  const all = await backend.listContacts(currentBook());
   const inGroup = all.filter((c) => !groupFilter || c.groups.includes(groupFilter));
   const list = inGroup.filter((c) => !q || [c.name, c.email, ...c.details.emails, c.details.company, c.details.first_name, c.details.last_name, c.details.phone_mobile]
     .join(" ").toLowerCase().includes(q));
@@ -2700,7 +2965,8 @@ async function saveContactFromForm(): Promise<void> {
   const status = $("contact-status");
   try {
     const previous = editingContact === null ? undefined : (await backend.listContacts()).find((c) => c.id === editingContact);
-    const c = await backend.saveContact(editingContact, contactFromForm(previous));
+    const c = await backend.saveContact(editingContact, contactFromForm(previous), currentBook());
+    if ("directory" in source) source = { book: null };
     fillContactForm(c);
     status.textContent = t("ct.saved");
     await renderContacts();
@@ -2755,7 +3021,10 @@ $("btn-contact-write").addEventListener("click", () => {
   const email = input("contact-email").value.trim();
   if (email) composeTo([email]);
 });
+$("btn-contact-mail").addEventListener("click", () => void showParty(input("contact-email").value.trim()));
 $("contact-list").addEventListener("click", (e) => {
+  const person = (e.target as HTMLElement).closest<HTMLElement>("[data-person]")?.dataset.person;
+  if (person !== undefined) { showPerson(people[Number(person)]); return; }
   void (async () => {
     const id = Number((e.target as HTMLElement).closest<HTMLElement>("[data-contact]")?.dataset.contact);
     const c = (await backend.listContacts()).find((x) => x.id === id);
@@ -2788,6 +3057,24 @@ $("btn-add-contact").addEventListener("click", () => {
   $("contact-status").textContent = t("ct.fillIn");
 });
 
+$("contact-book").addEventListener("change", () => {
+  source = sourceOf($<HTMLSelectElement>("contact-book").value);
+  groupFilter = 0;
+  fillContactForm(null);
+  $("contact-status").textContent = $("contacts-io-status").textContent = "";
+  void renderContacts();
+});
+$("btn-books").classList.toggle("hidden", !isTauri());
+$("btn-books").addEventListener("click", (e) => { e.stopPropagation(); void manageBooks(); });
+$("btn-contact-move").addEventListener("click", () => {
+  void (async () => {
+    const from = currentBook() ?? booksCache.find((b) => !b.shared)?.id;
+    if (editingContact === null || from === undefined) return;
+    if (booksCache.length < 2) { $("contact-status").textContent = t("bo.noOther"); return; }
+    if (await transferContact(books, editingContact, from, booksCache)) { fillContactForm(null); await renderContacts(); }
+  })();
+});
+
 // Groups (mailing lists): the filter above the list also selects the group being edited.
 $("contact-group-filter").addEventListener("change", () => {
   groupFilter = Number($<HTMLSelectElement>("contact-group-filter").value);
@@ -2804,7 +3091,7 @@ $("btn-group-save").addEventListener("click", () => {
   void (async () => {
     const status = $("group-status");
     try {
-      const g = await backend.saveGroup(groupFilter || null, input("group-name").value, groupsCache.find((x) => x.id === groupFilter)?.note ?? "", input("group-hidden").checked, null);
+      const g = await backend.saveGroup(groupFilter || null, input("group-name").value, groupsCache.find((x) => x.id === groupFilter)?.note ?? "", input("group-hidden").checked, null, currentBook());
       groupFilter = g.id;
       status.textContent = t("gr.saved");
       await renderContacts();
@@ -2838,7 +3125,7 @@ $("btn-contacts-import").addEventListener("click", () => {
   void (async () => {
     const status = $("contacts-io-status");
     try {
-      const r = await exchange.importContacts();
+      const r = await exchange.importContacts(currentBook());
       if (!r) return;
       status.textContent = t("ct.imported", { found: r.found, added: r.added, updated: r.updated, skipped: r.skipped, groups: r.groups });
       await renderContacts();
@@ -2853,7 +3140,7 @@ $("btn-contacts-export").addEventListener("click", () => {
     const format = $<HTMLSelectElement>("contacts-export-format").value as ContactFormat;
     const g = groupsCache.find((x) => x.id === groupFilter);
     try {
-      const r = await exchange.exportContacts(format, g?.id ?? null, g ? g.name : t("ct.exportFileName"));
+      const r = await exchange.exportContacts(currentBook(), format, g?.id ?? null, g ? g.name : t("ct.exportFileName"));
       if (r) status.textContent = t("ct.exported", { count: r.count, path: r.path });
     } catch (e) {
       status.textContent = String(e instanceof Error ? e.message : e);
@@ -3073,6 +3360,18 @@ async function showSuggestions(): Promise<void> {
       <span class="truncate">${c.saved ? "★ " : ""}${c.name || c.email}</span><span class="text-slate-400 truncate">${c.name ? c.email : ""}</span>
     </button>`.value).join("");
   box.classList.toggle("hidden", found.length + groupHits.length === 0);
+  // Directories are asked only when the typing pauses, and only those the user allowed.
+  if (token.length < 3 || !directories.some((d) => d.suggest)) return;
+  await new Promise((r) => setTimeout(r, 400));
+  if (seq !== suggestSeq) return;
+  const shown = new Set(found.map((c) => c.email.toLowerCase()));
+  const more = (await books.suggest(token).catch(() => [])).filter((p) => !shown.has(p.email.toLowerCase())).slice(0, 5);
+  if (seq !== suggestSeq || !more.length || document.activeElement !== field) return;
+  box.insertAdjacentHTML("beforeend", more.map((p) => html`
+    <button type="button" role="option" data-email="${p.email}" class="w-full text-left px-2 py-1 text-xs hover:bg-blue-50 flex justify-between gap-2">
+      <span class="truncate">LDAP · ${p.name || p.email}</span><span class="text-slate-400 truncate">${p.name ? p.email : ""}</span>
+    </button>`.value).join(""));
+  box.classList.remove("hidden");
 }
 input("comp-to").addEventListener("input", () => void showSuggestions());
 input("comp-to").addEventListener("blur", () => setTimeout(hideSuggestions, 150));
@@ -3191,30 +3490,31 @@ $("btn-export").addEventListener("click", () => {
 });
 mountMenus($("menubar"), {
   message: () => [
-    { label: t("m.newMessage"), hint: "⌘N", run: () => void startNew() },
+    { label: t("m.newMessage"), hint: hintFor("new"), run: () => void startNew() },
     { sep: true, label: "" },
-    { label: t("m.reply"), hint: "⌘R", run: () => void startReply(false), disabled: !cur() },
-    { label: t("m.replyAll"), hint: "⇧⌘R", run: () => void startReply(true), disabled: !cur() },
-    { label: t("m.forward"), hint: "⌘J", run: () => void startForward(), disabled: !cur() },
+    { label: t("m.reply"), hint: hintFor("reply"), run: () => void startReply(false), disabled: !cur() },
+    { label: t("m.replyAll"), hint: hintFor("replyAll"), run: () => void startReply(true), disabled: !cur() },
+    { label: t("m.forward"), hint: hintFor("forward"), run: () => void startForward(), disabled: !cur() },
     { label: t("rd.menu"), disabled: !cur(), run: () => { const m = cur(); if (m) void redirectMessage(m); } },
     { label: t("dr.editAsNew"), disabled: !cur(), run: () => { const m = cur(); if (m) void editAsNew(m); } },
-    { label: t("m.replySelection"), hint: "F4", disabled: !cur() || !readerSelection(), run: () => void startReply(false, "selection") },
-    { label: t("m.replyNoQuote"), hint: "⇧F4", disabled: !cur(), run: () => void startReply(false, "none") },
-    { label: t("pr.menu"), hint: "⌘P", disabled: !state.selection.size, run: () => void printMessages() },
-    { label: t("m.source"), hint: "F9", disabled: !cur(), run: () => { const m = cur(); if (m) void showSource(m); } },
+    { label: t("m.replySelection"), hint: hintFor("replySelection"), disabled: !cur() || !readerSelection(), run: () => void startReply(false, "selection") },
+    { label: t("m.replyNoQuote"), hint: hintFor("replyNoQuote"), disabled: !cur(), run: () => void startReply(false, "none") },
+    { label: t("pr.menu"), hint: hintFor("print"), disabled: !state.selection.size, run: () => void printMessages() },
+    { label: t("m.source"), hint: hintFor("source"), disabled: !cur(), run: () => { const m = cur(); if (m) void showSource(m); } },
     { sep: true, label: "" },
     { label: t("m.moveTo"), disabled: !state.selection.size || state.activeLabel === TRASH || !moveTargets().length, items: () => moveItems(selectedIds()) },
     spamItem(selectedIds()),
     { label: t("rm.menu"), disabled: !cur(), run: () => { const m = cur(); if (m) void askReminder(m.id); } },
+    { label: t("fd.withSender"), disabled: !cur(), run: () => { const m = cur(); if (m) void showPartyOf(m.id); } },
     { sep: true, label: "" },
     ...exportMessageItems(),
     { sep: true, label: "" },
     ...selectionItems(),
     { label: t("msg.emptyTrash"), run: () => void emptyTrash() },
     { sep: true, label: "" },
-    { label: t("m.selectAll"), hint: "⌘A", run: () => void runCommand("selectAll", false) },
-    { label: t("m.nextUnread"), hint: "⌥⌘→", run: () => void goToUnread(1) },
-    { label: t("m.prevUnread"), hint: "⌥⌘←", run: () => void goToUnread(-1) },
+    { label: t("m.selectAll"), hint: hintFor("selectAll"), run: () => void runCommand("selectAll", false) },
+    { label: t("m.nextUnread"), hint: hintFor("nextUnread"), run: () => void goToUnread(1) },
+    { label: t("m.prevUnread"), hint: hintFor("prevUnread"), run: () => void goToUnread(-1) },
   ],
   specials: () => [
     { label: t("m.runFilters"), run: () => { switchTab("rules"); $("btn-run-filters").click(); } },
@@ -3231,8 +3531,9 @@ mountMenus($("menubar"), {
   account: () => [
     { label: t("m.newAccount"), run: () => void openAccountWizard() },
     { label: t("m.accountProps"), run: () => void activeImapEmail().then((e) => (e ? openAccountWizard(e) : switchTab("accounts"))) },
-    { label: t("m.getMail"), hint: "F2", run: () => void getNewMail() },
-    { label: t("m.sendQueued"), hint: "⇧F2", run: () => void sendQueued() },
+    { label: t("m.getMail"), hint: hintFor("getMail"), run: () => void getNewMail() },
+    { label: t("m.sendQueued"), hint: hintFor("sendQueued"), run: () => void sendQueued() },
+    ...(isTauri() ? [{ label: t("pd.menu"), run: () => void showDispatcher() }] : []),
     { label: t("m.deleteAccount"), run: () => void backend.activeAccount().then(deleteAccount) },
     { sep: true, label: "" },
     ...Array.from($<HTMLSelectElement>("sidebar-alias").options).map((o): MenuItem => ({
@@ -3242,11 +3543,12 @@ mountMenus($("menubar"), {
     })),
   ],
   tools: () => [
-    { label: t("fd.menu"), hint: "F7", run: () => void openFinder() },
+    { label: t("fd.menu"), hint: hintFor("finder"), run: () => void openFinder() },
     { label: t("fd.new"), run: () => void openFinder(undefined, true) },
     { sep: true, label: "" },
     { label: t("tab.contacts"), run: () => switchTab("contacts") },
     { label: t("tab.rules"), run: () => switchTab("rules") },
+    { label: t("nb.menu"), hint: hintFor("notes"), run: () => void showNotes() },
     { sep: true, label: "" },
     ...exportAllItems(),
     { label: t("m.contactsImport"), run: () => { switchTab("contacts"); $("btn-contacts-import").click(); } },
@@ -3255,6 +3557,7 @@ mountMenus($("menubar"), {
     { label: t("m.backup"), run: () => void makeBackup() },
     { label: t("bp.menu"), run: () => void autoBackupSettings() },
     { label: t("m.restore"), run: () => void restoreBackup() },
+    ...(isTauri() ? [{ label: t("mt.menu"), run: () => void openMaintenance() }] : []),
   ],
   view: () => [
     ...([["all", "m.viewAll"], ["unread", "m.viewUnread"], ["flagged", "m.viewFlagged"], ["parked", "m.viewParked"]] as const).map(([f, n]): MenuItem => ({
@@ -3287,6 +3590,8 @@ mountMenus($("menubar"), {
   ],
   options: () => [
     { label: t("m.security"), run: () => switchTab("security") },
+    { label: t("sk.menu"), run: () => openShortcuts(showKeys) },
+    { label: t("tc.menu"), run: () => openToolbarSettings(showKeys) },
     { label: t("m.advanced"), run: () => openAdvanced() },
     { sep: true, label: "" },
     ...LANGS.map((l): MenuItem => ({ label: t("m.language", { name: LANG_NAMES[l] }), hint: lang() === l ? "✓" : "", run: () => setLang(l) })),
@@ -3515,9 +3820,11 @@ async function getNewMail(quiet = false): Promise<void> {
       return;
     }
     const { added, errors } = summarize(results);
+    const big = results.reduce((n, r) => n + (r.too_big ?? 0), 0);
     if (errors.length) mailStatus(t("mc.error", { msg: errors.join("; ") }), true);
-    else if (added > 0) mailStatus(t("mc.new", { n: added, time: clock() }));
-    else if (!quiet) mailStatus(t("mc.none", { time: clock() }));
+    else if (added > 0 || !quiet) {
+      mailStatus([added > 0 ? t("mc.new", { n: added, time: clock() }) : t("mc.none", { time: clock() }), big ? t("mc.tooBig", { n: big }) : ""].filter(Boolean).join(" "));
+    }
     // New mail goes through the incoming and outgoing filters (each message once).
     if (added > 0) await sortingEvent("incoming");
     // After the filters, so mail they filed or marked read is not announced.
@@ -3597,7 +3904,7 @@ if (isTauri() && !alone) void listen("mail-arrived", () => void mailArrived());
 
 if (!alone) {
   void loadReminders().then(renderFolders).then(clockTick);
-  setInterval(() => void clockTick(), 30_000);
+  setInterval(() => void clockTick().then(lockWhenIdle), 30_000);
   // Sent, saved or discarded in a composer window.
   composerWindows.onNews((news) => {
     if (news.text) mailStatus(news.text, news.bad);
@@ -3631,7 +3938,10 @@ function readWizard(): MailAccount {
     if (!p) throw new Error(t("ma.badPort"));
     return p;
   };
+  const max = input("ma-max-mb").value.trim() || "0";
+  if (!/^\d{1,4}$/.test(max) || Number(max) > 1000) throw new Error(t("ma.badMax"));
   return {
+    max_mb: Number(max),
     email: input("ma-email").value.trim(),
     name: input("ma-name").value.trim(),
     username: input("ma-username").value.trim(),
@@ -3647,7 +3957,10 @@ function readWizard(): MailAccount {
 
 /** Shows which incoming protocol is chosen (POP3 note under the selector). */
 function showIncoming(): void {
-  $("ma-pop3-note").classList.toggle("hidden", sel("ma-incoming").value !== "pop3");
+  const pop3 = sel("ma-incoming").value === "pop3";
+  $("ma-pop3-note").classList.toggle("hidden", !pop3);
+  $("ma-max-row").classList.toggle("hidden", !pop3);
+  $("ma-max-row").classList.toggle("flex", pop3);
 }
 
 function fillServers(a: Pick<MailAccount, "imap_host" | "imap_port" | "imap_security" | "smtp_host" | "smtp_port" | "smtp_security">): void {
@@ -3690,6 +4003,7 @@ async function openAccountWizard(email?: string): Promise<void> {
     input("ma-username").value = existing.username === existing.email ? "" : existing.username;
     fillServers(existing);
     sel("ma-incoming").value = existing.incoming ?? "imap";
+    input("ma-max-mb").value = String(existing.max_mb ?? 0);
     showIncoming();
   } else {
     fillServers({ imap_host: "", imap_port: 993, imap_security: "tls", smtp_host: "", smtp_port: 465, smtp_security: "tls" });
@@ -3777,8 +4091,10 @@ $("ma-form").addEventListener("submit", (e) => {
 // ---------- interface language ----------
 
 applyStatic();
+showKeys();
 // Text built in code is redrawn in the new language; static text was already swapped by setLang.
 onLangChange(() => {
+  showKeys();
   $("comp-status").title = t("comp.engine", { name: runtimeName() });
   renderTable();
   renderReader();
