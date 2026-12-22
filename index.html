@@ -68,6 +68,7 @@
         <p id="delete-message-status" class="px-2 text-xs text-slate-600 break-words" role="status"></p>
         <div id="table-pane" class="flex-1 overflow-y-auto min-h-0" tabindex="0" data-i18n-aria="list.aria" aria-label="Lista wiadomości">
           <div id="msg-rows" class="divide-y divide-slate-200"></div>
+          <p id="list-more" class="hidden p-3 text-center text-[11px] text-slate-400"></p>
         </div>
         <div id="filter-tabs" class="flex text-[11px] border-t border-slate-200 select-none shrink-0">
           <button data-filter="all" class="ftab px-2 py-1 whitespace-nowrap" data-i18n="filter.all">Wszystkie</button>
@@ -409,10 +410,20 @@
           <input id="gm-client-secret" type="password" autocomplete="off" data-i18n-placeholder="acc.secretUnchanged" placeholder="(bez zmian)" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
           <label for="gm-interval" class="text-slate-600" data-i18n="acc.interval">Sprawdzaj pocztę</label>
           <select id="gm-interval" class="justify-self-start bg-white border border-slate-300 rounded px-2 py-1"></select>
+          <label for="notify-mode" class="text-slate-600" data-i18n="nt.label">Powiadomienia</label>
+          <div class="flex flex-wrap items-center gap-3">
+            <select id="notify-mode" class="bg-white border border-slate-300 rounded px-2 py-1">
+              <option value="full" data-i18n="nt.full">nadawca i temat</option>
+              <option value="count" data-i18n="nt.count">tylko liczba nowych</option>
+              <option value="off" data-i18n="nt.off">wyłączone</option>
+            </select>
+            <label class="flex items-center gap-1.5"><input id="notify-sound" type="checkbox" /><span data-i18n="nt.sound">Dźwięk</span></label>
+            <label class="flex items-center gap-1.5"><input id="notify-badge" type="checkbox" /><span data-i18n="nt.badge">Liczba nieprzeczytanych w Docku</span></label>
+          </div>
         </div>
         <label class="flex items-start gap-2 text-slate-700">
           <input id="gm-mark-seen" type="checkbox" class="mt-0.5" checked />
-          <span><span data-i18n="acc.markSeen">Oznaczaj pobrane wiadomości jako przeczytane na Gmailu</span><br><span class="text-slate-500" data-i18n="acc.markSeenHint">Wiadomości zawsze zostają na Gmailu: BatMail niczego nie usuwa ani nie przenosi. W BatMail nowe wiadomości pozostają nieprzeczytane.</span></span>
+          <span><span data-i18n="acc.markSeen">Oznaczaj pobrane wiadomości jako przeczytane na Gmailu</span><br><span class="text-slate-500" data-i18n="acc.markSeenHint">Pobieranie poczty niczego na Gmailu nie usuwa ani nie przenosi. W BatMail nowe wiadomości pozostają nieprzeczytane.</span></span>
         </label>
         <div class="flex flex-wrap gap-2">
           <button id="gm-save" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="acc.save">Zapisz ustawienia</button>

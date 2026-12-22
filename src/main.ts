@@ -2,7 +2,7 @@ import "./styles.css";
 import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
 import { withSignature } from "./lib/compose";
-import { BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
+import { BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
 import { listen } from "@tauri-apps/api/event";
 import { cidOf, renderMessageHtml } from "./lib/html-message";
 import { domainOf as emailDomain, loadPolicy, savePolicy, trustFor, withDomain, withSender, type ImagePolicy } from "./lib/image-policy";
@@ -21,6 +21,10 @@ import { TRANSPARENCY_LEVELS, currentTransparency, initTransparency, previewTran
 import { THEMES, currentTheme, initTheme, previewTheme, setTheme } from "./theme";
 import { folderIcon } from "./folder-icons";
 import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t, type Key } from "./i18n";
+import { loadNotify, notificationText, saveNotify, type NotifyMode, type NotifySettings } from "./lib/notify";
+import { replyRecipients } from "./lib/reply";
+import { afterRemoval, nextUnread, range } from "./lib/selection";
+import { LIST_COMMANDS, shortcutFor, type Command } from "./lib/shortcuts";
 import { renamedLabel, renameInConfig } from "./lib/folders";
 import { INTERVALS, Scheduler, checkInterval, setCheckInterval, singleFlight } from "./mailcheck";
 import { showAbout } from "./about";
@@ -59,7 +63,13 @@ const state = {
   activeTab: "mail" as Tab,
   activeLabel: "INBOX",
   rows: [] as MessageRow[],
+  /** The message open in the preview; null when none or several are selected. */
   selectedId: null as number | null,
+  /** Selected messages; actions apply to all of them. */
+  selection: new Set<number>(),
+  /** Where a Shift selection starts, and where the keyboard is now. */
+  anchorId: null as number | null,
+  focusId: null as number | null,
   /** The message shown in the preview; reply/forward act on it. */
   current: null as StoredMessage | null,
   sort: { key: "date" as SortKey, dir: "desc" as "asc" | "desc" },
@@ -394,9 +404,10 @@ function templateSourceLabel(source: TemplateSource): string {
 }
 
 /** Fills the body from the template of `action`, puts the caret at %Cursor and refreshes the signature. */
-async function applyTemplate(action: ComposeAction, parent: StoredMessage | null): Promise<void> {
+async function applyTemplate(action: ComposeAction, parent: StoredMessage | null, quoted?: string): Promise<void> {
   $("comp-status").textContent = t("comp.hint"); // not the result of the previous message
   const ctx = composeContext(parent);
+  if (quoted !== undefined && ctx.original) ctx.original.body = quoted;
   // Like The Bat!: the contact's template, then the folder's, the account's and the global one.
   const { template, source } = chooseTemplate(config, action, {
     aliasId: input("comp-from").value,
@@ -427,28 +438,35 @@ async function startNew(to = "", bcc = ""): Promise<void> {
   await applyTemplate("compose", null);
 }
 
-async function startReply(all: boolean): Promise<void> {
+/** Text marked in the preview, in a plain or an HTML message. */
+function readerSelection(): string {
+  const frame = $("reader-html").querySelector("iframe");
+  const inFrame = frame?.contentDocument?.getSelection()?.toString().trim();
+  if (inFrame) return inFrame;
+  const sel = window.getSelection();
+  return sel?.anchorNode && $("reader-body").contains(sel.anchorNode) ? sel.toString().trim() : "";
+}
+
+/** What of the original goes into %Quotes and %Text: everything, the marked text or nothing. */
+type Quoting = "all" | "selection" | "none";
+
+async function startReply(all: boolean, quoting: Quoting = "all"): Promise<void> {
   const parent = state.current;
   if (!parent) return;
+  // F4 with nothing marked quotes the whole message.
+  const quoted = quoting === "none" ? "" : quoting === "selection" ? readerSelection() || undefined : undefined;
   if (!(await releaseComposer())) return;
   session = newSession({ confidential: wasEncrypted(parent.id) });
   state.composeAttachments = [];
   renderComposeAttachments();
   state.parent = parent;
   prefillForReply(parent.id);
-  const own = ownEmails();
-  const recipients = [parent.from_email];
-  if (all) {
-    for (const a of [...parent.to, ...parent.cc]) {
-      const e = emailOnly(a).toLowerCase();
-      if (!own.has(e) && !recipients.some((r) => r.toLowerCase() === e)) recipients.push(emailOnly(a));
-    }
-  }
-  input("comp-to").value = recipients.join(", ");
-  input("comp-cc").value = "";
+  const recipients = replyRecipients(parent, ownEmails(), all);
+  input("comp-to").value = recipients.to.join(", ");
+  input("comp-cc").value = recipients.cc.join(", ");
   input("comp-bcc").value = "";
   input("comp-subject").value = withPrefix("Re", parent.subject);
-  await applyTemplate(all ? "reply_all" : "reply", parent);
+  await applyTemplate(all ? "reply_all" : "reply", parent, quoted);
 }
 
 /** Forwards the message with its attachments; asks only when some of them are not available. */
@@ -597,6 +615,8 @@ function removeIdentity(id: string): void {
 /** Folders of the account shown, in tree order (for "Move to"). */
 let folderList: string[] = [];
 
+let notifySettings: NotifySettings = loadNotify();
+
 async function renderFolders(): Promise<void> {
   const labels = await backend.listLabels();
   const rank = (l: LabelInfo) => { if (l.label === TRASH) return LABEL_ORDER.length + 1; const i = LABEL_ORDER.indexOf(l.label); return i < 0 ? LABEL_ORDER.length : i; };
@@ -623,17 +643,8 @@ async function renderFolders(): Promise<void> {
       <span class="flex-1 truncate text-left">${folderIcon(l.label)} ${labelName(l.label)}</span>
       <span class="w-14 text-right">${l.unread || ""}</span><span class="w-14 text-right opacity-70">${l.total}</span>
     </button>`.value).join("");
+  void notifier.badge(notifySettings.badge).catch(() => undefined);
   $("folder-tree").innerHTML = accounts.map((a) => accountRow(a) + (a.id === activeId ? folderRows : "")).join("");
-}
-
-function sortedRows(): MessageRow[] {
-  const { key, dir } = state.sort;
-  const val = (r: MessageRow) => (key === "date" ? r.date_ts : key === "from" ? fromLabel(r).toLowerCase() : r.subject.toLowerCase());
-  const m = dir === "asc" ? 1 : -1;
-  return [...state.rows].sort((a, b) => {
-    const x = val(a), y = val(b);
-    return (x < y ? -1 : x > y ? 1 : 0) * m || b.id - a.id;
-  });
 }
 
 const FOLDER_COLORS: Record<string, [Key, string]> = {
@@ -653,10 +664,8 @@ function formatSize(n: number): string {
 const AVATAR_COLORS = ["#c0392b", "#2980b9", "#27ae60", "#8e44ad", "#d68910", "#16a085", "#7f8c8d"];
 const initials = (n: string) => n.replace(/[<>"@.]/g, " ").trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
 
-function visibleRows(): MessageRow[] {
-  const rows = sortedRows();
-  return state.filter === "unread" ? rows.filter((r) => !r.seen) : state.filter === "flagged" ? rows.filter((r) => r.starred) : state.filter === "parked" ? rows.filter((r) => r.parked) : rows;
-}
+/** Messages in the list, in its order (sorted and filtered by the store). */
+const visibleRows = (): MessageRow[] => state.rows;
 
 /** In Trash, "delete" removes the local copy for good. */
 const inTrash = (r: { id: number; trashed?: boolean }) => !!r.trashed || state.activeLabel === TRASH;
@@ -684,7 +693,7 @@ function renderTable(): void {
   const drafts = shownDrafts();
   $("msg-rows").innerHTML = drafts.map(draftCard).join("") + (rows.length
     ? rows.map((r) => html`
-      <div data-id="${r.id}" draggable="true" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${r.id === state.selectedId ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
+      <div data-id="${r.id}" draggable="true" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${state.selection.has(r.id) ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
         <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
           <button data-trash="${r.id}" aria-label="${t(inTrash(r) ? "msg.deleteForever" : "msg.delete")}" title="${t(inTrash(r) ? "msg.deleteForever" : "msg.delete")}" class="row-trash leading-none">${TRASH_SVG}</button>
           ${r.trashed ? html`<button data-restore="${r.id}" aria-label="${t("msg.restore")}" title="${t("msg.restore")}" class="leading-none hover:text-sky-500">↺</button>` : ""}
@@ -699,27 +708,57 @@ function renderTable(): void {
         </div>
       </div>`.value).join("")
     : drafts.length ? "" : `<div class="p-6 text-center text-slate-400 text-xs">${t("list.empty")}</div>`);
+  $("list-more").classList.toggle("hidden", !listMore);
+  $("list-more").textContent = listMore ? t("list.more", { n: state.rows.length }) : "";
   for (const id of ["btn-reply", "btn-reply-all", "btn-forward"]) $<HTMLButtonElement>(id).disabled = !state.current;
-  $<HTMLButtonElement>("btn-delete-server").disabled = !state.current || state.current.id !== state.selectedId || deletingMessage;
+  $<HTMLButtonElement>("btn-delete-server").disabled = !state.selection.size || deletingMessage;
+}
+
+/** Messages loaded at once; scrolling to the end loads as many again. */
+const PAGE = 500;
+let listLimit = PAGE;
+let listMore = false;
+let listSeq = 0;
+
+/** Shows the list from its beginning: another folder, search, order or tab. */
+function restartList(): Promise<void> {
+  listLimit = PAGE;
+  $("table-pane").scrollTop = 0;
+  return refreshList();
 }
 
 async function refreshList(): Promise<void> {
+  const seq = ++listSeq;
   const label = state.activeLabel;
-  const [rows, drafts] = await Promise.all([backend.listMessages(label, input("search-input").value), label === DRAFTS ? backend.listDrafts() : []]);
-  if (label !== state.activeLabel) return; // another folder was opened meanwhile and lists itself
+  const only = state.filter;
+  const limit = listLimit;
+  // One more than shown tells whether there is anything further.
+  const view = { sort: state.sort.key, desc: state.sort.dir === "desc", only, limit: limit + 1 };
+  const [rows, drafts] = await Promise.all([backend.listMessages(label, input("search-input").value, view), label === DRAFTS ? backend.listDrafts() : []]);
+  if (seq !== listSeq) return; // a newer request shows its own answer
+  listMore = rows.length > limit;
+  rows.splice(limit);
+  // Opening an unread message takes it off the list of unread ones; it stays in view while it is open.
+  const at = state.rows.findIndex((r) => r.id === state.selectedId);
+  if (at >= 0 && (only === "unread" || label === "UNREAD") && state.rows[at].seen && !rows.some((r) => r.id === state.selectedId)) {
+    rows.splice(at, 0, state.rows[at]);
+  }
   state.rows = rows;
   state.drafts = drafts;
-  if (state.selectedId !== null && !state.rows.some((r) => r.id === state.selectedId)) {
-    state.selectedId = null;
-    state.current = null;
-    renderReader();
-  }
+  const shown = new Set(rows.map((r) => r.id));
+  if (state.selectedId !== null && !shown.has(state.selectedId)) clearSelection();
+  for (const id of state.selection) if (!shown.has(id)) state.selection.delete(id);
+  // One message left of several: open it, as if it had been clicked.
+  if (state.selectedId === null && state.selection.size === 1) void selectMessage([...state.selection][0]);
+  else if (state.selectedId === null) renderReader();
   renderTable();
 }
 
 function renderReader(): void {
   const m = state.current;
   $("reader-empty").classList.toggle("hidden", !!m);
+  const n = state.selection.size;
+  $("reader-empty").textContent = n > 1 ? `${t("sel.count", { n })}. ${t("sel.hint")}` : t("reader.empty");
   $("reader-content").classList.toggle("hidden", !m);
   if (!m) return;
   $("reader-subject").textContent = m.subject;
@@ -1145,8 +1184,50 @@ function showContextMenu(x: number, y: number, items: MenuItem[]): HTMLElement {
   return pop;
 }
 
+function clearSelection(): void {
+  state.selectedId = null;
+  state.current = null;
+  state.readerAttachments = null;
+  state.selection.clear();
+  closeAttachmentPreview();
+  renderReader();
+}
+
+/** Selected messages in the order of the list. */
+const selectedRows = (): MessageRow[] => visibleRows().filter((r) => state.selection.has(r.id));
+const selectedIds = (): number[] => selectedRows().map((r) => r.id);
+
+/** Selects exactly `ids`. One message is opened; several are not, so none of them gets marked read. */
+async function selectMany(ids: number[], focus: number, anchor = state.anchorId): Promise<void> {
+  if (ids.length === 1) {
+    if (state.selectedId !== ids[0]) await selectMessage(ids[0]);
+  } else {
+    clearSelection();
+    state.selection = new Set(ids);
+    renderReader();
+    renderTable();
+  }
+  state.anchorId = anchor;
+  state.focusId = focus;
+  $("msg-rows").querySelector(`[data-id="${focus}"]`)?.scrollIntoView({ block: "nearest" });
+}
+
+/** Click on a message: ⌘ adds or removes it, ⇧ selects everything from the last one clicked. */
+async function clickMessage(id: number, e: MouseEvent): Promise<void> {
+  if (e.shiftKey) {
+    await selectMany(range(visibleRows().map((r) => r.id), state.anchorId, id), id);
+  } else if (e.metaKey || e.ctrlKey) {
+    const ids = new Set(state.selection);
+    if (!ids.delete(id)) ids.add(id);
+    await selectMany([...ids], id, id);
+  } else await selectMessage(id);
+}
+
 async function selectMessage(id: number): Promise<void> {
   state.selectedId = id;
+  state.selection = new Set([id]);
+  state.anchorId = id;
+  state.focusId = id;
   state.current = null;
   state.readerAttachments = null;
   state.readerAttachmentError = "";
@@ -1157,7 +1238,7 @@ async function selectMessage(id: number): Promise<void> {
   if (state.selectedId !== id) return;
   state.current = selected;
   if (state.current && !state.current.seen) {
-    await backend.setMessageSeen(id, true);
+    await backend.setMessagesSeen([id], true);
     void sortingEvent("read", [id]);
     if (state.selectedId !== id) return;
     state.current.seen = true;
@@ -1186,26 +1267,28 @@ async function selectMessage(id: number): Promise<void> {
 
 let deletingMessage = false;
 /**
- * Deletes the selected message after confirmation: only the local copy, or (`onServer`, an
- * explicit choice) also on the server, where it goes to Trash.
+ * Deletes the selected messages after confirmation: only the local copies, or (`onServer`, an
+ * explicit choice) also on the server, where they go to Trash.
  */
-async function removeCurrentMessage(onServer = false): Promise<void> {
-  const message = state.current;
-  if (!message || message.id !== state.selectedId) return;
-  await removeMessage(message, onServer);
+const removeSelected = (onServer = false): Promise<void> => removeMessages(selectedRows(), onServer);
+
+/** After messages left the list: redraws it and opens the next one, if one of them was selected. */
+async function moveOn(gone: number[], ids: number[]): Promise<void> {
+  const left = new Set(gone);
+  const wasSelected = gone.some((id) => state.selection.has(id));
+  const next = afterRemoval(ids, left);
+  if (wasSelected) clearSelection();
+  await Promise.all([renderFolders(), refreshList()]);
+  if (wasSelected && next !== null && !state.selection.size && state.rows.some((r) => r.id === next)) await selectMessage(next);
 }
 
-/** Takes a message out of the local Trash, back to its folders. */
-async function restoreMessage(id: number): Promise<void> {
+/** Takes messages out of the local Trash, back to their folders. */
+async function restoreMessages(ids: number[]): Promise<void> {
+  const shown = visibleRows().map((r) => r.id);
   try {
-    await backend.restoreFromTrash(id);
+    for (const id of ids) await backend.restoreFromTrash(id);
     $("delete-message-status").textContent = t("msg.restored");
-    if (state.selectedId === id && state.activeLabel === TRASH) {
-      state.selectedId = null;
-      state.current = null;
-      renderReader();
-    }
-    await Promise.all([renderFolders(), refreshList()]);
+    await moveOn(ids, shown);
   } catch (e) {
     $("delete-message-status").textContent = t("msg.restoreFailed", { e: errorText(e) });
   }
@@ -1217,66 +1300,120 @@ async function emptyTrash(): Promise<void> {
   try {
     const n = await backend.emptyTrash();
     $("delete-message-status").textContent = t("msg.trashEmptied", { n: String(n) });
-    if (state.activeLabel === TRASH) {
-      state.selectedId = null;
-      state.current = null;
-      renderReader();
-    }
+    if (state.activeLabel === TRASH) clearSelection();
     await Promise.all([renderFolders(), refreshList()]);
   } catch (e) {
     $("delete-message-status").textContent = t("msg.deleteFailed", { e: errorText(e) });
   }
 }
 
-/** Delete one message (to the local Trash, for good from Trash, or on the server). */
-async function removeMessage(message: { id: number; subject: string }, onServer = false): Promise<void> {
-  if (deletingMessage) return;
+/** Deletes messages: to the local Trash, for good from Trash, or on the server. */
+async function removeMessages(rows: MessageRow[], onServer = false): Promise<void> {
+  if (deletingMessage || !rows.length) return;
   deletingMessage = true;
   renderTable();
-  const subject = message.subject || t("comp.noSubject");
+  const ids = rows.map((r) => r.id);
+  const shown = visibleRows().map((r) => r.id);
   // "Delete locally" moves to the local Trash (no question: it can be restored); in Trash it
-  // deletes the local copy for good, after confirmation.
-  const forever = !onServer && inTrash(state.rows.find((r) => r.id === message.id) ?? message);
+  // deletes the local copies for good, after confirmation.
+  const forever = !onServer && rows.some(inTrash);
+  const question = () => (ids.length > 1
+    ? t(onServer ? "msg.confirmDeleteServerN" : "msg.confirmDeleteForeverN", { n: ids.length })
+    : t(onServer ? "msg.confirmDeleteServer" : "msg.confirmDeleteForever", { subject: rows[0].subject || t("comp.noSubject") }));
   let done = t(onServer ? "msg.deleted" : forever ? "msg.deletedForever" : "msg.trashed");
   try {
     const removed = await deleteLocalMessage(
-      message.id,
-      () => (!onServer && !forever) || window.confirm(t(onServer ? "msg.confirmDeleteServer" : "msg.confirmDeleteForever", { subject })),
-      async (id) => {
+      ids,
+      () => (!onServer && !forever) || window.confirm(question()),
+      async (ids) => {
         $("delete-message-status").textContent = t(onServer ? "msg.deletingServer" : "msg.deleting");
-        if (!onServer) return forever ? backend.deleteLocalMessage(id) : backend.trashLocalMessage(id);
-        const r = await backend.deleteMessageOnServer(id);
+        if (!onServer) {
+          for (const id of ids) await (forever ? backend.deleteLocalMessage(id) : backend.trashLocalMessage(id));
+          return;
+        }
+        const r = await backend.deleteMessagesOnServer(ids);
         done = !r.done ? t("msg.deleteServerQueued", { e: r.error }) : t(r.to_trash ? "msg.deletedServerTrash" : "msg.deletedServerGone");
       },
     );
     if (!removed) return;
-    if (state.selectedId === message.id) {
-      state.selectedId = null;
-      state.current = null;
-      state.readerAttachments = null;
-      closeAttachmentPreview();
-      renderReader();
-    }
     $("delete-message-status").textContent = done;
     try {
-      await Promise.all([renderFolders(), refreshList()]);
+      await moveOn(ids, shown);
     } catch (e) {
       $("delete-message-status").textContent = t("msg.refreshFailed", { e: errorText(e) });
     }
   } catch (e) {
     $("delete-message-status").textContent = t(onServer ? "msg.deleteServerFailed" : "msg.deleteFailed", { e: errorText(e) });
+    // Some of several may be gone already.
+    if (ids.length > 1) await Promise.all([renderFolders(), refreshList()]).catch(() => undefined);
   } finally {
     deletingMessage = false;
     renderTable();
   }
 }
 
+// ---------- actions on the selection ----------
+
+/** Runs a change of the selected messages and shows it in the list, the tree and the preview. */
+async function changeSelected(change: (ids: number[]) => Promise<void>): Promise<void> {
+  const ids = selectedIds();
+  if (!ids.length) return;
+  try {
+    await change(ids);
+    const open = state.selectedId;
+    const [, , current] = await Promise.all([renderFolders(), refreshList(), open === null ? null : backend.getMessage(open)]);
+    if (current && state.selectedId === open) state.current = current;
+    renderTable();
+  } catch (e) { listStatus(errorText(e)); }
+}
+
+const markSelected = (seen: boolean) => changeSelected(async (ids) => {
+  await backend.setMessagesSeen(ids, seen);
+  if (seen) void sortingEvent("read", ids);
+});
+/** Star and park: when the selected messages differ, all of them get the mark. */
+const starSelected = () => { const on = !selectedRows().every((r) => r.starred); return changeSelected((ids) => backend.setMessagesStarred(ids, on)); };
+const parkSelected = () => { const on = !selectedRows().every((r) => r.parked); return changeSelected((ids) => backend.setMessagesParked(ids, on)); };
+
+async function goToUnread(step: 1 | -1): Promise<void> {
+  const id = nextUnread(visibleRows(), state.focusId, step);
+  if (id === null) listStatus(t("sel.noUnread"));
+  else await selectMessage(id);
+}
+
+/** Arrows, Home and End; with Shift they extend the selection. */
+async function moveFocus(command: "up" | "down" | "first" | "last", extend: boolean): Promise<void> {
+  const ids = visibleRows().map((r) => r.id);
+  if (!ids.length) return;
+  const at = state.focusId === null ? -1 : ids.indexOf(state.focusId);
+  const next = command === "first" ? 0 : command === "last" ? ids.length - 1
+    : command === "down" ? Math.min(at + 1, ids.length - 1) : Math.max(at < 0 ? 0 : at - 1, 0);
+  if (extend && at >= 0) await selectMany(range(ids, state.anchorId, ids[next]), ids[next]);
+  else await selectMessage(ids[next]);
+}
+
+/** Entries shared by the Message menu and the right-click menu. */
+const selectionItems = (): MenuItem[] => {
+  const rows = selectedRows();
+  const none = !rows.length;
+  return [
+    { label: t("m.markRead"), hint: "⌃M", disabled: none || rows.every((r) => r.seen), run: () => void markSelected(true) },
+    { label: t("m.markUnread"), hint: "⌘U", disabled: none || rows.every((r) => !r.seen), run: () => void markSelected(false) },
+    { label: t(!none && rows.every((r) => r.starred) ? "m.unstar" : "m.star"), hint: "⌘G", disabled: none, run: () => void starSelected() },
+    { label: t(!none && rows.every((r) => r.parked) ? "m.unpark" : "m.park"), hint: "⇧⌘J", disabled: none, run: () => void parkSelected() },
+    { sep: true, label: "" },
+    ...(rows.some((r) => r.trashed) ? [{ label: t("msg.restore"), run: () => void restoreMessages(rows.filter((r) => r.trashed).map((r) => r.id)) }] : []),
+    { icon: "trash", iconClass: "trash-icon", label: t(rows.some(inTrash) ? "msg.deleteForever" : "msg.delete"), hint: "⌫", disabled: none || deletingMessage, run: () => void removeSelected() },
+    { label: t("msg.deleteServer"), disabled: none || deletingMessage, run: () => void removeSelected(true) },
+  ];
+};
+
 async function selectLabel(label: string): Promise<void> {
   state.activeLabel = label;
-  state.selectedId = null;
-  state.current = null;
-  renderReader();
-  await Promise.all([renderFolders(), refreshList()]);
+  clearSelection();
+  state.anchorId = null;
+  state.focusId = null;
+  await Promise.all([renderFolders(), restartList()]);
 }
 
 function switchTab(tab: Tab): void {
@@ -1445,6 +1582,8 @@ const listStatus = (text: string) => { $("delete-message-status").textContent = 
 const moveTargets = (): string[] => folderList.filter((l) => l !== state.activeLabel && !VIRTUAL.has(l) && !["SENT", "DRAFT", TRASH].includes(l));
 
 async function moveTo(ids: number[], to: string): Promise<void> {
+  const wasSelected = ids.some((id) => state.selection.has(id));
+  const shown = visibleRows().map((r) => r.id);
   try {
     const n = await backend.moveMessages(ids, state.activeLabel, to);
     listStatus(n ? t("fo.moved", { folder: labelName(to), n }) : "");
@@ -1452,6 +1591,9 @@ async function moveTo(ids: number[], to: string): Promise<void> {
     listStatus(t("fo.failed", { e: errorText(e) }));
   }
   await Promise.all([renderFolders(), refreshList()]);
+  // In a virtual folder a moved message stays in view, and so does the selection.
+  const next = afterRemoval(shown, new Set(ids));
+  if (wasSelected && !state.selection.size && next !== null && state.rows.some((r) => r.id === next)) await selectMessage(next);
 }
 
 const moveItems = (ids: number[]): MenuItem[] => moveTargets().map((l) => ({ label: labelName(l), run: () => void moveTo(ids, l) }));
@@ -1523,12 +1665,16 @@ $("msg-rows").addEventListener("contextmenu", (e) => {
   if (!id) return;
   e.preventDefault();
   const { clientX: x, clientY: y } = e;
-  if (state.selectedId !== id) void selectMessage(id);
-  const targets = moveItems([id]);
+  // Right-click inside the selection acts on all of it, elsewhere on the message under the pointer.
+  if (!state.selection.has(id)) void selectMessage(id);
+  const ids = selectedIds();
+  const targets = moveItems(ids);
   showContextMenu(x, y, [
-    { label: t("dr.editAsNew"), run: () => void backend.getMessage(id).then((m) => (m ? editAsNew(m) : undefined)) },
+    { label: t("dr.editAsNew"), disabled: ids.length > 1, run: () => void backend.getMessage(id).then((m) => (m ? editAsNew(m) : undefined)) },
     { label: `${t("m.moveTo")}…`, disabled: !targets.length || state.activeLabel === TRASH, run: () => showContextMenu(x, y, targets) },
-    spamItem([id]),
+    spamItem(ids),
+    { sep: true, label: "" },
+    ...selectionItems(),
   ]);
 });
 
@@ -1543,7 +1689,7 @@ const DRAG_TYPE = "application/x-batmail-messages";
 $("msg-rows").addEventListener("dragstart", (e) => {
   const id = (e.target as HTMLElement).closest<HTMLElement>("[data-id]")?.dataset.id;
   if (!id || !e.dataTransfer) return;
-  e.dataTransfer.setData(DRAG_TYPE, JSON.stringify([Number(id)]));
+  e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(state.selection.has(Number(id)) ? selectedIds() : [Number(id)]));
   e.dataTransfer.effectAllowed = "move";
 });
 const dropFolder = (e: DragEvent): HTMLElement | null => {
@@ -1580,63 +1726,117 @@ $("msg-rows").addEventListener("click", (e) => {
     const star = target.closest<HTMLElement>("[data-star]");
     if (star) {
       const id = Number(star.dataset.star);
-      await backend.setMessageStarred(id, star.dataset.starred !== "true");
+      await backend.setMessagesStarred([id], star.dataset.starred !== "true");
       await Promise.all([renderFolders(), refreshList()]);
       return;
     }
     const trash = target.closest<HTMLElement>("[data-trash]");
     if (trash) {
       const row = state.rows.find((r) => r.id === Number(trash.dataset.trash));
-      if (row) await removeMessage(row);
+      if (row) await removeMessages([row]);
       return;
     }
     const restore = target.closest<HTMLElement>("[data-restore]");
     if (restore) {
-      await restoreMessage(Number(restore.dataset.restore));
+      await restoreMessages([Number(restore.dataset.restore)]);
       return;
     }
     const park = target.closest<HTMLElement>("[data-park]");
     if (park) {
-      await backend.setMessageParked(Number(park.dataset.park), park.dataset.parked !== "true");
+      await backend.setMessagesParked([Number(park.dataset.park)], park.dataset.parked !== "true");
       await refreshList();
       return;
     }
     const id = target.closest<HTMLElement>("[data-id]")?.dataset.id;
-    if (id) await selectMessage(Number(id));
+    if (id) await clickMessage(Number(id), e);
   })();
 });
 
 $<HTMLSelectElement>("sort-select").addEventListener("change", (e) => {
   const [key, dir] = (e.target as HTMLSelectElement).value.split(":");
   state.sort = { key: key as SortKey, dir: dir as "asc" | "desc" };
-  renderTable();
+  void restartList();
 });
 document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.addEventListener("click", () => {
   state.filter = t.dataset.filter as typeof state.filter;
-  renderTable();
+  void restartList();
 }));
 
-/** Arrow keys move through the list; shortcuts take Cmd on macOS and Ctrl elsewhere. */
+/** Sends again what is waiting in the outbox (⇧F2 in The Bat!). Refused or uncertain messages are left for the user to decide. */
+async function sendQueued(): Promise<void> {
+  const waiting = (await backend.outbox()).filter((r) => r.kind === "smtp_send" && r.status === "pending");
+  if (!waiting.length) { mailStatus(t("q.none")); return; }
+  let sent = 0;
+  const errors: string[] = [];
+  for (const row of waiting) {
+    try {
+      const r = await gmail.retry(row.id);
+      if (r.status === "sent") sent++;
+      else errors.push(r.error || r.status);
+    } catch (e) { errors.push(errorText(e)); }
+  }
+  mailStatus([sent ? t("q.sent", { n: sent }) : "", errors.length ? t("q.failed", { e: [...new Set(errors)].join("; ") }) : ""].filter(Boolean).join(" "), errors.length > 0);
+}
+
+async function runCommand(command: Command, shift: boolean): Promise<void> {
+  switch (command) {
+    case "getMail": return getNewMail();
+    case "sendQueued": return sendQueued();
+    case "new": return startNew();
+    case "reply": return startReply(false);
+    case "replyAll": return startReply(true);
+    case "replySelection": return startReply(false, "selection");
+    case "replyNoQuote": return startReply(false, "none");
+    case "forward": return startForward();
+    case "editAsNew": return state.current ? editAsNew(state.current) : undefined;
+    case "search": switchTab("mail"); input("search-input").focus(); return;
+    case "contacts": switchTab("contacts"); return;
+    case "rules": switchTab("rules"); return;
+    case "send": return sendMessage();
+    case "saveDraft": return autosave();
+    case "close": return closeComposer();
+    case "delete": return removeSelected();
+    case "markRead": return markSelected(true);
+    case "markUnread": return markSelected(false);
+    case "star": return starSelected();
+    case "park": return parkSelected();
+    case "selectAll": {
+      const ids = visibleRows().map((r) => r.id);
+      return ids.length ? selectMany(ids, state.focusId ?? ids[0], state.anchorId ?? ids[0]) : undefined;
+    }
+    case "nextUnread": return goToUnread(1);
+    case "prevUnread": return goToUnread(-1);
+    default: return moveFocus(command, shift);
+  }
+}
+
+/** One place for every shortcut (see lib/shortcuts.ts). */
 document.addEventListener("keydown", (e) => {
-  const mod = e.metaKey || e.ctrlKey;
-  const typing = (e.target as HTMLElement).closest("input, textarea, select") !== null;
-  if (e.key === "F2" || (mod && e.shiftKey && e.key.toLowerCase() === "n")) { e.preventDefault(); void getNewMail(); return; }
-  if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); void startNew(); return; }
-  if (mod && e.key.toLowerCase() === "r") { e.preventDefault(); void startReply(e.shiftKey); return; }
-  if (mod && e.key.toLowerCase() === "j") { e.preventDefault(); void startForward(); return; }
-  if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); input("search-input").focus(); return; }
-  if (e.key === "Escape" && composerOpen()) { void closeComposer(); return; }
-  if (typing || state.activeTab !== "mail" || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+  const command = shortcutFor(e);
+  if (!command || e.defaultPrevented) return;
+  const target = e.target as HTMLElement;
+  const inDialog = target.closest('dialog, [role="dialog"]:not(#composer-pane), .menu-pop') !== null;
+  if (inDialog) return;
+  if (LIST_COMMANDS.has(command)) {
+    if (state.activeTab !== "mail" || composerOpen() || target.closest("input, textarea, select")) return;
+    // Holding the key down must not empty the folder.
+    if (command === "delete" && e.repeat) return;
+  }
+  const writing = command === "send" || command === "saveDraft" || command === "close";
+  if (writing && !composerOpen()) return;
+  if (command === "send" && $<HTMLButtonElement>("btn-send-msg").disabled) return;
   e.preventDefault();
-  const rows = visibleRows();
-  if (!rows.length) return;
-  const i = rows.findIndex((r) => r.id === state.selectedId);
-  const next = e.key === "ArrowDown" ? Math.min(i + 1, rows.length - 1) : Math.max(i < 0 ? 0 : i - 1, 0);
-  void selectMessage(rows[next].id);
+  void runCommand(command, e.shiftKey);
 });
 
 document.querySelectorAll<HTMLElement>(".action-pill").forEach((p) => p.addEventListener("click", () => { setAction(p.dataset.action as ComposeAction); draftEdited(); }));
-input("search-input").addEventListener("input", () => void refreshList());
+input("search-input").addEventListener("input", () => void restartList());
+$("table-pane").addEventListener("scroll", () => {
+  const pane = $("table-pane");
+  if (!listMore || listLimit > state.rows.length || pane.scrollTop + pane.clientHeight < pane.scrollHeight - 600) return;
+  listLimit += PAGE;
+  void refreshList();
+});
 ["comp-from", "comp-to", "comp-cc", "comp-bcc", "comp-subject", "comp-body"].forEach((id) => $(id).addEventListener("input", () => { draftEdited(); void updateComposerPreview(); }));
 $("comp-sec-box").addEventListener("change", () => draftEdited());
 $("sidebar-alias").addEventListener("change", (e) => {
@@ -1652,7 +1852,7 @@ for (const type of ["pagehide", "blur"] as const) window.addEventListener(type, 
 $("btn-reply").addEventListener("click", () => void startReply(false));
 $("btn-reply-all").addEventListener("click", () => void startReply(true));
 $("btn-forward").addEventListener("click", () => void startForward());
-$("btn-delete-server").addEventListener("click", () => void removeCurrentMessage(true));
+$("btn-delete-server").addEventListener("click", () => void removeSelected(true));
 
 $("btn-inspect-mime").addEventListener("click", () => switchTab("mime"));
 $<HTMLInputElement>("comp-files").addEventListener("change", (event) => {
@@ -2328,19 +2528,20 @@ mountMenus($("menubar"), {
     { label: t("m.replyAll"), hint: "⇧⌘R", run: () => void startReply(true), disabled: !cur() },
     { label: t("m.forward"), hint: "⌘J", run: () => void startForward(), disabled: !cur() },
     { label: t("dr.editAsNew"), disabled: !cur(), run: () => { const m = cur(); if (m) void editAsNew(m); } },
-    { label: t("msg.deleteServer"), run: () => void removeCurrentMessage(true), disabled: !cur() || deletingMessage },
+    { label: t("m.replySelection"), hint: "F4", disabled: !cur() || !readerSelection(), run: () => void startReply(false, "selection") },
+    { label: t("m.replyNoQuote"), hint: "⇧F4", disabled: !cur(), run: () => void startReply(false, "none") },
     { sep: true, label: "" },
-    { label: t("m.moveTo"), disabled: !cur() || state.activeLabel === TRASH || !moveTargets().length, items: () => { const m = cur(); return m ? moveItems([m.id]) : []; } },
-    spamItem(cur() ? [cur()!.id] : []),
+    { label: t("m.moveTo"), disabled: !state.selection.size || state.activeLabel === TRASH || !moveTargets().length, items: () => moveItems(selectedIds()) },
+    spamItem(selectedIds()),
     { sep: true, label: "" },
     ...exportMessageItems(),
     { sep: true, label: "" },
-    { label: cur()?.starred ? t("m.unstar") : t("m.star"), disabled: !cur(), run: () => { const m = cur(); if (m) void backend.setMessageStarred(m.id, !m.starred).then(() => Promise.all([selectMessage(m.id), refreshList()])); } },
-    { label: state.rows.find((r) => r.id === cur()?.id)?.parked ? t("m.unpark") : t("m.park"), disabled: !cur(), run: () => { const r = state.rows.find((x) => x.id === cur()?.id); if (r) void backend.setMessageParked(r.id, !r.parked).then(refreshList); } },
-    { icon: "trash", iconClass: "trash-icon", label: t(cur() && inTrash(state.rows.find((r) => r.id === cur()?.id) ?? cur()!) ? "msg.deleteForever" : "msg.delete"), run: () => void removeCurrentMessage(), disabled: !cur() || deletingMessage },
-    ...(state.rows.find((r) => r.id === cur()?.id)?.trashed ? [{ label: t("msg.restore"), run: () => { const m = cur(); if (m) void restoreMessage(m.id); } }] : []),
+    ...selectionItems(),
     { label: t("msg.emptyTrash"), run: () => void emptyTrash() },
-    { label: cur()?.seen ? t("m.markUnread") : t("m.markRead"), disabled: !cur(), run: () => { const m = cur(); if (!m) return; const next = !m.seen; void backend.setMessageSeen(m.id, next).then(async () => { const row = state.rows.find((r) => r.id === m.id); if (row) row.seen = next; m.seen = next; renderTable(); await renderFolders(); if (next) void sortingEvent("read", [m.id]); }); } },
+    { sep: true, label: "" },
+    { label: t("m.selectAll"), hint: "⌘A", run: () => void runCommand("selectAll", false) },
+    { label: t("m.nextUnread"), hint: "⌥⌘→", run: () => void goToUnread(1) },
+    { label: t("m.prevUnread"), hint: "⌥⌘←", run: () => void goToUnread(-1) },
   ],
   specials: () => [
     { label: t("m.runFilters"), run: () => { switchTab("rules"); $("btn-run-filters").click(); } },
@@ -2358,6 +2559,7 @@ mountMenus($("menubar"), {
     { label: t("m.newAccount"), run: () => void openAccountWizard() },
     { label: t("m.accountProps"), run: () => void activeImapEmail().then((e) => (e ? openAccountWizard(e) : switchTab("accounts"))) },
     { label: t("m.getMail"), hint: "F2", run: () => void getNewMail() },
+    { label: t("m.sendQueued"), hint: "⇧F2", run: () => void sendQueued() },
     { label: t("m.deleteAccount"), run: () => void backend.activeAccount().then(deleteAccount) },
     { sep: true, label: "" },
     ...Array.from($<HTMLSelectElement>("sidebar-alias").options).map((o): MenuItem => ({
@@ -2381,7 +2583,7 @@ mountMenus($("menubar"), {
   ],
   view: () => [
     ...([["all", "m.viewAll"], ["unread", "m.viewUnread"], ["flagged", "m.viewFlagged"], ["parked", "m.viewParked"]] as const).map(([f, n]): MenuItem => ({
-      label: t(n), hint: state.filter === f ? "✓" : "", run: () => { state.filter = f; renderTable(); },
+      label: t(n), hint: state.filter === f ? "✓" : "", run: () => { state.filter = f; void restartList(); },
     })),
     { sep: true, label: "" },
     { label: t("m.themes"), items: () => THEMES.map((id): MenuItem => ({
@@ -2632,12 +2834,38 @@ async function getNewMail(quiet = false): Promise<void> {
     else if (!quiet) mailStatus(t("mc.none", { time: clock() }));
     // New mail goes through the incoming and outgoing filters (each message once).
     if (added > 0) await sortingEvent("incoming");
+    // After the filters, so mail they filed or marked read is not announced.
+    await announceNewMail();
   } catch (e) {
     mailStatus(t("mc.error", { msg: String(e instanceof Error ? e.message : e) }), true);
   } finally {
     btn.disabled = false;
   }
 }
+
+/** macOS notification about new mail in the Inbox; not while BatMail is the window in use. */
+async function announceNewMail(): Promise<void> {
+  try {
+    const arrivals = await notifier.takeArrivals();
+    if (document.hasFocus()) return;
+    const text = notificationText(arrivals, notifySettings.mode, { count: (n) => t("nt.new", { n }), noSubject: t("comp.noSubject") });
+    if (text) await notifier.show(text, notifySettings.sound);
+  } catch (e) { console.warn("notification", e); }
+}
+
+function renderNotifySettings(): void {
+  $<HTMLSelectElement>("notify-mode").value = notifySettings.mode;
+  input("notify-sound").checked = notifySettings.sound;
+  input("notify-badge").checked = notifySettings.badge;
+}
+for (const id of ["notify-mode", "notify-sound", "notify-badge"]) {
+  $(id).addEventListener("change", () => {
+    notifySettings = { mode: $<HTMLSelectElement>("notify-mode").value as NotifyMode, sound: input("notify-sound").checked, badge: input("notify-badge").checked };
+    saveNotify(notifySettings);
+    void notifier.badge(notifySettings.badge).catch(() => undefined);
+  });
+}
+renderNotifySettings();
 
 $("btn-get-mail").addEventListener("click", () => void getNewMail());
 

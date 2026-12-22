@@ -93,6 +93,9 @@ pub struct Expanded {
 /// Prefixes every line with `> ` (nested quotes become `>>` without a space). Blank lines
 /// become a bare `>`, and trailing blank lines are dropped.
 pub fn quote(body: &str) -> String {
+    if body.trim().is_empty() {
+        return String::new();
+    }
     let body = body.replace("\r\n", "\n");
     let body = body.trim_end_matches('\n');
     body.split('\n')
@@ -243,6 +246,7 @@ mod tests {
     #[test]
     fn quoting_rules() {
         assert_eq!(quote("a\r\n\r\nb\n\n"), "> a\n>\n> b");
+        assert_eq!(quote("\n"), "");
         assert_eq!(quote("> już cytat\nnowa"), ">> już cytat\n> nowa");
     }
 }

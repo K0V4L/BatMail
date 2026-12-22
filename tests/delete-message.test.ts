@@ -30,7 +30,7 @@ describe("deleting from the server", () => {
     vi.resetModules();
     const { mockBackend } = await import("../src/lib/mock-db");
     const id = (await mockBackend.listMessages("INBOX"))[0].id;
-    await expect(deleteLocalMessage(id, () => true, (x) => mockBackend.deleteMessageOnServer(x).then(() => undefined))).rejects.toThrow();
+    await expect(deleteLocalMessage(id, () => true, () => mockBackend.deleteMessagesOnServer().then(() => undefined))).rejects.toThrow();
     expect(await mockBackend.getMessage(id)).not.toBeNull();
   });
 });

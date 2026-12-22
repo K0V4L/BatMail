@@ -1,17 +1,18 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { mockBackend } from "./mock-db";
 import { t } from "../i18n";
+import type { Arrivals } from "./notify";
 import { parseDraft, type DraftPayload, type EncodedFile, type StoredDraft } from "./drafts";
 import { resolveSignatureLocal } from "./signatures";
 import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
 import type { AccountSync, MailAccount, MailAccountView, Preset, TestResult } from "./accounts";
 import type {
-  Approved, EventReport, FilterCategory, FolderMode,
+  ListView, Approved, EventReport, FilterCategory, FolderMode,
   AccountInfo, AttachmentList, ServerDelete, ComposeContext, Contact, ContactFormat, ContactGroup, ContactImportReport, ContactInput, DeliveryResult, ExportScope, Exported, MessageFormat, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
 
 export interface Backend {
-  listMessages(label: string, query?: string): Promise<MessageRow[]>;
+  listMessages(label: string, query: string, view: ListView): Promise<MessageRow[]>;
   listLabels(): Promise<LabelInfo[]>;
   getMessage(id: number): Promise<StoredMessage | null>;
   /** Deletes the local copy only, without contacting the mail server. */
@@ -23,7 +24,7 @@ export interface Backend {
   /** Deletes for good everything in the local Trash; returns how many. */
   emptyTrash(): Promise<number>;
   /** Explicit "delete from server": to the server's Trash (POP3: deleted), and removed here. */
-  deleteMessageOnServer(id: number): Promise<ServerDelete>;
+  deleteMessagesOnServer(ids: number[]): Promise<ServerDelete>;
   listAttachments(id: number): Promise<AttachmentList | null>;
   saveAttachment(id: number): Promise<boolean>;
   recoverAttachments(id: number): Promise<void>;
@@ -35,9 +36,9 @@ export interface Backend {
   saveAllAttachments(messageId: number): Promise<number>;
   /** Removes the local copy of an attachment (the message on the server is not changed). */
   deleteAttachment(id: number): Promise<void>;
-  setMessageSeen(id: number, seen: boolean): Promise<void>;
-  setMessageStarred(id: number, starred: boolean): Promise<void>;
-  setMessageParked(id: number, parked: boolean): Promise<void>;
+  setMessagesSeen(ids: number[], seen: boolean): Promise<void>;
+  setMessagesStarred(ids: number[], starred: boolean): Promise<void>;
+  setMessagesParked(ids: number[], parked: boolean): Promise<void>;
   /** Moves messages out of the folder they are shown in; the server follows in the background. */
   moveMessages(ids: number[], from: string, to: string): Promise<number>;
   markFolderRead(label: string): Promise<number>;
@@ -74,14 +75,14 @@ export interface Backend {
 
 /** Rust store inside the app; in-memory TypeScript stand-in in a plain browser. */
 const tauriBackend: Backend = {
-  listMessages: (label, query) => invoke("list_messages", { label, query: query?.trim() || null }),
+  listMessages: (label, query, { limit, ...view }) => invoke("list_messages", { label, query: query.trim() || null, view, limit }),
   listLabels: () => invoke("list_labels"),
   getMessage: (id) => invoke("get_message", { id }),
   deleteLocalMessage: (id) => invoke("delete_local_message", { id }),
   trashLocalMessage: (id) => invoke("trash_local_message", { id }),
   restoreFromTrash: (id) => invoke("restore_from_trash", { id }),
   emptyTrash: () => invoke("empty_trash"),
-  deleteMessageOnServer: (id) => invoke("delete_message_on_server", { id }),
+  deleteMessagesOnServer: (ids) => invoke("delete_messages_on_server", { ids }),
   listAttachments: (messageId) => invoke("list_attachments", { messageId }),
   saveAttachment: (id) => invoke("save_attachment", { id }),
   recoverAttachments: (messageId) => invoke("recover_attachments", { messageId }),
@@ -89,9 +90,9 @@ const tauriBackend: Backend = {
   openAttachment: (id, confirmed) => invoke("open_attachment", { id, confirmed }),
   saveAllAttachments: (messageId) => invoke("save_all_attachments", { messageId }),
   deleteAttachment: (id) => invoke("delete_attachment", { id }),
-  setMessageSeen: (id, seen) => invoke("set_message_seen", { id, seen }),
-  setMessageStarred: (id, starred) => invoke("set_message_starred", { id, starred }),
-  setMessageParked: (id, parked) => invoke("set_message_parked", { id, parked }),
+  setMessagesSeen: (ids, seen) => invoke("set_messages_seen", { ids, seen }),
+  setMessagesStarred: (ids, starred) => invoke("set_messages_starred", { ids, starred }),
+  setMessagesParked: (ids, parked) => invoke("set_messages_parked", { ids, parked }),
   moveMessages: (ids, from, to) => invoke("move_messages", { ids, from, to }),
   markFolderRead: (label) => invoke("mark_folder_read", { label }),
   createFolder: (name) => invoke("folder_create", { name }),
@@ -218,3 +219,10 @@ export async function expandTemplate(template: string, context: MacroContext): P
 }
 
 export const runtimeName = (): string => (isTauri() ? "Tauri (Rust)" : t("runtime.browser"));
+
+/** New mail notifications and the Dock number exist only in the app. */
+export const notifier = {
+  takeArrivals: (): Promise<Arrivals> => (isTauri() ? invoke("take_arrivals") : Promise.resolve({ count: 0, newest: [] })),
+  show: (text: { title: string; body: string }, sound: boolean): Promise<void> => (isTauri() ? invoke("show_notification", { ...text, sound }) : Promise.resolve()),
+  badge: (on: boolean): Promise<void> => (isTauri() ? invoke("update_badge", { on }) : Promise.resolve()),
+};

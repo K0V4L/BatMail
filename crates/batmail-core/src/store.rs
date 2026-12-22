@@ -512,6 +512,44 @@ mod outbox_delivery_tests {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListSort {
+    #[default]
+    Date,
+    From,
+    Subject,
+}
+
+/// Tab under the message list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListOnly {
+    #[default]
+    All,
+    Unread,
+    Flagged,
+    Parked,
+}
+
+/// Order and tab of the message list; the default is newest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub struct ListView {
+    pub sort: ListSort,
+    pub desc: bool,
+    pub only: ListOnly,
+}
+
+impl Default for ListView {
+    fn default() -> Self {
+        Self {
+            sort: ListSort::Date,
+            desc: true,
+            only: ListOnly::All,
+        }
+    }
+}
+
 impl Store {
     /// Opens (or creates) the database; an encrypted file is unlocked with the key registered
     /// by [`crate::dbcrypt::set_key`].
@@ -1046,8 +1084,21 @@ impl Store {
         query: Option<&str>,
         limit: u32,
     ) -> Result<Vec<MessageRow>> {
+        self.list_messages_view(account_id, label, query, ListView::default(), limit)
+    }
+
+    /// Like `list_messages`, in the order and under the tab chosen in the list. Both apply
+    /// before `limit`, so a long folder can be read part by part.
+    pub fn list_messages_view(
+        &self,
+        account_id: i64,
+        label: &str,
+        query: Option<&str>,
+        view: ListView,
+        limit: u32,
+    ) -> Result<Vec<MessageRow>> {
         let fts = query.and_then(fts_query);
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT m.id, m.gm_thrid, m.from_name, m.from_email, m.subject, m.date_ts, m.snippet,
                     m.has_attachments, m.seen, m.starred, m.color, m.parked,
                     length(CAST(m.body_text AS BLOB)) + length(CAST(COALESCE(m.body_html, '') AS BLOB)),
@@ -1066,9 +1117,22 @@ impl Store {
                     WHEN 'ATTACHMENTS' THEN m.has_attachments = 1
                     ELSE EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = ?2) END)
                AND (?3 IS NULL OR m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?3))
-             ORDER BY m.date_ts DESC, m.id DESC
+               AND {only}
+             ORDER BY {key} {dir}, m.id DESC
              LIMIT ?4",
-        )?;
+            only = match view.only {
+                ListOnly::All => "1",
+                ListOnly::Unread => "m.seen = 0",
+                ListOnly::Flagged => "m.starred = 1",
+                ListOnly::Parked => "m.parked = 1",
+            },
+            key = match view.sort {
+                ListSort::Date => "m.date_ts",
+                ListSort::From => "COALESCE(NULLIF(m.from_name, ''), m.from_email) COLLATE NOCASE",
+                ListSort::Subject => "m.subject COLLATE NOCASE",
+            },
+            dir = if view.desc { "DESC" } else { "ASC" },
+        ))?;
         let rows = stmt
             .query_map(params![account_id, label, fts, limit], |r| {
                 Ok(MessageRow {

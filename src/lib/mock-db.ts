@@ -2,7 +2,7 @@
 // Same data as crates/batmail-core/src/demo.rs.
 import type { DraftPayload, EncodedFile, StoredDraft } from "./drafts";
 import { t } from "../i18n";
-import type { AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
+import type { ListView, AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
 import { emptyDetails } from "./contacts";
 
 interface MockMessage extends StoredMessage { labels: string[] }
@@ -87,11 +87,15 @@ const matches = (x: MockMessage, label: string, q: string) =>
 const snippet = (x: MockMessage) => x.body_text.split(/\s+/).join(" ").slice(0, 120);
 
 export const mockBackend = {
-  async listMessages(label: string, query?: string): Promise<MessageRow[]> {
-    const q = fold((query ?? "").trim());
+  async listMessages(label: string, query = "", view: ListView = { sort: "date", desc: true, only: "all", limit: 1000 }): Promise<MessageRow[]> {
+    const q = fold(query.trim());
+    const key = (x: MockMessage) => (view.sort === "date" ? x.date_ts : view.sort === "from" ? (x.from_name || x.from_email).toLowerCase() : x.subject.toLowerCase());
+    const dir = view.desc ? -1 : 1;
     return messages
       .filter((x) => matches(x, label, q))
-      .sort((a, b) => b.date_ts - a.date_ts || b.id - a.id)
+      .filter((x) => (view.only === "unread" ? !x.seen : view.only === "flagged" ? x.starred : view.only === "parked" ? parked.has(x.id) : true))
+      .sort((a, b) => (key(a) < key(b) ? -dir : key(a) > key(b) ? dir : b.id - a.id))
+      .slice(0, view.limit)
       .map((x) => ({
         id: x.id, gm_thrid: x.gm_thrid, from_name: x.from_name, from_email: x.from_email, subject: x.subject,
         date_ts: x.date_ts, snippet: snippet(x), has_attachments: x.has_attachments, seen: x.seen, starred: x.starred, color: null,
@@ -138,7 +142,7 @@ export const mockBackend = {
     for (const id of ids) await mockBackend.deleteLocalMessage(id);
     return ids.length;
   },
-  async deleteMessageOnServer(): Promise<never> {
+  async deleteMessagesOnServer(): Promise<never> {
     // The browser preview has no mail server; only local deletion exists here.
     throw new Error(t("msg.noServer"));
   },
@@ -155,7 +159,7 @@ export const mockBackend = {
   async deleteAttachment(id: number) { const a = attachmentFiles.get(id); if (a) a.data = null; },
   async saveAttachment(): Promise<boolean> { throw new Error(t("be.onlyAppGmail")); },
   async recoverAttachments(): Promise<void> { throw new Error(t("be.onlyAppGmail")); },
-  async setMessageSeen(id: number, seen: boolean) { const x = messages.find((m) => m.id === id); if (x) x.seen = seen; },
+  async setMessagesSeen(ids: number[], seen: boolean) { for (const m of messages) if (ids.includes(m.id)) m.seen = seen; },
   async listAccounts() { return demoDeleted ? [] : [{ id: 1, email: "jan.kowalski@firma.pl", display_name: "Jan Kowalski" }]; },
   async activeAccount() { return demoDeleted ? 0 : 1; },
   async setActiveAccount() { /* a single demo account */ },
@@ -172,13 +176,13 @@ export const mockBackend = {
     }
     return 0;
   },
-  async setMessageParked(id: number, value: boolean) { if (value) parked.add(id); else parked.delete(id); },
-  async setMessageStarred(id: number, starred: boolean) { const x = messages.find((m) => m.id === id); if (x) x.starred = starred; },
+  async setMessagesParked(ids: number[], value: boolean) { for (const id of ids) { if (value) parked.add(id); else parked.delete(id); } },
+  async setMessagesStarred(ids: number[], starred: boolean) { for (const m of messages) if (ids.includes(m.id)) m.starred = starred; },
   async moveMessages(ids: number[], from: string, to: string): Promise<number> {
     let n = 0;
     for (const x of messages.filter((m) => ids.includes(m.id))) {
-      if (from === to || x.labels.includes(to)) continue;
-      x.labels = [...x.labels.filter((l) => l !== from && l !== "INBOX"), to];
+      if (from === to) continue;
+      x.labels = [...x.labels.filter((l) => l !== from && l !== "INBOX" && l !== to), to];
       n++;
     }
     return n;

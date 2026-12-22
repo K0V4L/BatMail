@@ -17,6 +17,7 @@ export interface Expanded { text: string; cursor: number | null }
 export interface Templates { compose: string; reply: string; reply_all: string; forward: string }
 
 export function quote(body: string): string {
+  if (!body.trim()) return "";
   return body.replace(/\r\n/g, "\n").replace(/\n+$/, "").split("\n").map((raw) => {
     const l = raw.trimEnd();
     return l === "" ? ">" : l.startsWith(">") ? `>${l}` : `> ${l}`;

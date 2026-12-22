@@ -157,11 +157,55 @@ fn list_messages(
     state: State<AppState>,
     label: String,
     query: Option<String>,
+    view: batmail_core::store::ListView,
+    limit: u32,
 ) -> CmdResult<Vec<MessageRow>> {
     let store = state.store.lock().map_err(err)?;
     store
-        .list_messages(acc(&state)?, &label, query.as_deref(), 1000)
+        .list_messages_view(acc(&state)?, &label, query.as_deref(), view, limit)
         .map_err(err)
+}
+
+/// New mail of every account since the last call, for a notification.
+#[tauri::command]
+fn take_arrivals(state: State<AppState>) -> CmdResult<batmail_core::arrivals::Arrivals> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(err)?
+        .as_secs() as i64;
+    let mut store = state.store.lock().map_err(err)?;
+    store.take_arrivals(now).map_err(err)
+}
+
+#[tauri::command]
+fn show_notification(
+    app: tauri::AppHandle,
+    title: String,
+    body: String,
+    sound: bool,
+) -> CmdResult<()> {
+    use tauri_plugin_notification::NotificationExt;
+    let mut n = app.notification().builder().title(title).body(body);
+    if sound {
+        n = n.sound("default");
+    }
+    n.show().map_err(err)
+}
+
+/// Unread Inbox messages of every account on the Dock icon; `on` false removes the number.
+#[tauri::command]
+fn update_badge(window: tauri::WebviewWindow, state: State<AppState>, on: bool) -> CmdResult<()> {
+    let n = if on {
+        state
+            .store
+            .lock()
+            .map_err(err)?
+            .inbox_unread()
+            .map_err(err)?
+    } else {
+        0
+    };
+    window.set_badge_count((n > 0).then_some(n)).map_err(err)
 }
 
 #[tauri::command]
@@ -499,12 +543,13 @@ fn push_now(dir: &std::path::Path, kind: &ServerKind) -> Result<u32, String> {
     }
 }
 
-/// Queues a flag change for the server copy and sends it in the background. A server that
-/// cannot be reached gets it at the next mail check. POP3 keeps no flags, so they stay local.
-fn queue_flag(
+/// Queues flag changes for the server copies and sends them in the background, all in one
+/// connection. A server that cannot be reached gets them at the next mail check. POP3 keeps no
+/// flags, so they stay local.
+fn queue_flags(
     state: &State<AppState>,
     store: &mut Store,
-    id: i64,
+    ids: &[i64],
     action: batmail_core::changes::ChangeAction,
 ) -> CmdResult<()> {
     use batmail_core::changes::{check_action, ChangeAction};
@@ -523,14 +568,17 @@ fn queue_flag(
     {
         return Ok(());
     }
-    match store.message_location(account_id, id).map_err(err)? {
-        Some(loc) if check_action(&loc, action).is_ok() => {}
-        _ => return Ok(()),
+    let mut queued = false;
+    for &id in ids {
+        match store.message_location(account_id, id).map_err(err)? {
+            Some(loc) if check_action(&loc, action).is_ok() => {}
+            _ => continue,
+        }
+        queued |= store
+            .queue_server_change(account_id, id, action)
+            .map_err(err)?;
     }
-    if store
-        .queue_server_change(account_id, id, action)
-        .map_err(err)?
-    {
+    if queued {
         push_in_background(&state.data_dir, store, account_id);
     }
     Ok(())
@@ -711,29 +759,33 @@ fn folder_mode(state: State<AppState>) -> CmdResult<&'static str> {
 }
 
 #[tauri::command]
-fn set_message_seen(state: State<AppState>, id: i64, seen: bool) -> CmdResult<()> {
+fn set_messages_seen(state: State<AppState>, ids: Vec<i64>, seen: bool) -> CmdResult<()> {
     use batmail_core::changes::ChangeAction;
     let mut store = state.store.lock().map_err(err)?;
-    store.set_seen(id, seen).map_err(err)?;
+    for &id in &ids {
+        store.set_seen(id, seen).map_err(err)?;
+    }
     let action = if seen {
         ChangeAction::Seen
     } else {
         ChangeAction::Unseen
     };
-    queue_flag(&state, &mut store, id, action)
+    queue_flags(&state, &mut store, &ids, action)
 }
 
 #[tauri::command]
-fn set_message_starred(state: State<AppState>, id: i64, starred: bool) -> CmdResult<()> {
+fn set_messages_starred(state: State<AppState>, ids: Vec<i64>, starred: bool) -> CmdResult<()> {
     use batmail_core::changes::ChangeAction;
     let mut store = state.store.lock().map_err(err)?;
-    store.set_message_starred(id, starred).map_err(err)?;
+    for &id in &ids {
+        store.set_message_starred(id, starred).map_err(err)?;
+    }
     let action = if starred {
         ChangeAction::Flag
     } else {
         ChangeAction::Unflag
     };
-    queue_flag(&state, &mut store, id, action)
+    queue_flags(&state, &mut store, &ids, action)
 }
 
 #[derive(Serialize)]
@@ -746,41 +798,54 @@ struct ServerDelete {
     error: String,
 }
 
-/// "Delete from server", only on the user's explicit, confirmed request: the message goes to the
-/// server's Trash (in Trash: deleted for good; POP3: DELE). The local copy is removed at once.
+/// "Delete from server", only on the user's explicit, confirmed request: the messages go to the
+/// server's Trash (in Trash: deleted for good; POP3: DELE). The local copies are removed at once.
 #[tauri::command]
-async fn delete_message_on_server(app: tauri::AppHandle, id: i64) -> CmdResult<ServerDelete> {
+async fn delete_messages_on_server(
+    app: tauri::AppHandle,
+    ids: Vec<i64>,
+) -> CmdResult<ServerDelete> {
     use batmail_core::changes::{ChangeAction, POP3_FOLDER};
+    const LOCAL_ONLY: &str =
+        "Ta wiadomość nie pochodzi z serwera pocztowego; możesz usunąć ją tylko lokalnie";
     let account_id = acc(&app.state::<AppState>())?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let kind = {
+        let (kind, to_trash) = {
             let mut store = state.store.lock().map_err(err)?;
-            let kind = server_kind(&state.data_dir, &store, account_id).ok_or(
-                "Ta wiadomość nie pochodzi z serwera pocztowego; możesz usunąć ją tylko lokalnie",
-            )?;
-            let loc = store.message_location(account_id, id).map_err(err)?.ok_or(
-                "Ta wiadomość nie pochodzi z serwera pocztowego; możesz usunąć ją tylko lokalnie",
-            )?;
-            // Already in Trash (or POP3): this deletes for good.
-            let in_trash = store
-                .message_has_label(account_id, id, "TRASH")
-                .map_err(err)?;
-            let action = if loc.folder == POP3_FOLDER {
-                ChangeAction::Delete
-            } else {
-                ChangeAction::Trash
-            };
-            store
-                .queue_server_change(account_id, id, action)
-                .map_err(err)?;
-            store.delete_local_message(account_id, id).map_err(err)?;
-            (kind, action == ChangeAction::Trash && !in_trash)
+            let kind = server_kind(&state.data_dir, &store, account_id).ok_or(LOCAL_ONLY)?;
+            // All or nothing: a message without a server copy stops the deletion before it starts.
+            let mut planned = Vec::with_capacity(ids.len());
+            let mut to_trash = true;
+            for id in ids {
+                let loc = store
+                    .message_location(account_id, id)
+                    .map_err(err)?
+                    .ok_or(LOCAL_ONLY)?;
+                // Already in Trash (or POP3): this deletes for good.
+                let in_trash = store
+                    .message_has_label(account_id, id, "TRASH")
+                    .map_err(err)?;
+                let action = if loc.folder == POP3_FOLDER {
+                    ChangeAction::Delete
+                } else {
+                    ChangeAction::Trash
+                };
+                to_trash &= action == ChangeAction::Trash && !in_trash;
+                planned.push((id, action));
+            }
+            for (id, action) in planned {
+                store
+                    .queue_server_change(account_id, id, action)
+                    .map_err(err)?;
+                store.delete_local_message(account_id, id).map_err(err)?;
+            }
+            (kind, to_trash)
         };
-        let result = push_now(&state.data_dir, &kind.0);
+        let result = push_now(&state.data_dir, &kind);
         Ok(ServerDelete {
             done: result.is_ok(),
-            to_trash: kind.1,
+            to_trash,
             error: result.err().unwrap_or_default(),
         })
     })
@@ -789,13 +854,12 @@ async fn delete_message_on_server(app: tauri::AppHandle, id: i64) -> CmdResult<S
 }
 
 #[tauri::command]
-fn set_message_parked(state: State<AppState>, id: i64, parked: bool) -> CmdResult<()> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .set_message_parked(id, parked)
-        .map_err(err)
+fn set_messages_parked(state: State<AppState>, ids: Vec<i64>, parked: bool) -> CmdResult<()> {
+    let store = state.store.lock().map_err(err)?;
+    for id in ids {
+        store.set_message_parked(id, parked).map_err(err)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1387,6 +1451,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -1450,13 +1515,16 @@ pub fn run() {
             exchange::export_messages,
             delete_contact,
             list_messages,
+            take_arrivals,
+            show_notification,
+            update_badge,
             list_labels,
             get_message,
             delete_local_message,
             trash_local_message,
             restore_from_trash,
             empty_trash,
-            delete_message_on_server,
+            delete_messages_on_server,
             list_attachments,
             save_attachment,
             attachment_bytes,
@@ -1464,9 +1532,9 @@ pub fn run() {
             save_all_attachments,
             delete_attachment,
             recover_attachments,
-            set_message_seen,
-            set_message_starred,
-            set_message_parked,
+            set_messages_seen,
+            set_messages_starred,
+            set_messages_parked,
             move_messages,
             mark_folder_read,
             folder_create,
