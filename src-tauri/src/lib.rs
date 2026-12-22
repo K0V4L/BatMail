@@ -19,6 +19,7 @@ mod autobackup;
 mod dbkey;
 mod exchange;
 mod gmail;
+mod idle;
 mod print;
 mod security;
 mod sorting_office;
@@ -1865,6 +1866,7 @@ pub fn run() {
                 secrets: Default::default(),
                 picked_backup: Mutex::new(None),
             });
+            idle::start(app.handle().clone());
             // The main window is built here (not from the config alone) to guard navigation.
             let config = app
                 .config()
@@ -1965,6 +1967,7 @@ pub fn run() {
             mail_account_save,
             mail_account_test,
             sync_all_accounts,
+            idle::set_instant_mail,
             create_backup,
             autobackup::auto_backup_status,
             autobackup::auto_backup_folder,

@@ -3476,9 +3476,37 @@ function renderIntervalSelect(): void {
 $<HTMLSelectElement>("gm-interval").addEventListener("change", (e) => {
   setCheckInterval(Number((e.target as HTMLSelectElement).value));
   mailTimer.restart(checkInterval());
+  input("gm-instant").checked = instantMail();
+  void mailAccounts.setInstant(instantMail());
 });
 renderIntervalSelect();
 mailTimer.restart(checkInterval());
+
+// ----- new mail at once (IMAP IDLE) -----
+
+const INSTANT_KEY = "batmail.instantMail";
+/** On, unless the user turned it off or checks mail only by hand. */
+const instantMail = (): boolean => { const v = localStorage.getItem(INSTANT_KEY); return v === null ? checkInterval() > 0 : v === "1"; };
+input("gm-instant").checked = instantMail();
+input("gm-instant").addEventListener("change", () => {
+  localStorage.setItem(INSTANT_KEY, input("gm-instant").checked ? "1" : "0");
+  void mailAccounts.setInstant(instantMail());
+});
+void mailAccounts.setInstant(instantMail());
+
+let arrivals = 0;
+/** Mail that comes during a check is fetched by one more check after it. */
+async function mailArrived(): Promise<void> {
+  if (++arrivals > 1) return;
+  try {
+    for (let seen = 0; seen < arrivals;) {
+      seen = arrivals;
+      await getNewMail(true);
+    }
+  } finally { arrivals = 0; }
+}
+if (isTauri()) void listen("mail-arrived", () => void mailArrived());
+
 void loadReminders().then(renderFolders).then(clockTick);
 setInterval(() => void clockTick(), 30_000);
 // Like The Bat!'s "check mail at startup": a quiet check shortly after the window opens.

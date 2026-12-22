@@ -381,6 +381,13 @@ fn sync_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<(), S
     Ok(())
 }
 
+/// A signed-in connection, for waiting for new mail. Does not take the sync lock.
+pub fn open(dir: &Path, a: &MailAccount) -> Result<imap::ImapClient<imap::TlsStream>, String> {
+    let pw = password(dir, a)?;
+    imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)
+        .map_err(|e| e.to_string())
+}
+
 /// Connects and runs one folder operation (create, rename, delete) for an IMAP account.
 pub fn with_client<T>(
     dir: &Path,
