@@ -2,7 +2,7 @@ import "./styles.css";
 import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
 import { withSignature } from "./lib/compose";
-import { BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
+import { BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
 import { listen } from "@tauri-apps/api/event";
 import { cidOf, renderMessageHtml } from "./lib/html-message";
 import { domainOf as emailDomain, loadPolicy, savePolicy, trustFor, withDomain, withSender, type ImagePolicy } from "./lib/image-policy";
@@ -21,6 +21,7 @@ import { TRANSPARENCY_LEVELS, currentTransparency, initTransparency, previewTran
 import { THEMES, currentTheme, initTheme, previewTheme, setTheme } from "./theme";
 import { folderIcon } from "./folder-icons";
 import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t, type Key } from "./i18n";
+import { loadNotify, notificationText, saveNotify, type NotifyMode, type NotifySettings } from "./lib/notify";
 import { replyRecipients } from "./lib/reply";
 import { afterRemoval, nextUnread, range } from "./lib/selection";
 import { LIST_COMMANDS, shortcutFor, type Command } from "./lib/shortcuts";
@@ -614,6 +615,8 @@ function removeIdentity(id: string): void {
 /** Folders of the account shown, in tree order (for "Move to"). */
 let folderList: string[] = [];
 
+let notifySettings: NotifySettings = loadNotify();
+
 async function renderFolders(): Promise<void> {
   const labels = await backend.listLabels();
   const rank = (l: LabelInfo) => { if (l.label === TRASH) return LABEL_ORDER.length + 1; const i = LABEL_ORDER.indexOf(l.label); return i < 0 ? LABEL_ORDER.length : i; };
@@ -640,17 +643,8 @@ async function renderFolders(): Promise<void> {
       <span class="flex-1 truncate text-left">${folderIcon(l.label)} ${labelName(l.label)}</span>
       <span class="w-14 text-right">${l.unread || ""}</span><span class="w-14 text-right opacity-70">${l.total}</span>
     </button>`.value).join("");
+  void notifier.badge(notifySettings.badge).catch(() => undefined);
   $("folder-tree").innerHTML = accounts.map((a) => accountRow(a) + (a.id === activeId ? folderRows : "")).join("");
-}
-
-function sortedRows(): MessageRow[] {
-  const { key, dir } = state.sort;
-  const val = (r: MessageRow) => (key === "date" ? r.date_ts : key === "from" ? fromLabel(r).toLowerCase() : r.subject.toLowerCase());
-  const m = dir === "asc" ? 1 : -1;
-  return [...state.rows].sort((a, b) => {
-    const x = val(a), y = val(b);
-    return (x < y ? -1 : x > y ? 1 : 0) * m || b.id - a.id;
-  });
 }
 
 const FOLDER_COLORS: Record<string, [Key, string]> = {
@@ -670,10 +664,8 @@ function formatSize(n: number): string {
 const AVATAR_COLORS = ["#c0392b", "#2980b9", "#27ae60", "#8e44ad", "#d68910", "#16a085", "#7f8c8d"];
 const initials = (n: string) => n.replace(/[<>"@.]/g, " ").trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
 
-function visibleRows(): MessageRow[] {
-  const rows = sortedRows();
-  return state.filter === "unread" ? rows.filter((r) => !r.seen) : state.filter === "flagged" ? rows.filter((r) => r.starred) : state.filter === "parked" ? rows.filter((r) => r.parked) : rows;
-}
+/** Messages in the list, in its order (sorted and filtered by the store). */
+const visibleRows = (): MessageRow[] => state.rows;
 
 /** In Trash, "delete" removes the local copy for good. */
 const inTrash = (r: { id: number; trashed?: boolean }) => !!r.trashed || state.activeLabel === TRASH;
@@ -716,14 +708,41 @@ function renderTable(): void {
         </div>
       </div>`.value).join("")
     : drafts.length ? "" : `<div class="p-6 text-center text-slate-400 text-xs">${t("list.empty")}</div>`);
+  $("list-more").classList.toggle("hidden", !listMore);
+  $("list-more").textContent = listMore ? t("list.more", { n: state.rows.length }) : "";
   for (const id of ["btn-reply", "btn-reply-all", "btn-forward"]) $<HTMLButtonElement>(id).disabled = !state.current;
   $<HTMLButtonElement>("btn-delete-server").disabled = !state.selection.size || deletingMessage;
 }
 
+/** Messages loaded at once; scrolling to the end loads as many again. */
+const PAGE = 500;
+let listLimit = PAGE;
+let listMore = false;
+let listSeq = 0;
+
+/** Shows the list from its beginning: another folder, search, order or tab. */
+function restartList(): Promise<void> {
+  listLimit = PAGE;
+  $("table-pane").scrollTop = 0;
+  return refreshList();
+}
+
 async function refreshList(): Promise<void> {
+  const seq = ++listSeq;
   const label = state.activeLabel;
-  const [rows, drafts] = await Promise.all([backend.listMessages(label, input("search-input").value), label === DRAFTS ? backend.listDrafts() : []]);
-  if (label !== state.activeLabel) return; // another folder was opened meanwhile and lists itself
+  const only = state.filter;
+  const limit = listLimit;
+  // One more than shown tells whether there is anything further.
+  const view = { sort: state.sort.key, desc: state.sort.dir === "desc", only, limit: limit + 1 };
+  const [rows, drafts] = await Promise.all([backend.listMessages(label, input("search-input").value, view), label === DRAFTS ? backend.listDrafts() : []]);
+  if (seq !== listSeq) return; // a newer request shows its own answer
+  listMore = rows.length > limit;
+  rows.splice(limit);
+  // Opening an unread message takes it off the list of unread ones; it stays in view while it is open.
+  const at = state.rows.findIndex((r) => r.id === state.selectedId);
+  if (at >= 0 && (only === "unread" || label === "UNREAD") && state.rows[at].seen && !rows.some((r) => r.id === state.selectedId)) {
+    rows.splice(at, 0, state.rows[at]);
+  }
   state.rows = rows;
   state.drafts = drafts;
   const shown = new Set(rows.map((r) => r.id));
@@ -1394,7 +1413,7 @@ async function selectLabel(label: string): Promise<void> {
   clearSelection();
   state.anchorId = null;
   state.focusId = null;
-  await Promise.all([renderFolders(), refreshList()]);
+  await Promise.all([renderFolders(), restartList()]);
 }
 
 function switchTab(tab: Tab): void {
@@ -1736,11 +1755,11 @@ $("msg-rows").addEventListener("click", (e) => {
 $<HTMLSelectElement>("sort-select").addEventListener("change", (e) => {
   const [key, dir] = (e.target as HTMLSelectElement).value.split(":");
   state.sort = { key: key as SortKey, dir: dir as "asc" | "desc" };
-  renderTable();
+  void restartList();
 });
 document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.addEventListener("click", () => {
   state.filter = t.dataset.filter as typeof state.filter;
-  renderTable();
+  void restartList();
 }));
 
 /** Sends again what is waiting in the outbox (⇧F2 in The Bat!). Refused or uncertain messages are left for the user to decide. */
@@ -1811,7 +1830,13 @@ document.addEventListener("keydown", (e) => {
 });
 
 document.querySelectorAll<HTMLElement>(".action-pill").forEach((p) => p.addEventListener("click", () => { setAction(p.dataset.action as ComposeAction); draftEdited(); }));
-input("search-input").addEventListener("input", () => void refreshList());
+input("search-input").addEventListener("input", () => void restartList());
+$("table-pane").addEventListener("scroll", () => {
+  const pane = $("table-pane");
+  if (!listMore || listLimit > state.rows.length || pane.scrollTop + pane.clientHeight < pane.scrollHeight - 600) return;
+  listLimit += PAGE;
+  void refreshList();
+});
 ["comp-from", "comp-to", "comp-cc", "comp-bcc", "comp-subject", "comp-body"].forEach((id) => $(id).addEventListener("input", () => { draftEdited(); void updateComposerPreview(); }));
 $("comp-sec-box").addEventListener("change", () => draftEdited());
 $("sidebar-alias").addEventListener("change", (e) => {
@@ -2558,7 +2583,7 @@ mountMenus($("menubar"), {
   ],
   view: () => [
     ...([["all", "m.viewAll"], ["unread", "m.viewUnread"], ["flagged", "m.viewFlagged"], ["parked", "m.viewParked"]] as const).map(([f, n]): MenuItem => ({
-      label: t(n), hint: state.filter === f ? "✓" : "", run: () => { state.filter = f; renderTable(); },
+      label: t(n), hint: state.filter === f ? "✓" : "", run: () => { state.filter = f; void restartList(); },
     })),
     { sep: true, label: "" },
     { label: t("m.themes"), items: () => THEMES.map((id): MenuItem => ({
@@ -2809,12 +2834,38 @@ async function getNewMail(quiet = false): Promise<void> {
     else if (!quiet) mailStatus(t("mc.none", { time: clock() }));
     // New mail goes through the incoming and outgoing filters (each message once).
     if (added > 0) await sortingEvent("incoming");
+    // After the filters, so mail they filed or marked read is not announced.
+    await announceNewMail();
   } catch (e) {
     mailStatus(t("mc.error", { msg: String(e instanceof Error ? e.message : e) }), true);
   } finally {
     btn.disabled = false;
   }
 }
+
+/** macOS notification about new mail in the Inbox; not while BatMail is the window in use. */
+async function announceNewMail(): Promise<void> {
+  try {
+    const arrivals = await notifier.takeArrivals();
+    if (document.hasFocus()) return;
+    const text = notificationText(arrivals, notifySettings.mode, { count: (n) => t("nt.new", { n }), noSubject: t("comp.noSubject") });
+    if (text) await notifier.show(text, notifySettings.sound);
+  } catch (e) { console.warn("notification", e); }
+}
+
+function renderNotifySettings(): void {
+  $<HTMLSelectElement>("notify-mode").value = notifySettings.mode;
+  input("notify-sound").checked = notifySettings.sound;
+  input("notify-badge").checked = notifySettings.badge;
+}
+for (const id of ["notify-mode", "notify-sound", "notify-badge"]) {
+  $(id).addEventListener("change", () => {
+    notifySettings = { mode: $<HTMLSelectElement>("notify-mode").value as NotifyMode, sound: input("notify-sound").checked, badge: input("notify-badge").checked };
+    saveNotify(notifySettings);
+    void notifier.badge(notifySettings.badge).catch(() => undefined);
+  });
+}
+renderNotifySettings();
 
 $("btn-get-mail").addEventListener("click", () => void getNewMail());
 

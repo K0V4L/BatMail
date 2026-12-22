@@ -1,17 +1,18 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { mockBackend } from "./mock-db";
 import { t } from "../i18n";
+import type { Arrivals } from "./notify";
 import { parseDraft, type DraftPayload, type EncodedFile, type StoredDraft } from "./drafts";
 import { resolveSignatureLocal } from "./signatures";
 import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
 import type { AccountSync, MailAccount, MailAccountView, Preset, TestResult } from "./accounts";
 import type {
-  Approved, EventReport, FilterCategory, FolderMode,
+  ListView, Approved, EventReport, FilterCategory, FolderMode,
   AccountInfo, AttachmentList, ServerDelete, ComposeContext, Contact, ContactFormat, ContactGroup, ContactImportReport, ContactInput, DeliveryResult, ExportScope, Exported, MessageFormat, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
 
 export interface Backend {
-  listMessages(label: string, query?: string): Promise<MessageRow[]>;
+  listMessages(label: string, query: string, view: ListView): Promise<MessageRow[]>;
   listLabels(): Promise<LabelInfo[]>;
   getMessage(id: number): Promise<StoredMessage | null>;
   /** Deletes the local copy only, without contacting the mail server. */
@@ -74,7 +75,7 @@ export interface Backend {
 
 /** Rust store inside the app; in-memory TypeScript stand-in in a plain browser. */
 const tauriBackend: Backend = {
-  listMessages: (label, query) => invoke("list_messages", { label, query: query?.trim() || null }),
+  listMessages: (label, query, { limit, ...view }) => invoke("list_messages", { label, query: query.trim() || null, view, limit }),
   listLabels: () => invoke("list_labels"),
   getMessage: (id) => invoke("get_message", { id }),
   deleteLocalMessage: (id) => invoke("delete_local_message", { id }),
@@ -218,3 +219,10 @@ export async function expandTemplate(template: string, context: MacroContext): P
 }
 
 export const runtimeName = (): string => (isTauri() ? "Tauri (Rust)" : t("runtime.browser"));
+
+/** New mail notifications and the Dock number exist only in the app. */
+export const notifier = {
+  takeArrivals: (): Promise<Arrivals> => (isTauri() ? invoke("take_arrivals") : Promise.resolve({ count: 0, newest: [] })),
+  show: (text: { title: string; body: string }, sound: boolean): Promise<void> => (isTauri() ? invoke("show_notification", { ...text, sound }) : Promise.resolve()),
+  badge: (on: boolean): Promise<void> => (isTauri() ? invoke("update_badge", { on }) : Promise.resolve()),
+};

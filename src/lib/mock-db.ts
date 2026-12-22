@@ -2,7 +2,7 @@
 // Same data as crates/batmail-core/src/demo.rs.
 import type { DraftPayload, EncodedFile, StoredDraft } from "./drafts";
 import { t } from "../i18n";
-import type { AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
+import type { ListView, AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
 import { emptyDetails } from "./contacts";
 
 interface MockMessage extends StoredMessage { labels: string[] }
@@ -87,11 +87,15 @@ const matches = (x: MockMessage, label: string, q: string) =>
 const snippet = (x: MockMessage) => x.body_text.split(/\s+/).join(" ").slice(0, 120);
 
 export const mockBackend = {
-  async listMessages(label: string, query?: string): Promise<MessageRow[]> {
-    const q = fold((query ?? "").trim());
+  async listMessages(label: string, query = "", view: ListView = { sort: "date", desc: true, only: "all", limit: 1000 }): Promise<MessageRow[]> {
+    const q = fold(query.trim());
+    const key = (x: MockMessage) => (view.sort === "date" ? x.date_ts : view.sort === "from" ? (x.from_name || x.from_email).toLowerCase() : x.subject.toLowerCase());
+    const dir = view.desc ? -1 : 1;
     return messages
       .filter((x) => matches(x, label, q))
-      .sort((a, b) => b.date_ts - a.date_ts || b.id - a.id)
+      .filter((x) => (view.only === "unread" ? !x.seen : view.only === "flagged" ? x.starred : view.only === "parked" ? parked.has(x.id) : true))
+      .sort((a, b) => (key(a) < key(b) ? -dir : key(a) > key(b) ? dir : b.id - a.id))
+      .slice(0, view.limit)
       .map((x) => ({
         id: x.id, gm_thrid: x.gm_thrid, from_name: x.from_name, from_email: x.from_email, subject: x.subject,
         date_ts: x.date_ts, snippet: snippet(x), has_attachments: x.has_attachments, seen: x.seen, starred: x.starred, color: null,

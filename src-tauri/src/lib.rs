@@ -157,11 +157,55 @@ fn list_messages(
     state: State<AppState>,
     label: String,
     query: Option<String>,
+    view: batmail_core::store::ListView,
+    limit: u32,
 ) -> CmdResult<Vec<MessageRow>> {
     let store = state.store.lock().map_err(err)?;
     store
-        .list_messages(acc(&state)?, &label, query.as_deref(), 1000)
+        .list_messages_view(acc(&state)?, &label, query.as_deref(), view, limit)
         .map_err(err)
+}
+
+/// New mail of every account since the last call, for a notification.
+#[tauri::command]
+fn take_arrivals(state: State<AppState>) -> CmdResult<batmail_core::arrivals::Arrivals> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(err)?
+        .as_secs() as i64;
+    let mut store = state.store.lock().map_err(err)?;
+    store.take_arrivals(now).map_err(err)
+}
+
+#[tauri::command]
+fn show_notification(
+    app: tauri::AppHandle,
+    title: String,
+    body: String,
+    sound: bool,
+) -> CmdResult<()> {
+    use tauri_plugin_notification::NotificationExt;
+    let mut n = app.notification().builder().title(title).body(body);
+    if sound {
+        n = n.sound("default");
+    }
+    n.show().map_err(err)
+}
+
+/// Unread Inbox messages of every account on the Dock icon; `on` false removes the number.
+#[tauri::command]
+fn update_badge(window: tauri::WebviewWindow, state: State<AppState>, on: bool) -> CmdResult<()> {
+    let n = if on {
+        state
+            .store
+            .lock()
+            .map_err(err)?
+            .inbox_unread()
+            .map_err(err)?
+    } else {
+        0
+    };
+    window.set_badge_count((n > 0).then_some(n)).map_err(err)
 }
 
 #[tauri::command]
@@ -1407,6 +1451,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -1470,6 +1515,9 @@ pub fn run() {
             exchange::export_messages,
             delete_contact,
             list_messages,
+            take_arrivals,
+            show_notification,
+            update_badge,
             list_labels,
             get_message,
             delete_local_message,
