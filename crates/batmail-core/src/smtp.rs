@@ -51,6 +51,35 @@ pub struct Draft {
     /// Asks the recipient's program for a read receipt.
     #[serde(default)]
     pub request_receipt: bool,
+    /// Unix time to send it at; none or a time gone by: now.
+    #[serde(default)]
+    pub send_at: Option<i64>,
+    /// The draft it was written as, kept until a message sent later is gone.
+    #[serde(default)]
+    pub draft_id: Option<i64>,
+}
+
+/// When a message goes out by itself, and the draft kept until then.
+#[derive(Debug, Clone, Copy)]
+pub struct Later {
+    pub send_at: i64,
+    pub draft_id: Option<i64>,
+}
+
+impl Draft {
+    pub fn later(&self) -> Option<Later> {
+        let send_at = self.send_at.filter(|t| *t > unix_now())?;
+        Some(Later {
+            send_at,
+            draft_id: self.draft_id,
+        })
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// A header with one plain text value.
@@ -130,6 +159,7 @@ pub fn prepare_with(
     draft: Draft,
     keys: Option<(&crate::crypto::Keyring, &crate::crypto::Passphrases)>,
 ) -> Result<Delivery> {
+    let later = draft.later();
     if ![&draft.from_name, &draft.from_email, &draft.subject]
         .iter()
         .all(|v| header_safe(v))
@@ -208,6 +238,11 @@ pub fn prepare_with(
     }
     if let Some(value) = draft.auto_submitted.filter(|s| !s.is_empty()) {
         builder = builder.header(AutoSubmitted(value));
+    }
+    // The recipient sees when it was sent, not when it was written.
+    if let Some(later) = later {
+        builder =
+            builder.date(std::time::UNIX_EPOCH + Duration::from_secs(later.send_at.max(0) as u64));
     }
     if draft.priority != 0 {
         let (number, word) = if draft.priority > 0 {
@@ -576,6 +611,20 @@ mod tests {
         let mut broken = draft();
         broken.body_html = "<img src=\"data:image/png;base64,***\">".into();
         assert!(prepare(broken).is_err());
+    }
+
+    #[test]
+    fn a_message_sent_later_has_the_later_date() {
+        let mut d = draft();
+        d.send_at = Some(4_000_000_000);
+        let raw = raw_message(&prepare(d).unwrap()).unwrap();
+        assert_eq!(
+            crate::parse::parse_message(&raw).unwrap().date_ts,
+            4_000_000_000
+        );
+        let mut past = draft();
+        past.send_at = Some(5);
+        assert!(past.later().is_none());
     }
 
     #[test]

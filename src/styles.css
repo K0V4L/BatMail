@@ -220,3 +220,7 @@ body {
 #rich-tools button:hover, #rich-tools button[aria-pressed="true"] { background: var(--color-slate-300); }
 #rich-tools select { font-size: 11px; background: transparent; color: var(--color-slate-700); }
 #rich-tools input[type="color"] { width: 22px; height: 20px; padding: 1px; background: transparent; }
+
+#reminder-bar { max-height: 30vh; overflow-y: auto; border-bottom: 1px solid #d9a52b; background: var(--color-slate-50); color: var(--color-slate-800); font-size: 12px; }
+#reminder-bar > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 5px 12px; }
+#reminder-bar button { text-decoration: underline; color: var(--color-sky-600, #0284c7); }

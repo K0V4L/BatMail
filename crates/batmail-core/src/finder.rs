@@ -34,6 +34,8 @@ pub struct Finder {
     pub attachments: bool,
     pub unread: bool,
     pub starred: bool,
+    /// With a reminder set.
+    pub reminder: bool,
 }
 
 pub(crate) const SIZE: &str =
@@ -116,6 +118,10 @@ impl Finder {
             (self.attachments, "m.has_attachments = 1"),
             (self.unread, "m.seen = 0"),
             (self.starred, "m.starred = 1"),
+            (
+                self.reminder,
+                "EXISTS (SELECT 1 FROM reminders r WHERE r.message_id = m.id)",
+            ),
         ] {
             if on {
                 sql.push(condition.into());

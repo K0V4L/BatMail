@@ -57,7 +57,7 @@ impl Store {
     /// Drafts of the account, the most recently edited first.
     pub fn list_drafts(&self, account_id: i64) -> Result<Vec<DraftRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, payload_json, updated_ts FROM drafts WHERE account_id = ?1
+            "SELECT id, payload_json, updated_ts FROM drafts WHERE account_id = ?1 AND outbox_id IS NULL
              ORDER BY updated_ts DESC, id DESC",
         )?;
         let rows = stmt

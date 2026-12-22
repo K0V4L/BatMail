@@ -322,9 +322,27 @@ pub fn send(
         true => Some(batmail_core::crypto::Keyring::load(&store).map_err(|e| e.to_string())?),
         false => None,
     };
+    let later = draft.later();
     let delivery = smtp::prepare_with(draft, keyring.as_ref().map(|k| (k, passphrases)))
         .map_err(|e| e.to_string())?;
-    enqueue(dir, account_id, delivery, settings, store)
+    enqueue(dir, account_id, delivery, later, settings, store)
+}
+
+/// Leaves a message in the outbox until its time (see `send_due` in lib.rs).
+pub(crate) fn schedule(
+    store: &mut Store,
+    account_id: i64,
+    json: &str,
+    later: smtp::Later,
+) -> Result<DeliveryResult, String> {
+    let id = store
+        .schedule_delivery(account_id, json, later.send_at, later.draft_id)
+        .map_err(|e| e.to_string())?;
+    Ok(DeliveryResult {
+        id,
+        status: "scheduled".into(),
+        error: String::new(),
+    })
 }
 
 /// Sends a message built elsewhere (a read receipt).
@@ -337,17 +355,21 @@ pub fn send_prepared(
     if !delivery.from.eq_ignore_ascii_case(&settings.email) {
         return Err("Adres nadawcy musi być adresem wybranego konta".into());
     }
-    enqueue(dir, account_id, delivery, settings, store)
+    enqueue(dir, account_id, delivery, None, settings, store)
 }
 
 fn enqueue(
     dir: &Path,
     account_id: i64,
     delivery: smtp::Delivery,
+    later: Option<smtp::Later>,
     settings: Settings,
-    store: Store,
+    mut store: Store,
 ) -> Result<DeliveryResult, String> {
     let json = serde_json::to_string(&delivery).map_err(|e| e.to_string())?;
+    if let Some(later) = later {
+        return schedule(&mut store, account_id, &json, later);
+    }
     let id = store
         .queue_delivery(account_id, &json)
         .map_err(|e| e.to_string())?;

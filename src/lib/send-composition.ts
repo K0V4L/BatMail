@@ -20,6 +20,8 @@ type SnapshotInput = {
   security?: SendDraft["security"];
   priority?: number;
   receipt?: boolean;
+  /** Send later: the time and the draft to keep until then. */
+  later?: { sendAt: number; draftId: number | null };
 };
 type Snapshot = SnapshotInput & { alias: { name: string; email: string } };
 
@@ -75,6 +77,8 @@ export class ComposeSender {
       priority: snapshot.priority ?? 0,
       request_receipt: snapshot.receipt ?? false,
       security: snapshot.security ?? null,
+      send_at: snapshot.later?.sendAt ?? null,
+      draft_id: snapshot.later?.draftId ?? null,
     };
     const fingerprint = JSON.stringify(draft);
     if (fingerprint === this.lastSendFingerprint) throw new DuplicateDeliveryError();

@@ -19,6 +19,7 @@ pub mod oauth;
 pub mod parse;
 pub mod pop3;
 pub mod providers;
+pub mod schedule;
 pub mod signatures;
 pub mod smtp;
 pub mod sorting;

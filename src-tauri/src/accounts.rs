@@ -89,7 +89,7 @@ pub fn list(dir: &Path) -> Vec<AccountView> {
 // ---------- password storage ----------
 
 #[cfg(target_os = "macos")]
-mod secret {
+pub(crate) mod secret {
     use super::Path;
 
     const SERVICE: &str = "pl.batmail.app.password";
@@ -113,7 +113,7 @@ mod secret {
 }
 
 #[cfg(not(target_os = "macos"))]
-mod secret {
+pub(crate) mod secret {
     use super::{write_private, Path};
 
     fn file(dir: &Path, email: &str) -> std::path::PathBuf {
@@ -479,9 +479,10 @@ pub fn send(
         true => Some(batmail_core::crypto::Keyring::load(&store).map_err(|e| e.to_string())?),
         false => None,
     };
+    let later = draft.later();
     let delivery = smtp::prepare_with(draft, keyring.as_ref().map(|k| (k, passphrases)))
         .map_err(|e| e.to_string())?;
-    enqueue(dir, account_id, delivery, a, store)
+    enqueue(dir, account_id, delivery, later, a, store)
 }
 
 /// Sends a message built elsewhere (a read receipt).
@@ -494,17 +495,21 @@ pub fn send_prepared(
     if !delivery.from.eq_ignore_ascii_case(&a.email) {
         return Err("Adres nadawcy musi być adresem wybranego konta".into());
     }
-    enqueue(dir, account_id, delivery, a, store)
+    enqueue(dir, account_id, delivery, None, a, store)
 }
 
 fn enqueue(
     dir: &Path,
     account_id: i64,
     delivery: smtp::Delivery,
+    later: Option<smtp::Later>,
     a: MailAccount,
-    store: Store,
+    mut store: Store,
 ) -> Result<DeliveryResult, String> {
     let json = serde_json::to_string(&delivery).map_err(|e| e.to_string())?;
+    if let Some(later) = later {
+        return gmail::schedule(&mut store, account_id, &json, later);
+    }
     let id = store
         .queue_delivery(account_id, &json)
         .map_err(|e| e.to_string())?;
