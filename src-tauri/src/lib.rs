@@ -17,6 +17,7 @@ mod accounts;
 mod dbkey;
 mod exchange;
 mod gmail;
+mod print;
 mod security;
 mod sorting_office;
 
@@ -479,6 +480,12 @@ async fn recover_attachments(app: tauri::AppHandle, message_id: i64) -> CmdResul
     })
     .await
     .map_err(err)?
+}
+
+/// Prints what the page has put in its print area.
+#[tauri::command]
+fn print_page(window: tauri::WebviewWindow, title: String) -> CmdResult<()> {
+    print::print(&window, title).map_err(err)
 }
 
 // ---------- message source (F9 in The Bat!) ----------
@@ -1624,6 +1631,7 @@ pub fn run() {
             outbox,
             delete_queued,
             message_source,
+            print_page,
             send_gmail,
             retry_gmail,
             list_accounts,

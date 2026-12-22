@@ -4,13 +4,14 @@ export type Command =
   | "getMail" | "sendQueued" | "new" | "reply" | "replyAll" | "replySelection" | "replyNoQuote" | "forward" | "editAsNew" | "source"
   | "search" | "contacts" | "rules" | "send" | "saveDraft" | "close"
   | "delete" | "markRead" | "markUnread" | "star" | "park" | "selectAll" | "nextUnread" | "prevUnread"
+  | "print" | "expand" | "collapse"
   | "up" | "down" | "first" | "last";
 
 type Keys = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">;
 
 /** Commands on the message list: not while typing, writing a message or in a dialog. */
 export const LIST_COMMANDS: ReadonlySet<Command> = new Set<Command>([
-  "delete", "markRead", "markUnread", "star", "park", "selectAll", "nextUnread", "prevUnread", "up", "down", "first", "last",
+  "delete", "markRead", "markUnread", "star", "park", "selectAll", "nextUnread", "prevUnread", "expand", "collapse", "up", "down", "first", "last",
 ]);
 
 /** `+` joins modifiers in the order mod, alt, shift. */
@@ -20,11 +21,13 @@ const KEYS: Record<string, Command> = {
   "mod+r": "reply", "mod+f5": "reply", "mod+shift+r": "replyAll", "mod+shift+f5": "replyAll",
   "f4": "replySelection", "shift+f4": "replyNoQuote",
   "mod+j": "forward", "shift+f5": "forward", "alt+f6": "editAsNew",
-  "mod+f": "search", "f7": "search", "f9": "source", "f8": "contacts", "mod+shift+s": "rules",
+  "mod+f": "search", "f7": "search", "f9": "source", "mod+p": "print", "f8": "contacts", "mod+shift+s": "rules",
   "mod+enter": "send", "mod+s": "saveDraft", "escape": "close",
   "delete": "delete", "backspace": "delete", "mod+backspace": "delete",
   "mod+m": "markRead", "mod+u": "markUnread", "mod+g": "star", "mod+shift+j": "park", "mod+a": "selectAll",
   "mod+alt+arrowright": "nextUnread", "mod+alt+arrowleft": "prevUnread",
+  // Open and close a thread.
+  "arrowright": "expand", "arrowleft": "collapse",
   "arrowup": "up", "arrowdown": "down", "home": "first", "end": "last",
   // Shift extends the selection.
   "shift+arrowup": "up", "shift+arrowdown": "down", "shift+home": "first", "shift+end": "last",

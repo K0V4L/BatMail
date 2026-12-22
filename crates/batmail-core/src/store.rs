@@ -577,6 +577,9 @@ pub struct ListView {
     pub sort: ListSort,
     pub desc: bool,
     pub only: ListOnly,
+    /// Messages of one thread together, oldest first; threads in the order of the list.
+    #[serde(default)]
+    pub threads: bool,
 }
 
 impl Default for ListView {
@@ -585,6 +588,7 @@ impl Default for ListView {
             sort: ListSort::Date,
             desc: true,
             only: ListOnly::All,
+            threads: false,
         }
     }
 }
@@ -1137,13 +1141,35 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<MessageRow>> {
         let fts = query.and_then(fts_query);
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT m.id, m.gm_thrid, m.from_name, m.from_email, m.subject, m.date_ts, m.snippet,
-                    m.has_attachments, m.seen, m.starred, m.color, m.parked,
-                    length(CAST(m.body_text AS BLOB)) + length(CAST(COALESCE(m.body_html, '') AS BLOB)),
-                    m.trashed
-             FROM messages m
-             WHERE m.account_id = ?1
+        let key = match view.sort {
+            ListSort::Date => "m.date_ts",
+            ListSort::From => "COALESCE(NULLIF(m.from_name, ''), m.from_email)",
+            ListSort::Subject => "m.subject",
+        };
+        let dir = if view.desc { "DESC" } else { "ASC" };
+        // A message without a thread (0) is a thread of its own.
+        const THREAD: &str = "CASE m.gm_thrid WHEN 0 THEN -m.id ELSE m.gm_thrid END";
+        let key = match (view.threads, view.sort) {
+            (false, _) => key.to_string(),
+            // A thread stands where its newest message would, or by who started it and its subject.
+            (true, ListSort::Date) => format!("MAX({key}) OVER (PARTITION BY {THREAD})"),
+            (true, _) => {
+                format!("FIRST_VALUE({key}) OVER (PARTITION BY {THREAD} ORDER BY m.date_ts, m.id)")
+            }
+        };
+        let order = if view.threads {
+            format!("sort_key COLLATE NOCASE {dir}, thread, sent, message_id")
+        } else {
+            format!("sort_key COLLATE NOCASE {dir}, message_id DESC")
+        };
+        let only = match view.only {
+            ListOnly::All => "1",
+            ListOnly::Unread => "m.seen = 0",
+            ListOnly::Flagged => "m.starred = 1",
+            ListOnly::Parked => "m.parked = 1",
+        };
+        let where_clause = format!(
+            "WHERE m.account_id = ?1
                AND (CASE WHEN ?2 = 'TRASH' THEN m.trashed = 1
                          OR EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = 'TRASH')
                     ELSE m.trashed = 0 END)
@@ -1156,21 +1182,20 @@ impl Store {
                     WHEN 'ATTACHMENTS' THEN m.has_attachments = 1
                     ELSE EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = ?2) END)
                AND (?3 IS NULL OR m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?3))
-               AND {only}
-             ORDER BY {key} {dir}, m.id DESC
-             LIMIT ?4",
-            only = match view.only {
-                ListOnly::All => "1",
-                ListOnly::Unread => "m.seen = 0",
-                ListOnly::Flagged => "m.starred = 1",
-                ListOnly::Parked => "m.parked = 1",
-            },
-            key = match view.sort {
-                ListSort::Date => "m.date_ts",
-                ListSort::From => "COALESCE(NULLIF(m.from_name, ''), m.from_email) COLLATE NOCASE",
-                ListSort::Subject => "m.subject COLLATE NOCASE",
-            },
-            dir = if view.desc { "DESC" } else { "ASC" },
+               AND {only}"
+        );
+        // The rows are chosen first: only those shown need their size, which reads the whole text.
+        let mut stmt = self.conn.prepare(&format!(
+            "WITH shown AS (
+             SELECT m.id AS message_id, {THREAD} AS thread, m.date_ts AS sent, {key} AS sort_key
+             FROM messages m
+             {where_clause}
+             ORDER BY {order} LIMIT ?4)
+             SELECT m.id, m.gm_thrid, m.from_name, m.from_email, m.subject, m.date_ts, m.snippet,
+                    m.has_attachments, m.seen, m.starred, m.color, m.parked,
+                    length(CAST(m.body_text AS BLOB)) + length(CAST(COALESCE(m.body_html, '') AS BLOB)),
+                    m.trashed
+             FROM shown JOIN messages m ON m.id = message_id ORDER BY {order}",
         ))?;
         let rows = stmt
             .query_map(params![account_id, label, fts, limit], |r| {

@@ -35,6 +35,8 @@ import { deleteLocalMessage } from "./lib/delete-message";
 import { composerSecurity, decryptedBody, ensureSendReady, formDialog, importKeyFromAttachment, initSecurity, prefillForReply, renderKeys, setComposerSecurity, showMessageSecurity, wasEncrypted } from "./security";
 import { decodeFile, DraftKeeper, draftMatches, newSession, withoutSignature, type DraftPayload, type StoredDraft } from "./lib/drafts";
 import { splitRecipients } from "./lib/signatures";
+import { layOut, imagesReady, type PrintedMessage } from "./lib/print-message";
+import { listRows, threadsOf } from "./lib/threads";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
   AccountInfo, Approved, AttachmentInfo, AttachmentList, DeliveryResult, OutboxEntry, EventReport, FilterCategory, QuickTemplate,
@@ -657,8 +659,41 @@ function formatSize(n: number): string {
 const AVATAR_COLORS = ["#c0392b", "#2980b9", "#27ae60", "#8e44ad", "#d68910", "#16a085", "#7f8c8d"];
 const initials = (n: string) => n.replace(/[<>"@.]/g, " ").trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
 
-/** Messages in the list, in its order (sorted and filtered by the store). */
-const visibleRows = (): MessageRow[] => state.rows;
+const THREADS_KEY = "batmail.threads";
+/** View > Threads: replies under the message they belong to. */
+let threadView = localStorage.getItem(THREADS_KEY) === "1";
+/** Threads now open; the others show only their first message. */
+const openThreads = new Set<number>();
+
+const threadRows = () => listRows(state.rows, threadView, openThreads);
+/** Messages now shown in the list, in its order. Replies in a closed thread are in `state.rows` only. */
+const visibleRows = (): MessageRow[] => threadRows().map((r) => r.row);
+
+function setThreadView(on: boolean): void {
+  threadView = on;
+  try { localStorage.setItem(THREADS_KEY, on ? "1" : "0"); } catch { /* storage unavailable */ }
+  void restartList();
+}
+
+function toggleThread(thread: number, open: boolean): void {
+  if (open) openThreads.add(thread); else openThreads.delete(thread);
+  renderTable();
+}
+
+/** → opens the thread in focus; ← closes it and goes back to its first message. */
+async function foldFocused(open: boolean): Promise<void> {
+  const row = state.rows.find((r) => r.id === state.focusId);
+  if (!threadView || !row || !threadsOf(state.rows).includes(row.gm_thrid)) return;
+  toggleThread(row.gm_thrid, open);
+  const root = state.rows.find((r) => r.gm_thrid === row.gm_thrid);
+  if (!open && root && root.id !== row.id) await selectMessage(root.id);
+}
+
+function foldAll(open: boolean): void {
+  openThreads.clear();
+  if (open) for (const thread of threadsOf(state.rows)) openThreads.add(thread);
+  renderTable();
+}
 
 /** In Trash, "delete" removes the local copy for good. */
 const inTrash = (r: { id: number; trashed?: boolean }) => !!r.trashed || state.activeLabel === TRASH;
@@ -694,24 +729,25 @@ const outboxCard = ({ id, subject, to, status, error }: OutboxEntry): string => 
   </div>`.value;
 
 function renderTable(): void {
-  const rows = visibleRows();
+  const rows = threadRows();
   document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.filter === state.filter)));
   const drafts = shownDrafts();
   if (state.activeLabel === OUTBOX) {
     $("msg-rows").innerHTML = state.outbox.map(outboxCard).join("") || html`<div class="p-6 text-center text-slate-400 text-xs">${t("ob.empty")}</div>`.value;
   } else $("msg-rows").innerHTML = drafts.map(draftCard).join("") + (rows.length
-    ? rows.map((r) => html`
-      <div data-id="${r.id}" draggable="true" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${state.selection.has(r.id) ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
+    ? rows.map(({ row: r, replies, open, reply, hiddenUnread, date }) => html`
+      <div data-id="${r.id}" draggable="true" class="mail-card ${reply ? "thread-reply " : ""}border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${state.selection.has(r.id) ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
         <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
           <button data-trash="${r.id}" aria-label="${t(inTrash(r) ? "msg.deleteForever" : "msg.delete")}" title="${t(inTrash(r) ? "msg.deleteForever" : "msg.delete")}" class="row-trash leading-none">${TRASH_SVG}</button>
           ${r.trashed ? html`<button data-restore="${r.id}" aria-label="${t("msg.restore")}" title="${t("msg.restore")}" class="leading-none hover:text-sky-500">↺</button>` : ""}
           <button data-star="${r.id}" data-starred="${r.starred}" aria-label="${t("row.star")}" class="leading-none ${r.starred ? "text-amber-400" : "hover:text-amber-400"}">${r.starred ? "★" : "☆"}</button>
           <button data-park="${r.id}" data-parked="${r.parked}" aria-label="${t("row.parked")}" title="${t("row.parked")}" class="text-[10px] leading-none border rounded-sm px-0.5 ${r.parked ? "bg-sky-500 text-white border-sky-500" : "border-slate-400 hover:text-sky-400"}">P</button>
+          ${replies ? html`<button data-thread="${r.gm_thrid}" aria-expanded="${open}" aria-label="${open ? t("th.collapse") : t("th.expand", { n: replies })}" title="${open ? t("th.collapse") : t("th.expand", { n: replies })}" class="text-[10px] leading-none hover:text-sky-400 ${hiddenUnread ? "font-bold text-sky-400" : ""}">${open ? "▾" : "▸"}${replies + 1}</button>` : ""}
         </div>
         <div class="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-semibold" style="background:${AVATAR_COLORS[r.from_email.length % AVATAR_COLORS.length]}">${initials(fromLabel(r))}</div>
         <div class="min-w-0 flex-1 text-xs">
-          <div class="flex justify-between gap-2"><span class="truncate text-slate-800 ${r.seen ? "" : "font-bold"}">${fromLabel(r)}</span><span class="whitespace-nowrap text-slate-500">${formatDate(r.date_ts)}</span></div>
-          <div class="flex justify-between gap-2 text-slate-700 ${r.seen ? "" : "font-bold"}"><span class="truncate">${r.subject}</span><span class="whitespace-nowrap font-normal text-slate-500">${r.has_attachments ? "📎 " : ""}${formatSize(r.size)}</span></div>
+          <div class="flex justify-between gap-2"><span class="truncate text-slate-800 ${r.seen && !hiddenUnread ? "" : "font-bold"}">${fromLabel(r)}</span><span class="whitespace-nowrap text-slate-500">${formatDate(date)}</span></div>
+          <div class="flex justify-between gap-2 text-slate-700 ${r.seen && !hiddenUnread ? "" : "font-bold"}"><span class="truncate">${r.subject}</span><span class="whitespace-nowrap font-normal text-slate-500">${r.has_attachments ? "📎 " : ""}${formatSize(r.size)}</span></div>
           <div class="text-slate-500 line-clamp-2">${r.snippet}</div>
         </div>
       </div>`.value).join("")
@@ -741,7 +777,7 @@ async function refreshList(): Promise<void> {
   const only = state.filter;
   const limit = listLimit;
   // One more than shown tells whether there is anything further.
-  const view = { sort: state.sort.key, desc: state.sort.dir === "desc", only, limit: limit + 1 };
+  const view = { sort: state.sort.key, desc: state.sort.dir === "desc", only, limit: limit + 1, threads: threadView };
   const [rows, drafts, outbox] = await Promise.all([
     label === OUTBOX ? [] : backend.listMessages(label, input("search-input").value, view),
     label === DRAFTS ? backend.listDrafts() : [],
@@ -775,13 +811,7 @@ function renderReader(): void {
   $("reader-content").classList.toggle("hidden", !m);
   if (!m) return;
   $("reader-subject").textContent = m.subject;
-  const fields: [string, string][] = [
-    [t("hdr.from"), m.from_name ? `${m.from_name} <${m.from_email}>` : m.from_email],
-    [t("hdr.to"), m.to.join(", ")],
-    ...(m.cc.length ? [[t("hdr.cc"), m.cc.join(", ")] as [string, string]] : []),
-    [t("hdr.date"), new Date(m.date_ts * 1000).toLocaleString(locale())],
-  ];
-  $("reader-headers").innerHTML = fields.map(([k, v]) => html`<dt class="text-slate-400">${k}:</dt><dd class="text-slate-800 break-words">${v}</dd>`.value).join("");
+  $("reader-headers").innerHTML = headerFields(m).map(([k, v]) => html`<dt class="text-slate-400">${k}:</dt><dd class="text-slate-800 break-words">${v}</dd>`.value).join("");
   renderReaderBody(m);
   const list = state.readerAttachments;
   const error = state.readerAttachmentError;
@@ -842,6 +872,52 @@ function setImagePolicy(next: ImagePolicy): void {
 
 const imagesAllowed = (m: StoredMessage) => !!trustFor(imagePolicy, m.from_email) || allowedMessages.has(m.id);
 
+/** Sanitised HTML of a message; remote images only when allowed and already downloaded. */
+const safeHtml = (m: StoredMessage, cids: Map<string, string>) => renderMessageHtml(m.body_html ?? "", {
+  cid: (id) => cids.get(id) ?? cids.get(id.split("@")[0]),
+  remote: imagesAllowed(m) ? (url) => remoteImages.get(url) ?? undefined : undefined,
+});
+
+/** Header lines shown above a message and on paper. */
+const headerFields = (m: StoredMessage): [string, string][] => [
+  [t("hdr.from"), m.from_name ? `${m.from_name} <${m.from_email}>` : m.from_email],
+  [t("hdr.to"), m.to.join(", ")],
+  ...(m.cc.length ? [[t("hdr.cc"), m.cc.join(", ")] as [string, string]] : []),
+  [t("hdr.date"), new Date(m.date_ts * 1000).toLocaleString(locale())],
+];
+
+/** Messages laid out at once; more would take long to prepare. */
+const MAX_PRINTED = 100;
+
+/** Prints the selected messages as the reader shows them (HTML or text, the same images). */
+async function printMessages(): Promise<void> {
+  const ids = selectedIds();
+  if (!ids.length) return;
+  if (ids.length > MAX_PRINTED) { listStatus(t("pr.tooMany", { n: MAX_PRINTED })); return; }
+  try {
+    const pages: PrintedMessage[] = [];
+    for (const id of ids) {
+      const m = await backend.getMessage(id);
+      if (!m) continue;
+      const attachments = m.has_attachments ? await backend.listAttachments(id).catch(() => null) : null;
+      const decrypted = decryptedBody(id);
+      const asHtml = !!m.body_html && decrypted === null && readerFormat === "html";
+      const names = attachments?.items.map((a) => a.filename) ?? [];
+      pages.push({
+        subject: m.subject,
+        headers: [...headerFields(m), ...(names.length ? [[t("pr.attachments"), names.join(", ")] as [string, string]] : [])],
+        html: asHtml ? safeHtml(m, await inlineImages(m, attachments)).document : null,
+        text: decrypted ?? m.body_text,
+      });
+    }
+    if (!pages.length) return;
+    const area = $("print-area");
+    layOut(area, pages);
+    await imagesReady(area);
+    await backend.print(pages.length === 1 ? pages[0].subject || t("comp.noSubject") : t("pr.many", { n: pages.length }));
+  } catch (e) { listStatus(t("pr.failed", { e: errorText(e) })); }
+}
+
 /** Text or sanitised HTML of the message, plus the bar about remote images. */
 function renderReaderBody(m: StoredMessage): void {
   // A message decrypted on request is shown as its decrypted text.
@@ -861,11 +937,7 @@ function renderReaderBody(m: StoredMessage): void {
     return;
   }
   const allowed = imagesAllowed(m);
-  const cids = cidImages.messageId === m.id ? cidImages.map : new Map<string, string>();
-  const rendered = renderMessageHtml(m.body_html ?? "", {
-    cid: (id) => cids.get(id) ?? cids.get(id.split("@")[0]),
-    remote: allowed ? (url) => remoteImages.get(url) ?? undefined : undefined,
-  });
+  const rendered = safeHtml(m, cidImages.messageId === m.id ? cidImages.map : new Map<string, string>());
   // At most MAX_REMOTE_IMAGES are ever downloaded for one message; the rest stay blocked.
   shownRemote = rendered.remote.slice(0, MAX_REMOTE_IMAGES);
   if (rendered.document !== shownDocument || !$("reader-html").firstElementChild) {
@@ -938,11 +1010,18 @@ const toDataUrl = (bytes: Uint8Array, type: string) => new Promise<string>((reso
 
 /** Loads the inline images that the HTML refers to by cid: from the stored attachments. */
 async function loadInlineImages(m: StoredMessage): Promise<void> {
+  if (!/cid:/i.test(m.body_html ?? "") || cidImages.messageId === m.id) return;
+  const map = await inlineImages(m, state.readerAttachments);
+  if (state.current?.id !== m.id) return;
+  cidImages = { messageId: m.id, map };
+  renderReaderBody(m);
+}
+
+async function inlineImages(m: StoredMessage, attachments: AttachmentList | null): Promise<Map<string, string>> {
   const source = m.body_html ?? "";
-  if (!/cid:/i.test(source) || cidImages.messageId === m.id) return;
   const wanted = new Set([...source.matchAll(/cid:([^"'\s)>]+)/gi)].map((x) => cidOf(`cid:${x[1]}`) ?? ""));
   const map = new Map<string, string>();
-  for (const a of state.readerAttachments?.items ?? []) {
+  for (const a of attachments?.items ?? []) {
     const type = a.content_type.split(";")[0].trim().toLowerCase();
     if (!a.available || !/^image\/[a-z0-9.+-]+$/.test(type) || a.size > MAX_INLINE_BYTES) continue;
     const name = a.filename.toLowerCase();
@@ -954,9 +1033,7 @@ async function loadInlineImages(m: StoredMessage): Promise<void> {
       ids.forEach((id) => map.set(id, url));
     } catch { /* stays a placeholder */ }
   }
-  if (state.current?.id !== m.id) return;
-  cidImages = { messageId: m.id, map };
-  renderReaderBody(m);
+  return map;
 }
 
 function mountMessageFrame(doc: string, title: string): void {
@@ -1207,7 +1284,7 @@ function clearSelection(): void {
 }
 
 /** Selected messages in the order of the list. */
-const selectedRows = (): MessageRow[] => visibleRows().filter((r) => state.selection.has(r.id));
+const selectedRows = (): MessageRow[] => state.rows.filter((r) => state.selection.has(r.id));
 const selectedIds = (): number[] => selectedRows().map((r) => r.id);
 
 /** Selects exactly `ids`. One message is opened; several are not, so none of them gets marked read. */
@@ -1237,6 +1314,9 @@ async function clickMessage(id: number, e: MouseEvent): Promise<void> {
 }
 
 async function selectMessage(id: number): Promise<void> {
+  // A reply in a closed thread (next unread, after deleting) comes into view.
+  const hidden = threadView && !visibleRows().some((r) => r.id === id) ? state.rows.find((r) => r.id === id) : undefined;
+  if (hidden) openThreads.add(hidden.gm_thrid);
   state.selectedId = id;
   state.selection = new Set([id]);
   state.anchorId = id;
@@ -1389,7 +1469,7 @@ const starSelected = () => { const on = !selectedRows().every((r) => r.starred);
 const parkSelected = () => { const on = !selectedRows().every((r) => r.parked); return changeSelected((ids) => backend.setMessagesParked(ids, on)); };
 
 async function goToUnread(step: 1 | -1): Promise<void> {
-  const id = nextUnread(visibleRows(), state.focusId, step);
+  const id = nextUnread(state.rows, state.focusId, step);
   if (id === null) listStatus(t("sel.noUnread"));
   else await selectMessage(id);
 }
@@ -1713,6 +1793,8 @@ $("msg-rows").addEventListener("click", (e) => {
     if (retry) { await retryQueued(Number(retry.dataset.retry), retry); return; }
     const draft = target.closest<HTMLElement>("[data-draft]");
     if (draft) { await openDraft(Number(draft.dataset.draft)); return; }
+    const thread = target.closest<HTMLElement>("[data-thread]");
+    if (thread) { toggleThread(Number(thread.dataset.thread), thread.getAttribute("aria-expanded") !== "true"); return; }
     const star = target.closest<HTMLElement>("[data-star]");
     if (star) {
       const id = Number(star.dataset.star);
@@ -1845,9 +1927,13 @@ async function runCommand(command: Command, shift: boolean): Promise<void> {
     case "star": return starSelected();
     case "park": return parkSelected();
     case "selectAll": {
-      const ids = visibleRows().map((r) => r.id);
+      // Replies in closed threads too: the count above the preview says how many.
+      const ids = state.rows.map((r) => r.id);
       return ids.length ? selectMany(ids, state.focusId ?? ids[0], state.anchorId ?? ids[0]) : undefined;
     }
+    case "print": return printMessages();
+    case "expand": return foldFocused(true);
+    case "collapse": return foldFocused(false);
     case "nextUnread": return goToUnread(1);
     case "prevUnread": return goToUnread(-1);
     default: return moveFocus(command, shift);
@@ -2574,6 +2660,7 @@ mountMenus($("menubar"), {
     { label: t("dr.editAsNew"), disabled: !cur(), run: () => { const m = cur(); if (m) void editAsNew(m); } },
     { label: t("m.replySelection"), hint: "F4", disabled: !cur() || !readerSelection(), run: () => void startReply(false, "selection") },
     { label: t("m.replyNoQuote"), hint: "⇧F4", disabled: !cur(), run: () => void startReply(false, "none") },
+    { label: t("pr.menu"), hint: "⌘P", disabled: !state.selection.size, run: () => void printMessages() },
     { label: t("m.source"), hint: "F9", disabled: !cur(), run: () => { const m = cur(); if (m) void showSource(m); } },
     { sep: true, label: "" },
     { label: t("m.moveTo"), disabled: !state.selection.size || state.activeLabel === TRASH || !moveTargets().length, items: () => moveItems(selectedIds()) },
@@ -2628,6 +2715,10 @@ mountMenus($("menubar"), {
     ...([["all", "m.viewAll"], ["unread", "m.viewUnread"], ["flagged", "m.viewFlagged"], ["parked", "m.viewParked"]] as const).map(([f, n]): MenuItem => ({
       label: t(n), hint: state.filter === f ? "✓" : "", run: () => { state.filter = f; void restartList(); },
     })),
+    { sep: true, label: "" },
+    { label: t("th.menu"), hint: threadView ? "✓" : "", run: () => setThreadView(!threadView) },
+    { label: t("th.expandAll"), hint: "→", disabled: !threadView, run: () => foldAll(true) },
+    { label: t("th.collapseAll"), hint: "←", disabled: !threadView, run: () => foldAll(false) },
     { sep: true, label: "" },
     { label: t("m.themes"), items: () => THEMES.map((id): MenuItem => ({
       label: t(`theme.${id}`), hint: currentTheme() === id ? "✓" : "", run: () => setTheme(id),

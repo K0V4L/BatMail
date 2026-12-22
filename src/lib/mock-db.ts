@@ -97,10 +97,16 @@ export const mockBackend = {
     const q = fold(query.trim());
     const key = (x: MockMessage) => (view.sort === "date" ? x.date_ts : view.sort === "from" ? (x.from_name || x.from_email).toLowerCase() : x.subject.toLowerCase());
     const dir = view.desc ? -1 : 1;
-    return messages
+    const found = messages
       .filter((x) => matches(x, label, q))
       .filter((x) => (view.only === "unread" ? !x.seen : view.only === "flagged" ? x.starred : view.only === "parked" ? parked.has(x.id) : true))
-      .sort((a, b) => (key(a) < key(b) ? -dir : key(a) > key(b) ? dir : b.id - a.id))
+      .sort((a, b) => (key(a) < key(b) ? -dir : key(a) > key(b) ? dir : b.id - a.id));
+    // Good enough for the preview: threads in the order of their first message in the list.
+    const order = [...new Set(found.map((x) => x.gm_thrid))];
+    const sorted = view.threads
+      ? order.flatMap((thread) => found.filter((x) => x.gm_thrid === thread).sort((a, b) => a.date_ts - b.date_ts || a.id - b.id))
+      : found;
+    return sorted
       .slice(0, view.limit)
       .map((x) => ({
         id: x.id, gm_thrid: x.gm_thrid, from_name: x.from_name, from_email: x.from_email, subject: x.subject,
@@ -228,6 +234,7 @@ export const mockBackend = {
     const at = outboxRows.findIndex((r) => r.id === id);
     if (at >= 0) outboxRows.splice(at, 1);
   },
+  async print(_title: string): Promise<void> { window.print(); },
   async messageSource(id: number): Promise<MessageSource> {
     const m = messages.find((x) => x.id === id);
     if (!m) throw new Error("no such message");

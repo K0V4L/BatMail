@@ -75,7 +75,7 @@ export interface MessageRow {
   size: number;
 }
 /** Order, tab and length of the message list; applied in this order. */
-export interface ListView { sort: "date" | "from" | "subject"; desc: boolean; only: "all" | "unread" | "flagged" | "parked"; limit: number }
+export interface ListView { sort: "date" | "from" | "subject"; desc: boolean; only: "all" | "unread" | "flagged" | "parked"; limit: number; /** Threads kept together, oldest message first in each. */ threads?: boolean }
 export interface AccountInfo { id: number; email: string; display_name: string }
 export interface GmailStatus { client_id: string; has_secret: boolean; email: string; connected: boolean; mark_seen_on_server: boolean }
 export interface SyncSummary { folder: string; added: number; refreshed: number; skipped: number; marked_seen: number }

@@ -188,3 +188,20 @@ body {
 
 /* ⇧-klik zaznacza wiadomości, nie tekst na liście. */
 .mail-card { -webkit-user-select: none; user-select: none; }
+
+/* Wątki: odpowiedzi wcięte pod pierwszą wiadomością. */
+.mail-card.thread-reply { margin-left: 18px; }
+
+/* Drukowanie: na papier trafia tylko #print-area (src/lib/print-message.ts). */
+#print-area { display: none; }
+@media print {
+  html, body { height: auto !important; width: auto !important; overflow: visible !important; background: #fff !important; }
+  body > :not(#print-area) { display: none !important; }
+  #print-area { display: block; background: #fff; color: #111; color-scheme: light; font: 11pt/1.45 -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  #print-area article + article { break-before: page; }
+  #print-area h1 { font-size: 14pt; font-weight: 600; margin: 0 0 6pt; }
+  #print-area dl { display: grid; grid-template-columns: max-content 1fr; gap: 1pt 8pt; margin: 0 0 10pt; padding-bottom: 8pt; border-bottom: 1px solid #999; font-size: 9.5pt; }
+  #print-area dt { color: #555; }
+  #print-area dd { margin: 0; overflow-wrap: anywhere; }
+  #print-area pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+}

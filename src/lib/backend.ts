@@ -58,6 +58,8 @@ export interface Backend {
   deleteQueued(id: number): Promise<void>;
   /** The message as it came (read from the server again when it is not stored here). */
   messageSource(id: number): Promise<MessageSource>;
+  /** Opens the print dialog; `title` names the job and a saved PDF. */
+  print(title: string): Promise<void>;
   runFilters(filters: unknown[]): Promise<FilterReport>;
   importMail(data: Uint8Array, label: string): Promise<ImportReport>;
   suggestContacts(prefix: string, exclude: string[]): Promise<Contact[]>;
@@ -104,6 +106,7 @@ const tauriBackend: Backend = {
   folderMode: () => invoke("folder_mode"),
   deleteQueued: (id) => invoke("delete_queued", { id }),
   messageSource: (id) => invoke("message_source", { id }),
+  print: (title) => invoke("print_page", { title }),
   listDrafts: async () => (await invoke<Parameters<typeof parseDraft>[0][]>("list_drafts")).map(parseDraft),
   saveDraft: (id, payload, files) => invoke("save_draft", { id, payloadJson: JSON.stringify(payload), filesJson: files && JSON.stringify(files) }),
   draftFiles: async (id) => JSON.parse(await invoke<string>("draft_files", { id })) as EncodedFile[],
