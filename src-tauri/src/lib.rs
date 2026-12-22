@@ -1777,6 +1777,88 @@ fn allow_navigation(app: &tauri::AppHandle, url: &tauri::Url) -> bool {
     }
 }
 
+/// A window that shows only the app itself: links in messages go to the browser.
+fn guarded_window<'a>(
+    app: &'a tauri::AppHandle,
+    config: &'a tauri::utils::config::WindowConfig,
+) -> tauri::Result<tauri::WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle>> {
+    let nav = app.clone();
+    Ok(tauri::WebviewWindowBuilder::from_config(app, config)?
+        .on_navigation(move |url| allow_navigation(&nav, url))
+        .on_new_window(|url, _| {
+            // No pop-up windows: web links go to the browser.
+            if matches!(url.scheme(), "http" | "https") {
+                let _ = open_in_browser(url.as_str());
+            }
+            tauri::webview::NewWindowResponse::Deny
+        }))
+}
+
+// ---------- composer windows (src/lib/compose-window.ts) ----------
+
+const COMPOSER: &str = "compose-";
+
+/// Opens a window for the draft, or brings the one it already has to the front.
+#[tauri::command]
+async fn open_composer(
+    app: tauri::AppHandle,
+    draft: i64,
+    fresh: bool,
+    caret: Option<u32>,
+) -> CmdResult<()> {
+    if focus_composer(app.clone(), draft) {
+        return Ok(());
+    }
+    let caret = caret.map(|c| format!("&caret={c}")).unwrap_or_default();
+    let config = tauri::utils::config::WindowConfig {
+        label: format!("{COMPOSER}{draft}"),
+        url: tauri::WebviewUrl::App(
+            format!(
+                "index.html?compose={draft}&fresh={}{caret}",
+                u8::from(fresh)
+            )
+            .into(),
+        ),
+        title: "BatMail".into(),
+        width: 1000.0,
+        height: 720.0,
+        min_width: Some(640.0),
+        min_height: Some(480.0),
+        drag_drop_enabled: false,
+        ..Default::default()
+    };
+    guarded_window(&app, &config)
+        .and_then(|w| w.build())
+        .map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn focus_composer(app: tauri::AppHandle, draft: i64) -> bool {
+    app.get_webview_window(&format!("{COMPOSER}{draft}"))
+        .is_some_and(|w| {
+            let _ = w.unminimize();
+            w.set_focus().is_ok()
+        })
+}
+
+#[tauri::command]
+fn count_composers(app: tauri::AppHandle) -> usize {
+    let windows = app.webview_windows();
+    windows.keys().filter(|l| l.starts_with(COMPOSER)).count()
+}
+
+/// Composer windows go with the main one; each saves its draft before it closes.
+fn close_composers(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+        for (label, w) in window.app_handle().webview_windows() {
+            if label.starts_with(COMPOSER) {
+                let _ = w.close();
+            }
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct EncryptionStatus {
     encrypted: bool,
@@ -1876,20 +1958,14 @@ pub fn run() {
                 .find(|w| w.label == "main")
                 .cloned()
                 .ok_or("brak konfiguracji okna")?;
-            let nav = app.handle().clone();
-            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
-                .on_navigation(move |url| allow_navigation(&nav, url))
-                .on_new_window(|url, _| {
-                    // No pop-up windows: web links go to the browser.
-                    if matches!(url.scheme(), "http" | "https") {
-                        let _ = open_in_browser(url.as_str());
-                    }
-                    tauri::webview::NewWindowResponse::Deny
-                })
-                .build()?;
+            guarded_window(app.handle(), &config)?.build()?;
             Ok(())
         })
+        .on_window_event(close_composers)
         .invoke_handler(tauri::generate_handler![
+            open_composer,
+            focus_composer,
+            count_composers,
             resolve_signature,
             expand_template,
             run_filters,

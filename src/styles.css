@@ -224,3 +224,9 @@ body {
 #reminder-bar { max-height: 30vh; overflow-y: auto; border-bottom: 1px solid #d9a52b; background: var(--color-slate-50); color: var(--color-slate-800); font-size: 12px; }
 #reminder-bar > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 5px 12px; }
 #reminder-bar button { text-decoration: underline; color: var(--color-sky-600, #0284c7); }
+
+/* A window with only the composer: it covers the rest of the page. */
+.compose-window #composer-pane { position: fixed; inset: 0; z-index: 40; border: 0; border-radius: 0; box-shadow: none; display: flex; flex-direction: column; }
+.compose-window #composer-pane.hidden { display: none; }
+.compose-window #btn-pop-out, .compose-window #btn-close-composer { display: none; }
+.compose-window #comp-body, .compose-window #comp-rich { min-height: calc(100vh - 340px); }
