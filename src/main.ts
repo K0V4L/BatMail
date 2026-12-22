@@ -1,7 +1,7 @@
 import "./styles.css";
 import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
-import { appLock, autoBackup, dispatcher, maintenance, notes, BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
+import { appLock, autoBackup, books, dispatcher, maintenance, notes, BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
 import { listen } from "@tauri-apps/api/event";
 import { cidOf, renderMessageHtml } from "./lib/html-message";
 import { domainOf as emailDomain, loadPolicy, savePolicy, trustFor, withDomain, withSender, type ImagePolicy } from "./lib/image-policy";
@@ -13,6 +13,7 @@ import { applyRestoredSettings, backupFileName, collectSettings } from "./lib/ba
 import { mountSignatureEditor, mountTemplateEditor } from "./template-editor";
 import { deletes, mountFilterEditor, newFilter } from "./filter-editor";
 import { IdleClock, LOCK_AFTER, lockAfter, setLockAfter } from "./lib/auto-lock";
+import { bookName, editBook, editDirectory, sourceOf, sourceValue, transferContact, type AddressBook, type Directory, type FoundPerson, type Source } from "./address-books";
 import { openDispatcher } from "./dispatcher";
 import { openNotes } from "./notes";
 import { SafeHtml, html } from "./lib/html";
@@ -2753,6 +2754,16 @@ let editingPhoto = "";
 /** Group chosen in the filter (0: all contacts). */
 let groupFilter = 0;
 let groupsCache: ContactGroup[] = [];
+/** The book or LDAP directory in the list. */
+let source: Source = { book: null };
+let booksCache: AddressBook[] = [];
+let directories: Directory[] = [];
+/** Results of the last directory search. */
+let people: FoundPerson[] = [];
+const currentBook = (): number | null => ("book" in source ? source.book : null);
+const currentDirectory = (): Directory | undefined => ("directory" in source ? directories.find((d) => d.id === (source as { directory: number }).directory) : undefined);
+const loadDirectories = async (): Promise<void> => { directories = await books.directories().catch(() => []); };
+void loadDirectories();
 
 const CONTACT_FIELDS: [string, keyof ContactDetails][] = [
   ["contact-first", "first_name"], ["contact-last", "last_name"], ["contact-nickname", "nickname"],
@@ -2798,6 +2809,7 @@ function fillContactForm(c: SavedContact | null): void {
   $("btn-contact-delete").classList.toggle("hidden", !c);
   $("btn-contact-write").classList.toggle("hidden", !c);
   $("btn-contact-mail").classList.toggle("hidden", !c);
+  $("btn-contact-move").classList.toggle("hidden", !c || !isTauri());
   renderContactGroupChecks(c?.groups ?? (groupFilter ? [groupFilter] : []));
   renderPhoto(c);
 }
@@ -2824,8 +2836,87 @@ function renderGroupEditor(): void {
   $("group-actions").classList.toggle("hidden", !g);
 }
 
+async function renderBooks(): Promise<void> {
+  [booksCache] = await Promise.all([books.list(), loadDirectories()]);
+  // The book or directory shown may have been deleted, or belong to the account shown before.
+  if ("directory" in source ? !currentDirectory() : source.book !== null && !booksCache.some((b) => b.shared && b.id === currentBook())) source = { book: null };
+  const select = $<HTMLSelectElement>("contact-book");
+  select.innerHTML = booksCache.map((b) => html`<option value="${b.shared ? b.id : ""}">${bookName(b)} (${b.contacts})</option>`.value).join("")
+    + directories.map((d) => html`<option value="ldap:${d.id}">LDAP: ${d.name}</option>`.value).join("");
+  select.value = sourceValue(source);
+}
+
+let directorySeq = 0;
+let directoryTimer: ReturnType<typeof setTimeout> | undefined;
+/** The list of a directory: only what a search finds, asked for shortly after the typing stops. */
+function renderDirectory(d: Directory): void {
+  const seq = ++directorySeq;
+  const say = (text: string, bad = false): void => { $("contact-list").innerHTML = html`<li class="p-4 text-center ${bad ? "text-red-600" : "text-slate-400"}">${text}</li>`.value; };
+  clearTimeout(directoryTimer);
+  people = [];
+  const query = input("contact-filter").value.trim();
+  if (query.length < 2) return say(t("ld.type"));
+  say(t("ld.searching"));
+  directoryTimer = setTimeout(() => {
+    books.search(d.id, query).then((found) => {
+      if (seq !== directorySeq) return;
+      people = found;
+      if (!found.length) return say(t("ct.noResults"));
+      $("contact-list").innerHTML = found.map((p, i) => html`
+        <li data-person="${i}" class="px-3 py-2 cursor-pointer hover:bg-slate-50">
+          <div class="font-medium text-slate-800 truncate">${p.name || p.email}</div>
+          <div class="text-slate-500 truncate">${p.email}${p.details.company ? ` · ${p.details.company}` : ""}</div>
+        </li>`.value).join("") + (found.length >= 100 ? html`<li class="p-2 text-center text-slate-400">${t("ld.many", { n: found.length })}</li>`.value : "");
+    }, (e) => { if (seq === directorySeq) say(errorText(e), true); });
+  }, 400);
+}
+
+function showPerson(p: FoundPerson): void {
+  fillContactForm({ id: 0, photo: "", groups: [], ...p });
+  editingContact = null;
+  for (const id of ["btn-contact-delete", "btn-contact-move"]) $(id).classList.add("hidden");
+  $("contact-form-title").textContent = t("ct.formNew");
+  $("contact-status").textContent = t("ld.fromDirectory");
+}
+
+async function manageBooks(): Promise<void> {
+  const book = booksCache.find((b) => b.shared && b.id === currentBook()), d = currentDirectory();
+  const select = async (next: Source | null): Promise<void> => {
+    if (next) source = next;
+    fillContactForm(null);
+    await renderContacts();
+  };
+  const run = (work: () => Promise<void>) => () => void work().catch((e) => { $("contacts-io-status").textContent = errorText(e); });
+  const at = $("btn-books").getBoundingClientRect();
+  showContextMenu(at.left, at.bottom, [
+    { label: `${t("bo.new")}…`, run: run(async () => { const id = await editBook(books, null); if (id) await select({ book: id }); }) },
+    { label: `${t("bo.rename")}…`, disabled: !book, run: run(async () => { if (await editBook(books, book!)) await renderContacts(); }) },
+    { label: `${t("bo.delete")}…`, disabled: !book, run: run(async () => {
+      if (!window.confirm(t("bo.confirmDelete", { name: book!.name, n: book!.contacts }))) return;
+      await books.remove(book!.id);
+      await select({ book: null });
+    }) },
+    { sep: true, label: "" },
+    { label: `${t("ld.new")}…`, run: run(async () => { const id = await editDirectory(books, null); if (id) await select({ directory: id }); }) },
+    { label: `${t("ld.edit")}…`, disabled: !d, run: run(async () => { if (await editDirectory(books, d!)) await renderContacts(); }) },
+    { label: `${t("ld.delete")}…`, disabled: !d, run: run(async () => {
+      if (!window.confirm(t("ld.confirmDelete", { name: d!.name }))) return;
+      await books.removeDirectory(d!.id);
+      await select({ book: null });
+    }) },
+  ]);
+}
+
 async function renderContacts(): Promise<void> {
-  groupsCache = await backend.listGroups();
+  await renderBooks();
+  const directory = currentDirectory();
+  $("contact-tools").classList.toggle("hidden", !!directory);
+  if (directory) {
+    groupsCache = await backend.listGroups(null);
+    return renderDirectory(directory);
+  }
+  directorySeq++;
+  groupsCache = await backend.listGroups(currentBook());
   if (groupFilter && !groupsCache.some((g) => g.id === groupFilter)) groupFilter = 0;
   const sel = $<HTMLSelectElement>("contact-group-filter");
   sel.innerHTML = html`<option value="0">${t("gr.all")}</option>`.value + groupsCache.map((g) => html`
@@ -2833,7 +2924,7 @@ async function renderContacts(): Promise<void> {
   sel.value = String(groupFilter);
   renderGroupEditor();
   const q = input("contact-filter").value.trim().toLowerCase();
-  const all = await backend.listContacts();
+  const all = await backend.listContacts(currentBook());
   const inGroup = all.filter((c) => !groupFilter || c.groups.includes(groupFilter));
   const list = inGroup.filter((c) => !q || [c.name, c.email, ...c.details.emails, c.details.company, c.details.first_name, c.details.last_name, c.details.phone_mobile]
     .join(" ").toLowerCase().includes(q));
@@ -2853,7 +2944,8 @@ async function saveContactFromForm(): Promise<void> {
   const status = $("contact-status");
   try {
     const previous = editingContact === null ? undefined : (await backend.listContacts()).find((c) => c.id === editingContact);
-    const c = await backend.saveContact(editingContact, contactFromForm(previous));
+    const c = await backend.saveContact(editingContact, contactFromForm(previous), currentBook());
+    if ("directory" in source) source = { book: null };
     fillContactForm(c);
     status.textContent = t("ct.saved");
     await renderContacts();
@@ -2910,6 +3002,8 @@ $("btn-contact-write").addEventListener("click", () => {
 });
 $("btn-contact-mail").addEventListener("click", () => void showParty(input("contact-email").value.trim()));
 $("contact-list").addEventListener("click", (e) => {
+  const person = (e.target as HTMLElement).closest<HTMLElement>("[data-person]")?.dataset.person;
+  if (person !== undefined) { showPerson(people[Number(person)]); return; }
   void (async () => {
     const id = Number((e.target as HTMLElement).closest<HTMLElement>("[data-contact]")?.dataset.contact);
     const c = (await backend.listContacts()).find((x) => x.id === id);
@@ -2942,6 +3036,24 @@ $("btn-add-contact").addEventListener("click", () => {
   $("contact-status").textContent = t("ct.fillIn");
 });
 
+$("contact-book").addEventListener("change", () => {
+  source = sourceOf($<HTMLSelectElement>("contact-book").value);
+  groupFilter = 0;
+  fillContactForm(null);
+  $("contact-status").textContent = $("contacts-io-status").textContent = "";
+  void renderContacts();
+});
+$("btn-books").classList.toggle("hidden", !isTauri());
+$("btn-books").addEventListener("click", (e) => { e.stopPropagation(); void manageBooks(); });
+$("btn-contact-move").addEventListener("click", () => {
+  void (async () => {
+    const from = currentBook() ?? booksCache.find((b) => !b.shared)?.id;
+    if (editingContact === null || from === undefined) return;
+    if (booksCache.length < 2) { $("contact-status").textContent = t("bo.noOther"); return; }
+    if (await transferContact(books, editingContact, from, booksCache)) { fillContactForm(null); await renderContacts(); }
+  })();
+});
+
 // Groups (mailing lists): the filter above the list also selects the group being edited.
 $("contact-group-filter").addEventListener("change", () => {
   groupFilter = Number($<HTMLSelectElement>("contact-group-filter").value);
@@ -2958,7 +3070,7 @@ $("btn-group-save").addEventListener("click", () => {
   void (async () => {
     const status = $("group-status");
     try {
-      const g = await backend.saveGroup(groupFilter || null, input("group-name").value, groupsCache.find((x) => x.id === groupFilter)?.note ?? "", input("group-hidden").checked, null);
+      const g = await backend.saveGroup(groupFilter || null, input("group-name").value, groupsCache.find((x) => x.id === groupFilter)?.note ?? "", input("group-hidden").checked, null, currentBook());
       groupFilter = g.id;
       status.textContent = t("gr.saved");
       await renderContacts();
@@ -2992,7 +3104,7 @@ $("btn-contacts-import").addEventListener("click", () => {
   void (async () => {
     const status = $("contacts-io-status");
     try {
-      const r = await exchange.importContacts();
+      const r = await exchange.importContacts(currentBook());
       if (!r) return;
       status.textContent = t("ct.imported", { found: r.found, added: r.added, updated: r.updated, skipped: r.skipped, groups: r.groups });
       await renderContacts();
@@ -3007,7 +3119,7 @@ $("btn-contacts-export").addEventListener("click", () => {
     const format = $<HTMLSelectElement>("contacts-export-format").value as ContactFormat;
     const g = groupsCache.find((x) => x.id === groupFilter);
     try {
-      const r = await exchange.exportContacts(format, g?.id ?? null, g ? g.name : t("ct.exportFileName"));
+      const r = await exchange.exportContacts(currentBook(), format, g?.id ?? null, g ? g.name : t("ct.exportFileName"));
       if (r) status.textContent = t("ct.exported", { count: r.count, path: r.path });
     } catch (e) {
       status.textContent = String(e instanceof Error ? e.message : e);
@@ -3227,6 +3339,18 @@ async function showSuggestions(): Promise<void> {
       <span class="truncate">${c.saved ? "★ " : ""}${c.name || c.email}</span><span class="text-slate-400 truncate">${c.name ? c.email : ""}</span>
     </button>`.value).join("");
   box.classList.toggle("hidden", found.length + groupHits.length === 0);
+  // Directories are asked only when the typing pauses, and only those the user allowed.
+  if (token.length < 3 || !directories.some((d) => d.suggest)) return;
+  await new Promise((r) => setTimeout(r, 400));
+  if (seq !== suggestSeq) return;
+  const shown = new Set(found.map((c) => c.email.toLowerCase()));
+  const more = (await books.suggest(token).catch(() => [])).filter((p) => !shown.has(p.email.toLowerCase())).slice(0, 5);
+  if (seq !== suggestSeq || !more.length || document.activeElement !== field) return;
+  box.insertAdjacentHTML("beforeend", more.map((p) => html`
+    <button type="button" role="option" data-email="${p.email}" class="w-full text-left px-2 py-1 text-xs hover:bg-blue-50 flex justify-between gap-2">
+      <span class="truncate">LDAP · ${p.name || p.email}</span><span class="text-slate-400 truncate">${p.name ? p.email : ""}</span>
+    </button>`.value).join(""));
+  box.classList.remove("hidden");
 }
 input("comp-to").addEventListener("input", () => void showSuggestions());
 input("comp-to").addEventListener("blur", () => setTimeout(hideSuggestions, 150));

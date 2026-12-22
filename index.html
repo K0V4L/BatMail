@@ -247,7 +247,12 @@
             class="flex-1 text-xs bg-white border border-slate-300 rounded-md px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500" />
           <button id="btn-contact-new" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100" data-i18n="ct.new">Nowy</button>
         </div>
-        <div class="p-2.5 border-b border-slate-200 space-y-2 text-xs">
+        <div class="p-2.5 border-b border-slate-200 flex gap-2 items-center text-xs">
+          <label for="contact-book" class="text-[10px] text-slate-500 font-medium shrink-0" data-i18n="bo.book">Książka</label>
+          <select id="contact-book" class="flex-1 min-w-0 bg-white border border-slate-300 rounded px-2 py-1"></select>
+          <button id="btn-books" class="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" aria-haspopup="menu" data-i18n="bo.manage">Zarządzaj</button>
+        </div>
+        <div id="contact-tools" class="p-2.5 border-b border-slate-200 space-y-2 text-xs">
           <div class="flex gap-2 items-center">
             <label for="contact-group-filter" class="text-[10px] text-slate-500 font-medium shrink-0" data-i18n="gr.filter">Grupa</label>
             <select id="contact-group-filter" class="flex-1 bg-white border border-slate-300 rounded px-2 py-1"></select>
@@ -340,10 +345,11 @@
             <div id="contact-groups" class="mt-1 flex flex-wrap gap-x-3 gap-y-1"></div></div>
           <div><label for="contact-note" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.note">Notatka</label>
             <textarea id="contact-note" rows="3" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5"></textarea></div>
-          <div class="flex items-center gap-2 pt-1">
+          <div class="flex flex-wrap items-center gap-2 pt-1">
             <button id="btn-contact-save" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" data-i18n="ct.save">Zapisz</button>
             <button id="btn-contact-write" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium hidden" data-i18n="ct.write">Napisz</button>
             <button id="btn-contact-mail" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium hidden" data-i18n="fd.withContact">Korespondencja</button>
+            <button id="btn-contact-move" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium hidden" data-i18n="bo.move">Przenieś lub skopiuj…</button>
             <button id="btn-contact-delete" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-red-50 text-red-700 font-medium hidden" data-i18n="ct.delete">Usuń</button>
             <span id="contact-status" class="text-[11px] text-slate-500" role="status"></span>
           </div>

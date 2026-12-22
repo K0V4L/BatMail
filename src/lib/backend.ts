@@ -1,3 +1,4 @@
+import type { AddressBook, BooksApi } from "../address-books";
 import type { DispatcherApi } from "../dispatcher";
 import type { Note, NotesApi } from "../notes";
 import type { Finder } from "./finder";
@@ -84,12 +85,14 @@ export interface Backend {
   checkPattern(pattern: string): Promise<string | null>;
   importMail(data: Uint8Array, label: string): Promise<ImportReport>;
   suggestContacts(prefix: string, exclude: string[]): Promise<Contact[]>;
-  listContacts(): Promise<SavedContact[]>;
-  saveContact(id: number | null, contact: ContactInput): Promise<SavedContact>;
+  /** Contacts of one book (null: the account's own), or of every book when `book` is left out. */
+  listContacts(book?: number | null): Promise<SavedContact[]>;
+  /** Adds to `book` (null: the account's own) or changes the contact where it is. */
+  saveContact(id: number | null, contact: ContactInput, book: number | null): Promise<SavedContact>;
   deleteContact(id: number): Promise<void>;
-  listGroups(): Promise<ContactGroup[]>;
+  listGroups(book?: number | null): Promise<ContactGroup[]>;
   /** Adds (`id` null) or edits a group; `members` null keeps the current members. */
-  saveGroup(id: number | null, name: string, note: string, hidden: boolean, members: number[] | null): Promise<ContactGroup>;
+  saveGroup(id: number | null, name: string, note: string, hidden: boolean, members: number[] | null, book: number | null): Promise<ContactGroup>;
   /** Deletes the group only; its contacts stay. */
   deleteGroup(id: number): Promise<void>;
   listAccounts(): Promise<AccountInfo[]>;
@@ -147,16 +150,45 @@ const tauriBackend: Backend = {
   // A raw body avoids JSON-encoding megabytes of mbox; the label travels in a header.
   importMail: (data, label) => invoke("import_mail", data, { headers: { label: encodeURIComponent(label) } }),
   suggestContacts: (prefix, exclude) => invoke("suggest_contacts", { prefix, exclude }),
-  listContacts: () => invoke("list_contacts"),
-  saveContact: (id, contact) => invoke("save_contact", { id, contact }),
+  listContacts: async (book) => invoke("list_contacts", { book: await bookId(book) }),
+  saveContact: (id, contact, book) => invoke("save_contact", { id, contact, book }),
   deleteContact: (id) => invoke("delete_contact", { id }),
-  listGroups: () => invoke("list_contact_groups"),
-  saveGroup: (id, name, note, hidden, members) => invoke("save_contact_group", { id, name, note, hidden, members }),
+  listGroups: async (book) => invoke("list_contact_groups", { book: await bookId(book) }),
+  saveGroup: (id, name, note, hidden, members, book) => invoke("save_contact_group", { id, name, note, hidden, members, book }),
   deleteGroup: (id) => invoke("delete_contact_group", { id }),
   listAccounts: () => invoke("list_accounts"),
   activeAccount: () => invoke("active_account"),
   setActiveAccount: (id) => invoke("set_active_account", { id }),
   deleteAccount: (id) => invoke("delete_account", { id }),
+};
+
+/** The core reads "no book" as "every book"; the account's own one has to be named. */
+async function bookId(book: number | null | undefined): Promise<number | null> {
+  if (book !== null) return book ?? null;
+  return (await invoke<AddressBook[]>("list_books")).find((b) => !b.shared)?.id ?? null;
+}
+
+/** Address books and LDAP directories; the browser preview has only the account's own book. */
+export const books: BooksApi = isTauri() ? {
+  list: () => invoke("list_books"),
+  save: (id, name) => invoke("save_book", { id, name }),
+  remove: (id) => invoke("delete_book", { id }),
+  transfer: (id, to, keep) => invoke("transfer_contact", { id, to, keep }),
+  directories: () => invoke("list_directories"),
+  saveDirectory: (directory, password) => invoke("save_directory", { directory, password }),
+  removeDirectory: (id) => invoke("delete_directory", { id }),
+  search: (id, query) => invoke("search_directory", { id, query }),
+  suggest: (query) => invoke("suggest_from_directories", { query }),
+} : {
+  list: async () => [{ id: 1, name: "", shared: false, contacts: 0 }],
+  save: async () => noExchange(),
+  remove: async () => noExchange(),
+  transfer: async () => noExchange(),
+  directories: async () => [],
+  saveDirectory: async () => noExchange(),
+  removeDirectory: async () => noExchange(),
+  search: async () => [],
+  suggest: async () => [],
 };
 
 /** Gmail login and sync exist only in the app (Rust core); a browser has nothing to connect to. */
@@ -285,9 +317,9 @@ export const exchange = {
   /** `null` when the user cancels the dialog. */
   exportMessages: (scope: ExportScope, format: MessageFormat, lang: string, fileName: string): Promise<Exported | null> =>
     isTauri() ? invoke("export_messages", { scope, format, lang, fileName }) : noExchange(),
-  importContacts: (): Promise<ContactImportReport | null> => (isTauri() ? invoke("import_contacts") : noExchange()),
-  exportContacts: (format: ContactFormat, groupId: number | null, fileName: string): Promise<Exported | null> =>
-    isTauri() ? invoke("export_contacts", { format, groupId, fileName }) : noExchange(),
+  importContacts: (book: number | null): Promise<ContactImportReport | null> => (isTauri() ? invoke("import_contacts", { book }) : noExchange()),
+  exportContacts: (book: number | null, format: ContactFormat, groupId: number | null, fileName: string): Promise<Exported | null> =>
+    isTauri() ? invoke("export_contacts", { book, format, groupId, fileName }) : noExchange(),
 };
 
 export const backend: Backend = isTauri() ? tauriBackend : mockBackend;

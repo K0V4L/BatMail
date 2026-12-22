@@ -1426,13 +1426,17 @@ pub const GMAIL_PORT: u16 = 993;
 
 /// Opens an implicit-TLS connection (port 993) and reads the greeting. Certificates are checked
 /// against the bundled Mozilla roots; there is deliberately no way to disable verification.
+/// `system` also accepts the authorities this computer trusts, e.g. the one of a company.
 // The ring provider without post-quantum key exchange is enough for Gmail; the replacement
 // provider lives behind a feature we do not otherwise need.
 #[allow(deprecated)]
-fn tls_config() -> Result<std::sync::Arc<rustls::ClientConfig>> {
-    let roots = rustls::RootCertStore {
+fn tls_config(system: bool) -> Result<std::sync::Arc<rustls::ClientConfig>> {
+    let mut roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
+    if system {
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+    }
     let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -1469,10 +1473,19 @@ pub(crate) fn tcp_connect(host: &str, port: u16) -> Result<std::net::TcpStream> 
 }
 
 pub(crate) fn tls_over(host: &str, tcp: std::net::TcpStream) -> Result<TlsStream> {
+    tls_trusting(host, tcp, false)
+}
+
+/// `system`: see [`tls_config`].
+pub(crate) fn tls_trusting(
+    host: &str,
+    tcp: std::net::TcpStream,
+    system: bool,
+) -> Result<TlsStream> {
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|e| err(format!("bad host: {e}")))?;
-    let conn =
-        rustls::ClientConnection::new(tls_config()?, name).map_err(|e| err(format!("tls: {e}")))?;
+    let conn = rustls::ClientConnection::new(tls_config(system)?, name)
+        .map_err(|e| err(format!("tls: {e}")))?;
     Ok(rustls::StreamOwned::new(conn, tcp))
 }
 

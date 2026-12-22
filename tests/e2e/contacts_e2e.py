@@ -8,7 +8,7 @@ which this test cannot drive; their formats are covered by the Rust tests.
 """
 import json, time, urllib.request, os, shutil
 
-APP = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../target/debug/batmail"))
+APP = os.environ.get("BATMAIL_APP") or os.path.abspath(os.path.join(os.path.dirname(__file__), "../../target/debug/batmail"))
 DATA = os.path.expanduser("~/.local/share/pl.k0v4l.batmail")
 shutil.rmtree(DATA, ignore_errors=True)
 

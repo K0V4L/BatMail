@@ -9,14 +9,15 @@ use batmail_core::{
     signatures::{self, ComposeContext, ResolvedSignature, SignatureConfig},
     sorting,
     store::{
-        AccountInfo, AttachmentList, Contact, FilterReport, LabelInfo, MessageRow, SavedContact,
-        Store, StoredMessage, WaitingDelivery,
+        AccountInfo, AttachmentList, Contact, FilterReport, LabelInfo, MessageRow, Store,
+        StoredMessage, WaitingDelivery,
     },
     templates::{self, Expanded, MacroContext},
 };
 mod accounts;
 mod applock;
 mod autobackup;
+mod books;
 mod dbkey;
 mod dispatcher;
 mod exchange;
@@ -182,27 +183,6 @@ fn suggest_contacts(
         .map_err(err)
 }
 
-#[tauri::command]
-fn list_contacts(state: State<AppState>) -> CmdResult<Vec<SavedContact>> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .list_contacts(acc(&state)?)
-        .map_err(err)
-}
-
-#[tauri::command]
-fn delete_contact(state: State<AppState>, id: i64) -> CmdResult<()> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .delete_contact(acc(&state)?, id)
-        .map_err(err)
-}
-
-/// Expands `%Macro`s of a message template. Only files approved in a dialog can be inserted.
 #[tauri::command]
 fn expand_template(
     state: State<AppState>,
@@ -2025,15 +2005,24 @@ pub fn run() {
             sorting_office::template_read_file,
             import_mail,
             suggest_contacts,
-            list_contacts,
-            exchange::save_contact,
-            exchange::list_contact_groups,
-            exchange::save_contact_group,
-            exchange::delete_contact_group,
+            books::list_books,
+            books::save_book,
+            books::delete_book,
+            books::transfer_contact,
+            books::list_directories,
+            books::save_directory,
+            books::delete_directory,
+            books::search_directory,
+            books::suggest_from_directories,
+            books::list_contacts,
+            books::save_contact,
+            books::list_contact_groups,
+            books::save_contact_group,
+            books::delete_contact_group,
             exchange::import_contacts,
             exchange::export_contacts,
             exchange::export_messages,
-            delete_contact,
+            books::delete_contact,
             list_messages,
             take_arrivals,
             show_notification,

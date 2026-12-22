@@ -1601,12 +1601,12 @@ pub struct ContactImportReport {
 }
 
 impl Store {
-    pub fn list_groups(&self, account_id: i64) -> Result<Vec<ContactGroup>> {
+    pub fn list_groups(&self, book_id: i64) -> Result<Vec<ContactGroup>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, note, hidden FROM contact_groups WHERE account_id = ?1 ORDER BY name COLLATE NOCASE",
+            "SELECT id, name, note, hidden FROM contact_groups WHERE book_id = ?1 ORDER BY name COLLATE NOCASE",
         )?;
         let mut groups = stmt
-            .query_map([account_id], |r| {
+            .query_map([book_id], |r| {
                 Ok(ContactGroup {
                     id: r.get(0)?,
                     name: r.get(1)?,
@@ -1631,7 +1631,7 @@ impl Store {
     /// Adds (`id` None) or edits a group. `members` None keeps the current members.
     pub fn save_group(
         &self,
-        account_id: i64,
+        book_id: i64,
         id: Option<i64>,
         name: &str,
         note: &str,
@@ -1645,8 +1645,8 @@ impl Store {
         let dup: Option<i64> = self
             .conn
             .query_row(
-                "SELECT id FROM contact_groups WHERE account_id = ?1 AND name = ?2",
-                params![account_id, name],
+                "SELECT id FROM contact_groups WHERE book_id = ?1 AND name = ?2",
+                params![book_id, name],
                 |r| r.get(0),
             )
             .optional()?;
@@ -1657,8 +1657,8 @@ impl Store {
             let id = match id {
                 Some(id) => {
                     let n = self.conn.execute(
-                        "UPDATE contact_groups SET name = ?3, note = ?4, hidden = ?5 WHERE id = ?1 AND account_id = ?2",
-                        params![id, account_id, name, note.trim(), hidden],
+                        "UPDATE contact_groups SET name = ?3, note = ?4, hidden = ?5 WHERE id = ?1 AND book_id = ?2",
+                        params![id, book_id, name, note.trim(), hidden],
                     )?;
                     if n == 0 {
                         return Err(Error::Invalid("nie ma takiej grupy".into()));
@@ -1667,8 +1667,8 @@ impl Store {
                 }
                 None => {
                     self.conn.execute(
-                        "INSERT INTO contact_groups(account_id, name, note, hidden) VALUES (?1, ?2, ?3, ?4)",
-                        params![account_id, name, note.trim(), hidden],
+                        "INSERT INTO contact_groups(book_id, name, note, hidden) VALUES (?1, ?2, ?3, ?4)",
+                        params![book_id, name, note.trim(), hidden],
                     )?;
                     self.conn.last_insert_rowid()
                 }
@@ -1678,32 +1678,32 @@ impl Store {
                 for m in members {
                     self.conn.execute(
                         "INSERT OR IGNORE INTO contact_group_members(group_id, contact_id)
-                         SELECT ?1, id FROM contacts WHERE id = ?2 AND account_id = ?3",
-                        params![id, m, account_id],
+                         SELECT ?1, id FROM contacts WHERE id = ?2 AND book_id = ?3",
+                        params![id, m, book_id],
                     )?;
                 }
             }
             Ok(id)
         })?;
-        self.list_groups(account_id)?
+        self.list_groups(book_id)?
             .into_iter()
             .find(|g| g.id == id)
             .ok_or_else(|| Error::Invalid("nie ma takiej grupy".into()))
     }
 
     /// Deletes the group only; its contacts stay in the address book.
-    pub fn delete_group(&self, account_id: i64, id: i64) -> Result<()> {
+    pub fn delete_group(&self, book_id: i64, id: i64) -> Result<()> {
         self.conn.execute(
-            "DELETE FROM contact_groups WHERE id = ?1 AND account_id = ?2",
-            params![id, account_id],
+            "DELETE FROM contact_groups WHERE id = ?1 AND book_id = ?2",
+            params![id, book_id],
         )?;
         Ok(())
     }
 
     /// Contacts (all, or of one group) with their group names, for export.
-    pub fn export_book(&self, account_id: i64, group: Option<i64>) -> Result<Book> {
-        let groups = self.list_groups(account_id)?;
-        let contacts = self.list_contacts(account_id)?;
+    pub fn export_book(&self, book_id: i64, group: Option<i64>) -> Result<Book> {
+        let groups = self.list_groups(book_id)?;
+        let contacts = self.list_contacts(book_id)?;
         let name_of = |id: &i64| groups.iter().find(|g| g.id == *id).map(|g| g.name.clone());
         let cards = contacts
             .into_iter()
@@ -1731,16 +1731,16 @@ impl Store {
 
     /// Adds new contacts and completes existing ones (matched by any of their addresses) without
     /// overwriting what is already filled in. Groups are created by name and get the members.
-    pub fn import_book(&self, account_id: i64, book: &Book) -> Result<ContactImportReport> {
-        self.atomic(|| self.import_book_inner(account_id, book))
+    pub fn import_book(&self, book_id: i64, book: &Book) -> Result<ContactImportReport> {
+        self.atomic(|| self.import_book_inner(book_id, book))
     }
 
-    fn import_book_inner(&self, account_id: i64, book: &Book) -> Result<ContactImportReport> {
+    fn import_book_inner(&self, book_id: i64, book: &Book) -> Result<ContactImportReport> {
         let mut report = ContactImportReport {
             found: book.cards.len() as u32,
             ..Default::default()
         };
-        let mut contacts: Vec<SavedContact> = self.list_contacts(account_id)?;
+        let mut contacts: Vec<SavedContact> = self.list_contacts(book_id)?;
         let find = |contacts: &[SavedContact], emails: &[String]| {
             contacts.iter().position(|c| {
                 emails.iter().any(|e| {
@@ -1798,7 +1798,7 @@ impl Store {
                             photo: c.photo.clone(),
                             groups: c.groups.clone(),
                         };
-                        *c = self.save_contact_full(account_id, Some(c.id), &input)?;
+                        *c = self.save_contact_full(book_id, Some(c.id), &input)?;
                         report.updated += 1;
                     } else {
                         report.unchanged += 1;
@@ -1815,18 +1815,17 @@ impl Store {
                         photo: card.photo.clone(),
                         groups: Vec::new(),
                     };
-                    contacts.push(self.save_contact_full(account_id, None, &input)?);
+                    contacts.push(self.save_contact_full(book_id, None, &input)?);
                     report.added += 1;
                 }
             }
         }
-        let mut groups = self.list_groups(account_id)?;
+        let mut groups = self.list_groups(book_id)?;
         for g in book.all_groups() {
             let group_id = match groups.iter().find(|x| x.name.eq_ignore_ascii_case(&g.name)) {
                 Some(x) => x.id,
                 None => {
-                    let created =
-                        self.save_group(account_id, None, &g.name, "", true, Some(&[]))?;
+                    let created = self.save_group(book_id, None, &g.name, "", true, Some(&[]))?;
                     report.groups += 1;
                     let id = created.id;
                     groups.push(created);
@@ -1992,7 +1991,9 @@ mod tests {
     fn import_adds_completes_and_groups_without_overwriting() {
         let store = Store::open_in_memory().unwrap();
         let acc = store.ensure_account("me@example.com", "Me").unwrap();
+        let acc = store.main_book(acc).unwrap();
         let other = store.ensure_account("other@example.com", "Other").unwrap();
+        let other = store.main_book(other).unwrap();
         // Existing contact with the user's own name; the file knows it under an extra address.
         let mine = store
             .save_contact(
@@ -2069,6 +2070,7 @@ mod tests {
     fn an_address_belongs_to_one_contact_only() {
         let store = Store::open_in_memory().unwrap();
         let acc = store.ensure_account("me@example.com", "Me").unwrap();
+        let acc = store.main_book(acc).unwrap();
         let a = store
             .save_contact(acc, None, "A", "a@example.com", "")
             .unwrap();
@@ -2140,7 +2142,9 @@ mod tests {
     fn groups_belong_to_one_account_and_keep_contacts_on_delete() {
         let store = Store::open_in_memory().unwrap();
         let acc = store.ensure_account("me@example.com", "Me").unwrap();
+        let acc = store.main_book(acc).unwrap();
         let other = store.ensure_account("other@example.com", "Other").unwrap();
+        let other = store.main_book(other).unwrap();
         let a = store
             .save_contact(acc, None, "A", "a@example.com", "")
             .unwrap();
@@ -2180,6 +2184,7 @@ mod tests {
     fn full_contact_save_validates_and_keeps_details_on_basic_edit() {
         let store = Store::open_in_memory().unwrap();
         let acc = store.ensure_account("me@example.com", "Me").unwrap();
+        let acc = store.main_book(acc).unwrap();
         let g = store
             .save_group(acc, None, "Rodzina", "", true, None)
             .unwrap();

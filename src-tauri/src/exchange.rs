@@ -1,17 +1,16 @@
 //! Export of messages (EML, MBOX, CSV) and import/export of the address book (vCard, CSV, LDIF),
 //! plus contact groups. File choice goes through the system dialogs; nothing is written without it.
 
-use super::{acc, err, AppState, CmdResult};
+use super::{acc, books, err, AppState, CmdResult};
 use batmail_core::{
-    addressbook::{self, ContactGroup, ContactImportReport, Format},
+    addressbook::{self, ContactImportReport, Format},
     attachments::{safe_filename, unique_name},
     export::{self, MessageFormat, Scope},
-    store::{ContactInput, SavedContact},
 };
 use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use tauri::{Manager, State};
+use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
 /// Contact files bigger than this are refused (a whole Google export is a few MB).
@@ -184,60 +183,12 @@ pub async fn export_messages(
     .map_err(err)?
 }
 
-#[tauri::command]
-pub fn save_contact(
-    state: State<AppState>,
-    id: Option<i64>,
-    contact: ContactInput,
-) -> CmdResult<SavedContact> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .save_contact_full(acc(&state)?, id, &contact)
-        .map_err(err)
-}
-
-#[tauri::command]
-pub fn list_contact_groups(state: State<AppState>) -> CmdResult<Vec<ContactGroup>> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .list_groups(acc(&state)?)
-        .map_err(err)
-}
-
-#[tauri::command]
-pub fn save_contact_group(
-    state: State<AppState>,
-    id: Option<i64>,
-    name: String,
-    note: String,
-    hidden: bool,
-    members: Option<Vec<i64>>,
-) -> CmdResult<ContactGroup> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .save_group(acc(&state)?, id, &name, &note, hidden, members.as_deref())
-        .map_err(err)
-}
-
-#[tauri::command]
-pub fn delete_contact_group(state: State<AppState>, id: i64) -> CmdResult<()> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .delete_group(acc(&state)?, id)
-        .map_err(err)
-}
-
 /// Asks for a vCard, CSV or LDIF file and merges it into the address book. `None` when cancelled.
 #[tauri::command]
-pub async fn import_contacts(app: tauri::AppHandle) -> CmdResult<Option<ContactImportReport>> {
+pub async fn import_contacts(
+    app: tauri::AppHandle,
+    book: Option<i64>,
+) -> CmdResult<Option<ContactImportReport>> {
     let account_id = acc(&app.state::<AppState>())?;
     tauri::async_runtime::spawn_blocking(move || {
         let Some(path) = app
@@ -262,10 +213,11 @@ pub async fn import_contacts(app: tauri::AppHandle) -> CmdResult<Option<ContactI
             .unwrap_or_default();
         let format = Format::detect(name, &text)
             .ok_or("Nie rozpoznano formatu pliku (oczekiwano vCard, CSV lub LDIF)")?;
-        let book = addressbook::parse(format, &text);
+        let cards = addressbook::parse(format, &text);
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(err)?;
-        store.import_book(account_id, &book).map(Some).map_err(err)
+        let book = books::chosen(&store, account_id, book)?;
+        store.import_book(book, &cards).map(Some).map_err(err)
     })
     .await
     .map_err(err)?
@@ -275,19 +227,19 @@ pub async fn import_contacts(app: tauri::AppHandle) -> CmdResult<Option<ContactI
 #[tauri::command]
 pub async fn export_contacts(
     app: tauri::AppHandle,
+    book: Option<i64>,
     format: Format,
     group_id: Option<i64>,
     file_name: String,
 ) -> CmdResult<Option<Exported>> {
     let account_id = acc(&app.state::<AppState>())?;
     tauri::async_runtime::spawn_blocking(move || {
-        let book = app
-            .state::<AppState>()
-            .store
-            .lock()
-            .map_err(err)?
-            .export_book(account_id, group_id)
-            .map_err(err)?;
+        let book = {
+            let state = app.state::<AppState>();
+            let store = state.store.lock().map_err(err)?;
+            let book = books::chosen(&store, account_id, book)?;
+            store.export_book(book, group_id).map_err(err)?
+        };
         if book.cards.is_empty() {
             return Err("Brak kontaktów do eksportu".to_string());
         }
