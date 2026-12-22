@@ -798,6 +798,38 @@ fn set_message_parked(state: State<AppState>, id: i64, parked: bool) -> CmdResul
         .map_err(err)
 }
 
+#[tauri::command]
+fn list_drafts(state: State<AppState>) -> CmdResult<Vec<batmail_core::drafts::DraftRow>> {
+    let store = state.store.lock().map_err(err)?;
+    store.list_drafts(acc(&state)?).map_err(err)
+}
+
+/// `files_json` is left out when the attachments did not change.
+#[tauri::command]
+fn save_draft(
+    state: State<AppState>,
+    id: Option<i64>,
+    payload_json: String,
+    files_json: Option<String>,
+) -> CmdResult<i64> {
+    let store = state.store.lock().map_err(err)?;
+    store
+        .save_draft(acc(&state)?, id, &payload_json, files_json.as_deref())
+        .map_err(err)
+}
+
+#[tauri::command]
+fn draft_files(state: State<AppState>, id: i64) -> CmdResult<String> {
+    let store = state.store.lock().map_err(err)?;
+    store.draft_files(id).map_err(err)
+}
+
+#[tauri::command]
+fn delete_draft(state: State<AppState>, id: i64) -> CmdResult<()> {
+    let store = state.store.lock().map_err(err)?;
+    store.delete_draft(id).map_err(err)
+}
+
 /// Preserves the legacy simulated queue interface; these entries are not delivered.
 #[tauri::command]
 fn queue_send(state: State<AppState>, payload_json: String) -> CmdResult<i64> {
@@ -1441,6 +1473,10 @@ pub fn run() {
             folder_rename,
             folder_delete,
             folder_mode,
+            list_drafts,
+            save_draft,
+            draft_files,
+            delete_draft,
             queue_send,
             outbox,
             send_gmail,

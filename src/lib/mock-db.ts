@@ -1,5 +1,6 @@
 // In-memory stand-in for the Rust store, used only when the UI runs in a plain browser (`npm run dev`).
 // Same data as crates/batmail-core/src/demo.rs.
+import type { DraftPayload, EncodedFile, StoredDraft } from "./drafts";
 import { t } from "../i18n";
 import type { AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, LabelInfo, MessageRow, OutboxEntry, StoredMessage } from "./types";
 import { emptyDetails } from "./contacts";
@@ -68,6 +69,8 @@ messages[5].has_attachments = true;
 /** Folders created in the preview (they may be empty). */
 const extraFolders: string[] = [];
 const outboxRows: OutboxEntry[] = [];
+const drafts = new Map<number, StoredDraft & { files: EncodedFile[] }>();
+let draftSeq = 0;
 const contacts: SavedContact[] = [];
 let contactSeq = 0;
 const groups: ContactGroup[] = [];
@@ -78,7 +81,7 @@ const fold = (s: string) => s.replace(/[łŁ]/g, "l").normalize("NFD").replace(/
 
 const matches = (x: MockMessage, label: string, q: string) =>
   (label === "TRASH" ? trashed.has(x.id) || x.labels.includes("TRASH") : !trashed.has(x.id)) &&
-  (label === "TRASH" || label === "STARRED" ? x.starred : label === "ALL" ? !x.labels.includes("SPAM") : label === "UNREAD" ? !x.seen : label === "PARKED" ? parked.has(x.id) : label === "ATTACHMENTS" ? x.has_attachments : x.labels.includes(label)) &&
+  (label === "TRASH" ? true : label === "STARRED" ? x.starred : label === "ALL" ? !x.labels.includes("SPAM") : label === "UNREAD" ? !x.seen : label === "PARKED" ? parked.has(x.id) : label === "ATTACHMENTS" ? x.has_attachments : x.labels.includes(label)) &&
   (!q || q.split(/\s+/).every((w) => fold(`${x.subject} ${x.from_name} ${x.from_email} ${x.body_text}`).includes(w)));
 
 const snippet = (x: MockMessage) => x.body_text.split(/\s+/).join(" ").slice(0, 120);
@@ -163,6 +166,7 @@ export const mockBackend = {
       contacts.length = 0;
       groups.length = 0;
       outboxRows.length = 0;
+      drafts.clear();
       parked.clear();
       trashed.clear();
     }
@@ -197,6 +201,18 @@ export const mockBackend = {
     if (i >= 0) extraFolders.splice(i, 1);
   },
   async folderMode() { return "local" as const; },
+  async listDrafts(): Promise<StoredDraft[]> {
+    return [...drafts.values()].map(({ files: _, ...d }) => structuredClone(d)).sort((a, b) => b.updated_ts - a.updated_ts || b.id - a.id);
+  },
+  async saveDraft(id: number | null, payload: DraftPayload, files: EncodedFile[] | null): Promise<number> {
+    const old = id === null ? undefined : drafts.get(id);
+    if (id !== null && !old) throw new Error(t("dr.gone"));
+    const key = id ?? ++draftSeq;
+    drafts.set(key, { id: key, payload: structuredClone(payload), files: files ?? old?.files ?? [], updated_ts: Math.floor(Date.now() / 1000) });
+    return key;
+  },
+  async draftFiles(id: number): Promise<EncodedFile[]> { return drafts.get(id)?.files ?? []; },
+  async deleteDraft(id: number): Promise<void> { drafts.delete(id); },
   async queueSend(payloadJson: string) {
     const id = outboxRows.length + 1;
     outboxRows.push({ id, kind: "send_message", payload: JSON.parse(payloadJson), status: "legacy", error: "" });
