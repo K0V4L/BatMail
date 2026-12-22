@@ -625,6 +625,57 @@ pub fn format_date(ts: i64, offset_minutes: i32) -> (String, String) {
     )
 }
 
+/// The same in English, as `%ODateEn` and `%OTimeLongEn` write it.
+fn format_date_en(ts: i64, offset_minutes: i32) -> (String, String) {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const DAYS: [&str; 7] = [
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+    ];
+    let t = ts + i64::from(offset_minutes) * 60;
+    let (day, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    let date = format_date(ts, offset_minutes).0;
+    let mut parts = date.rsplitn(3, '-').map(|p| p.parse::<i64>().unwrap_or(1));
+    let (d, m, y) = (
+        parts.next().unwrap_or(1),
+        parts.next().unwrap_or(1),
+        parts.next().unwrap_or(1970),
+    );
+    let hour = secs / 3600;
+    (
+        format!(
+            "{}, {} {d}, {y}",
+            DAYS[day.rem_euclid(7) as usize],
+            MONTHS[(m - 1).rem_euclid(12) as usize]
+        ),
+        format!(
+            "{}:{:02}:{:02} {}",
+            (hour + 11) % 12 + 1,
+            secs / 60 % 60,
+            secs % 60,
+            if hour < 12 { "AM" } else { "PM" }
+        ),
+    )
+}
+
 /// Values for %Macros in auto-replies and forwards.
 pub struct Sender<'a> {
     pub name: &'a str,
@@ -636,8 +687,12 @@ pub struct Sender<'a> {
 fn macro_context(msg: &Msg, from: &Sender, to: &str, subject: &str) -> MacroContext {
     let (odate, otime) = format_date(msg.date_ts, from.offset_minutes);
     let (date, time) = format_date(from.now, from.offset_minutes);
+    let (odate_en, otime_en) = format_date_en(msg.date_ts, from.offset_minutes);
+    let (date_en, time_en) = format_date_en(from.now, from.offset_minutes);
     MacroContext {
         original: Some(Original {
+            date_en: odate_en,
+            time_en: otime_en,
             from_name: if msg.from_name.is_empty() {
                 msg.from_email.clone()
             } else {
@@ -663,6 +718,11 @@ fn macro_context(msg: &Msg, from: &Sender, to: &str, subject: &str) -> MacroCont
         subject: subject.to_string(),
         date,
         time,
+        date_en,
+        time_en,
+        random: from.now as u32,
+        // An automatic reply inserts neither files nor Quick Templates.
+        files: Default::default(),
         quick_templates: Default::default(),
     }
 }
@@ -1426,6 +1486,10 @@ mod tests {
     #[test]
     fn formats_dates_with_offset() {
         assert_eq!(format_date(0, 0), ("1970-01-01".into(), "00:00".into()));
+        assert_eq!(
+            format_date_en(1_797_681_600 + 3600 + 65, 0),
+            ("Saturday, December 19, 2026".into(), "1:01:05 PM".into())
+        );
         assert_eq!(
             format_date(1_797_681_600, 60),
             ("2026-12-19".into(), "13:00".into())

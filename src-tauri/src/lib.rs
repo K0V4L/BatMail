@@ -196,9 +196,17 @@ fn delete_contact(state: State<AppState>, id: i64) -> CmdResult<()> {
         .map_err(err)
 }
 
-/// Expands `%Macro`s of a message template.
+/// Expands `%Macro`s of a message template. Only files approved in a dialog can be inserted.
 #[tauri::command]
-fn expand_template(template: String, context: MacroContext) -> Expanded {
+fn expand_template(
+    state: State<AppState>,
+    template: String,
+    mut context: MacroContext,
+) -> Expanded {
+    context.files = sorting_office::template_files(
+        &state.data_dir,
+        std::iter::once(&template).chain(context.quick_templates.values()),
+    );
     templates::expand(&template, &context)
 }
 
@@ -1888,6 +1896,8 @@ pub fn run() {
             sorting_office::sorting_approved,
             sorting_office::sorting_pick_folder,
             sorting_office::sorting_pick_program,
+            sorting_office::template_pick_file,
+            sorting_office::template_read_file,
             import_mail,
             suggest_contacts,
             list_contacts,

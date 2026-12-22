@@ -1,6 +1,6 @@
 // Puts the signature chosen by the rules engine into a composed message.
 import { escapeHtml } from "./html";
-import { SIGNATURE_MARKER } from "./templates";
+import { isQuoteLine, SIGNATURE_MARKER } from "./templates";
 import type { Placement } from "./types";
 
 /** Where the signature goes: `[before, after]`. A `%Signature` marker wins over the rule's placement. */
@@ -12,7 +12,7 @@ export function splitForSignature(body: string, placement: Placement): [string, 
   }
   if (placement === "above_quote") {
     const lines = body.split("\n");
-    const q = lines.findIndex((l) => l.startsWith(">"));
+    const q = lines.findIndex(isQuoteLine);
     if (q >= 0) return [lines.slice(0, q).join("\n"), lines.slice(q).join("\n")];
   }
   return [body, ""];

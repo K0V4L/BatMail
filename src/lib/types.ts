@@ -48,7 +48,7 @@ export interface EventReport {
   print: number[];
   processed: number; changed: number; captured: number; sent: number; files: number; programs: number; skipped: number; errors: string[];
 }
-export interface Approved { folders: string[]; programs: string[] }
+export interface Approved { folders: string[]; programs: string[]; /** For %Put, %Cookie and %AttachFile in templates. */ files?: string[] }
 export interface ComposeContext { alias_id: string; action: ComposeAction; recipients: string[] }
 export interface ResolvedSignature {
   rule_id: string | null;
