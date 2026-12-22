@@ -11,6 +11,7 @@ pub mod demo;
 pub mod drafts;
 pub mod export;
 pub mod filters;
+pub mod finder;
 pub mod images;
 pub mod imap;
 pub mod import;

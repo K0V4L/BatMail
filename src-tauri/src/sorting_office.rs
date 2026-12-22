@@ -142,7 +142,11 @@ pub async fn filter_event(
 ) -> CmdResult<EventReport> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let account_id = *state.account_id.lock().map_err(err)?;
+        // An opened or answered message may belong to an account other than the one shown.
+        let account_id = match ids.first() {
+            Some(&id) => crate::message_acc(&state, id)?,
+            None => *state.account_id.lock().map_err(err)?,
+        };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)

@@ -4,6 +4,7 @@ use batmail_core::{
     dbcrypt,
     demo::{self, DEMO_ACCOUNT},
     filters::Filter,
+    finder::{Finder, Found},
     import::{import_into, ImportReport},
     signatures::{self, ComposeContext, ResolvedSignature, SignatureConfig},
     sorting,
@@ -39,6 +40,35 @@ struct AppState {
 
 fn acc(state: &State<AppState>) -> CmdResult<i64> {
     state.account_id.lock().map(|g| *g).map_err(err)
+}
+
+/// The account a message (or attachment) belongs to. Search results and virtual folders show
+/// messages of every account, not only of the one selected in the tree.
+fn message_acc(state: &State<AppState>, id: i64) -> CmdResult<i64> {
+    let store = state.store.lock().map_err(err)?;
+    store.message_account(id).map_err(err)
+}
+
+fn attachment_acc(state: &State<AppState>, id: i64) -> CmdResult<i64> {
+    let store = state.store.lock().map_err(err)?;
+    store.attachment_account(id).map_err(err)
+}
+
+/// The account that sends as `email`; when there is none, the one shown, which then refuses.
+fn sending_acc(state: &State<AppState>, email: &str) -> CmdResult<i64> {
+    let accounts = state
+        .store
+        .lock()
+        .map_err(err)?
+        .list_accounts()
+        .map_err(err)?;
+    match accounts
+        .iter()
+        .find(|a| a.email.eq_ignore_ascii_case(email))
+    {
+        Some(a) => Ok(a.id),
+        None => acc(state),
+    }
 }
 
 /// Header values must be ASCII, so the frontend sends the label percent-encoded.
@@ -168,6 +198,30 @@ fn list_messages(
         .map_err(err)
 }
 
+/// Message Finder, virtual folders and the unified Inbox: messages of every account.
+#[tauri::command]
+fn find_messages(
+    state: State<AppState>,
+    finder: Finder,
+    query: String,
+    view: batmail_core::store::ListView,
+    limit: u32,
+) -> CmdResult<Vec<MessageRow>> {
+    let store = state.store.lock().map_err(err)?;
+    store
+        .find_messages(&finder, &query, view, limit)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn count_found(state: State<AppState>, finders: Vec<Finder>) -> CmdResult<Vec<Found>> {
+    let store = state.store.lock().map_err(err)?;
+    finders
+        .iter()
+        .map(|f| store.count_found(f).map_err(err))
+        .collect()
+}
+
 /// New mail of every account since the last call, for a notification.
 #[tauri::command]
 fn take_arrivals(state: State<AppState>) -> CmdResult<batmail_core::arrivals::Arrivals> {
@@ -222,18 +276,18 @@ fn list_labels(state: State<AppState>) -> CmdResult<Vec<LabelInfo>> {
 
 #[tauri::command]
 fn get_message(state: State<AppState>, id: i64) -> CmdResult<Option<StoredMessage>> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .get_message(acc(&state)?, id)
-        .map_err(err)
+    let store = state.store.lock().map_err(err)?;
+    // A message deleted in the meantime is not an error.
+    let Ok(account_id) = store.message_account(id) else {
+        return Ok(None);
+    };
+    store.get_message(account_id, id).map_err(err)
 }
 
 /// "Delete locally": moves the message to the local Trash (nothing changes on the server).
 #[tauri::command]
 fn trash_local_message(state: State<AppState>, id: i64) -> CmdResult<()> {
-    let account_id = acc(&state)?;
+    let account_id = message_acc(&state, id)?;
     state
         .store
         .lock()
@@ -244,7 +298,7 @@ fn trash_local_message(state: State<AppState>, id: i64) -> CmdResult<()> {
 
 #[tauri::command]
 fn restore_from_trash(state: State<AppState>, id: i64) -> CmdResult<()> {
-    let account_id = acc(&state)?;
+    let account_id = message_acc(&state, id)?;
     state
         .store
         .lock()
@@ -273,7 +327,7 @@ async fn empty_trash(app: tauri::AppHandle) -> CmdResult<usize> {
 /// Deletes the local copy for good (from Trash); the server is not changed.
 #[tauri::command]
 async fn delete_local_message(app: tauri::AppHandle, id: i64) -> CmdResult<()> {
-    let account_id = acc(&app.state::<AppState>())?;
+    let account_id = message_acc(&app.state::<AppState>(), id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _sync = gmail::lock_sync()?;
         app.state::<AppState>()
@@ -289,11 +343,12 @@ async fn delete_local_message(app: tauri::AppHandle, id: i64) -> CmdResult<()> {
 
 #[tauri::command]
 fn list_attachments(state: State<AppState>, message_id: i64) -> CmdResult<Option<AttachmentList>> {
+    let account_id = message_acc(&state, message_id)?;
     state
         .store
         .lock()
         .map_err(err)?
-        .attachments(acc(&state)?, message_id)
+        .attachments(account_id, message_id)
         .map_err(err)
 }
 
@@ -326,7 +381,7 @@ fn write_attachment(path: &std::path::Path, data: &[u8]) -> CmdResult<()> {
 #[tauri::command]
 async fn save_attachment(app: tauri::AppHandle, id: i64) -> CmdResult<bool> {
     let state = app.state::<AppState>();
-    let account_id = acc(&state)?;
+    let account_id = attachment_acc(&state, id)?;
     let (filename, data) = state
         .store
         .lock()
@@ -350,11 +405,12 @@ async fn save_attachment(app: tauri::AppHandle, id: i64) -> CmdResult<bool> {
 /// Raw bytes of an attachment for the in-app preview (returned as an ArrayBuffer, not JSON).
 #[tauri::command]
 fn attachment_bytes(state: State<AppState>, id: i64) -> CmdResult<tauri::ipc::Response> {
+    let account_id = attachment_acc(&state, id)?;
     let (_, _, data) = state
         .store
         .lock()
         .map_err(err)?
-        .attachment_file(acc(&state)?, id)
+        .attachment_file(account_id, id)
         .map_err(err)?
         .ok_or("Załącznik jest niedostępny")?;
     Ok(tauri::ipc::Response::new(data))
@@ -385,11 +441,12 @@ fn quarantine(path: &std::path::Path) {
 #[tauri::command]
 async fn open_attachment(app: tauri::AppHandle, id: i64, confirmed: bool) -> CmdResult<()> {
     let state = app.state::<AppState>();
+    let account_id = attachment_acc(&state, id)?;
     let (filename, content_type, data) = state
         .store
         .lock()
         .map_err(err)?
-        .attachment_file(acc(&state)?, id)
+        .attachment_file(account_id, id)
         .map_err(err)?
         .ok_or("Załącznik jest niedostępny")?;
     if batmail_core::attachments::is_risky(&filename, &content_type) && !confirmed {
@@ -424,11 +481,12 @@ async fn open_attachment(app: tauri::AppHandle, id: i64, confirmed: bool) -> Cmd
 #[tauri::command]
 async fn save_all_attachments(app: tauri::AppHandle, message_id: i64) -> CmdResult<usize> {
     let state = app.state::<AppState>();
+    let account_id = message_acc(&state, message_id)?;
     let files = state
         .store
         .lock()
         .map_err(err)?
-        .message_attachment_files(acc(&state)?, message_id)
+        .message_attachment_files(account_id, message_id)
         .map_err(err)?;
     if files.is_empty() {
         return Err("Brak załączników do zapisania".into());
@@ -458,11 +516,12 @@ async fn save_all_attachments(app: tauri::AppHandle, message_id: i64) -> CmdResu
 /// Removes the local copy of an attachment; the message on the server stays as it is.
 #[tauri::command]
 fn delete_attachment(state: State<AppState>, id: i64) -> CmdResult<()> {
+    let account_id = attachment_acc(&state, id)?;
     let removed = state
         .store
         .lock()
         .map_err(err)?
-        .delete_attachment_content(acc(&state)?, id)
+        .delete_attachment_content(account_id, id)
         .map_err(err)?;
     if removed {
         Ok(())
@@ -473,7 +532,7 @@ fn delete_attachment(state: State<AppState>, id: i64) -> CmdResult<()> {
 
 #[tauri::command]
 async fn recover_attachments(app: tauri::AppHandle, message_id: i64) -> CmdResult<()> {
-    let account_id = acc(&app.state::<AppState>())?;
+    let account_id = message_acc(&app.state::<AppState>(), message_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         gmail::recover_attachments(&state.data_dir, account_id, message_id)
@@ -508,7 +567,7 @@ struct MessageSource {
 /// rest is read from the server again (without marking it as read).
 #[tauri::command]
 async fn message_source(app: tauri::AppHandle, id: i64) -> CmdResult<MessageSource> {
-    let account_id = acc(&app.state::<AppState>())?;
+    let account_id = message_acc(&app.state::<AppState>(), id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let (stored, location, kind) = {
@@ -650,8 +709,20 @@ fn queue_flags(
     ids: &[i64],
     action: batmail_core::changes::ChangeAction,
 ) -> CmdResult<()> {
+    for (account_id, ids) in store.by_account(ids).map_err(err)? {
+        queue_account_flags(state, store, account_id, &ids, action)?;
+    }
+    Ok(())
+}
+
+fn queue_account_flags(
+    state: &State<AppState>,
+    store: &mut Store,
+    account_id: i64,
+    ids: &[i64],
+    action: batmail_core::changes::ChangeAction,
+) -> CmdResult<()> {
     use batmail_core::changes::{check_action, ChangeAction};
-    let account_id = acc(state)?;
     let Some(kind) = server_kind(&state.data_dir, store, account_id) else {
         return Ok(());
     };
@@ -691,19 +762,20 @@ fn move_messages(
     from: String,
     to: String,
 ) -> CmdResult<usize> {
-    let account_id = acc(&state)?;
     let mut store = state.store.lock().map_err(err)?;
-    let mode = server_mode(&state.data_dir, &store, account_id);
     let mut moved = 0;
-    for id in ids {
-        if store
-            .move_message(account_id, id, mode, &from, &to)
-            .map_err(err)?
-        {
-            moved += 1;
+    for (account_id, ids) in store.by_account(&ids).map_err(err)? {
+        let mode = server_mode(&state.data_dir, &store, account_id);
+        for id in ids {
+            if store
+                .move_message(account_id, id, mode, &from, &to)
+                .map_err(err)?
+            {
+                moved += 1;
+            }
         }
+        push_in_background(&state.data_dir, &store, account_id);
     }
-    push_in_background(&state.data_dir, &store, account_id);
     Ok(moved)
 }
 
@@ -906,16 +978,22 @@ async fn delete_messages_on_server(
     use batmail_core::changes::{ChangeAction, POP3_FOLDER};
     const LOCAL_ONLY: &str =
         "Ta wiadomość nie pochodzi z serwera pocztowego; możesz usunąć ją tylko lokalnie";
-    let account_id = acc(&app.state::<AppState>())?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let (kind, to_trash) = {
+        let (kinds, to_trash) = {
             let mut store = state.store.lock().map_err(err)?;
-            let kind = server_kind(&state.data_dir, &store, account_id).ok_or(LOCAL_ONLY)?;
             // All or nothing: a message without a server copy stops the deletion before it starts.
             let mut planned = Vec::with_capacity(ids.len());
             let mut to_trash = true;
-            for id in ids {
+            let mut kinds = Vec::new();
+            let mine = store.by_account(&ids).map_err(err)?;
+            for (account_id, _) in &mine {
+                kinds.push(server_kind(&state.data_dir, &store, *account_id).ok_or(LOCAL_ONLY)?);
+            }
+            let each = mine
+                .iter()
+                .flat_map(|(account_id, ids)| ids.iter().map(move |id| (*account_id, *id)));
+            for (account_id, id) in each {
                 let loc = store
                     .message_location(account_id, id)
                     .map_err(err)?
@@ -930,21 +1008,24 @@ async fn delete_messages_on_server(
                     ChangeAction::Trash
                 };
                 to_trash &= action == ChangeAction::Trash && !in_trash;
-                planned.push((id, action));
+                planned.push((account_id, id, action));
             }
-            for (id, action) in planned {
+            for (account_id, id, action) in planned {
                 store
                     .queue_server_change(account_id, id, action)
                     .map_err(err)?;
                 store.delete_local_message(account_id, id).map_err(err)?;
             }
-            (kind, to_trash)
+            (kinds, to_trash)
         };
-        let result = push_now(&state.data_dir, &kind);
+        let errors: Vec<String> = kinds
+            .iter()
+            .filter_map(|kind| push_now(&state.data_dir, kind).err())
+            .collect();
         Ok(ServerDelete {
-            done: result.is_ok(),
+            done: errors.is_empty(),
             to_trash,
-            error: result.err().unwrap_or_default(),
+            error: errors.join("; "),
         })
     })
     .await
@@ -1010,7 +1091,7 @@ async fn send_gmail(
     app: tauri::AppHandle,
     draft: batmail_core::smtp::Draft,
 ) -> CmdResult<gmail::DeliveryResult> {
-    let account_id = acc(&app.state::<AppState>())?;
+    let account_id = sending_acc(&app.state::<AppState>(), &draft.from_email)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let protected = draft.security.is_some_and(|s| s.active());
@@ -1044,7 +1125,7 @@ async fn redirect_message(
     to: String,
     sender: SendAs,
 ) -> CmdResult<gmail::DeliveryResult> {
-    let account_id = acc(&app.state::<AppState>())?;
+    let account_id = message_acc(&app.state::<AppState>(), id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let draft = {
@@ -1077,7 +1158,7 @@ async fn answer_receipt(
     subject: String,
     text: String,
 ) -> CmdResult<Option<gmail::DeliveryResult>> {
-    let account_id = acc(&app.state::<AppState>())?;
+    let account_id = message_acc(&app.state::<AppState>(), id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let asked = {
@@ -1116,7 +1197,11 @@ async fn answer_receipt(
 
 #[tauri::command]
 async fn retry_gmail(app: tauri::AppHandle, id: i64) -> CmdResult<gmail::DeliveryResult> {
-    let account_id = acc(&app.state::<AppState>())?;
+    let account_id = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(err)?;
+        store.delivery_account(id).map_err(err)?
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         if accounts::owns(&state.data_dir, account_id) {
@@ -1685,6 +1770,8 @@ pub fn run() {
             list_messages,
             take_arrivals,
             show_notification,
+            find_messages,
+            count_found,
             update_badge,
             list_labels,
             get_message,

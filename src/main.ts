@@ -36,6 +36,7 @@ import { composerSecurity, decryptedBody, ensureSendReady, formDialog, importKey
 import { decodeFile, DraftKeeper, draftMatches, newSession, withoutSignature, type DraftPayload, type StoredDraft } from "./lib/drafts";
 import { splitRecipients } from "./lib/signatures";
 import { layOut, imagesReady, type PrintedMessage } from "./lib/print-message";
+import { finderFrom, loadVirtual, RESULTS, savedId, savedLabel, saveVirtual, UNIFIED, valuesOf, type Finder, type VirtualFolder } from "./lib/finder";
 import { listRows, threadsOf } from "./lib/threads";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
@@ -106,7 +107,22 @@ const allRecipients = () => ["comp-to", "comp-cc", "comp-bcc"].flatMap((id) => s
 const SYSTEM_LABELS = new Set(["ALL", "INBOX", "SENT", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "DRAFT", "SPAM", "TRASH"]);
 /** Messages not sent yet; no server folder can have this name. */
 const OUTBOX = "\\Outbox";
-const labelName = (l: string) => (l === OUTBOX ? t("folder.OUTBOX") : SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
+let virtualFolders: VirtualFolder[] = loadVirtual();
+/** Last search in the Message Finder, shown as a folder until the next start. */
+let lastSearch: Finder | null = null;
+
+/** The search behind a view over several accounts; null for a folder of the account shown. */
+function finderOf(label: string): Finder | null {
+  if (label === UNIFIED) return { label: "INBOX" };
+  if (label === RESULTS) return lastSearch;
+  const id = savedId(label);
+  return id === null ? null : virtualFolders.find((v) => v.id === id)?.finder ?? null;
+}
+
+const finderName = (l: string): string | null => (l === UNIFIED ? t("fd.unified") : l === RESULTS ? t("fd.results")
+  : virtualFolders.find((v) => v.id === savedId(l))?.name ?? null);
+
+const labelName = (l: string) => finderName(l) ?? (l === OUTBOX ? t("folder.OUTBOX") : SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
 /** System folders first, user labels after, like the folder tree of The Bat!. */
 const LABEL_ORDER = ["INBOX", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "ALL", "DRAFT", OUTBOX, "SENT"];
 /** Always shown, after every other folder: local Trash ("Delete locally") and the server's Trash. */
@@ -338,7 +354,7 @@ async function openDraft(id: number): Promise<void> {
     const ref = draft.payload.parent;
     // The answered message may have been deleted since; its headers keep the thread together.
     const parent: StoredMessage | null = ref && ((await backend.getMessage(ref.id)) ?? {
-      ...ref, gm_thrid: 0, subject: "", from_name: "", from_email: "", to: [], cc: [], date_ts: 0, body_text: "", has_attachments: false, seen: true, starred: false,
+      ...ref, account_id: 0, gm_thrid: 0, subject: "", from_name: "", from_email: "", to: [], cc: [], date_ts: 0, body_text: "", has_attachments: false, seen: true, starred: false,
     });
     session = newSession({ id });
     fillComposer(draft.payload, parent, files);
@@ -490,6 +506,7 @@ async function startReply(all: boolean, quoting: Quoting = "all"): Promise<void>
   state.composeAttachments = [];
   renderComposeAttachments();
   state.parent = parent;
+  await answerFrom(parent);
   prefillForReply(parent.id);
   const recipients = replyRecipients(parent, ownEmails(), all);
   input("comp-to").value = recipients.to.join(", ");
@@ -511,6 +528,7 @@ async function startForward(): Promise<void> {
   setSendOptions();
   renderComposeAttachments();
   state.parent = parent;
+  await answerFrom(parent);
   prefillForReply(parent.id);
   input("comp-to").value = "";
   input("comp-cc").value = "";
@@ -613,6 +631,7 @@ function removeIdentity(id: string): void {
   }
 }
 
+let activeAccountId = 0;
 /** Folders of the account shown, in tree order (for "Move to"). */
 let folderList: string[] = [];
 
@@ -635,6 +654,7 @@ async function renderFolders(): Promise<void> {
   const sum = all.reduce((t, l) => ({ unread: t.unread + (l.label === "INBOX" ? l.unread : 0), total: t.total + (l.label === "INBOX" ? l.total : 0) }), { unread: 0, total: 0 });
   const accounts = await backend.listAccounts();
   const activeId = await backend.activeAccount();
+  activeAccountId = activeId;
   const gmailStatus = await gmail.status();
   if (gmailStatus.connected) {
     addIdentity("__gmail_account", gmailStatus.email, config.aliases["__gmail_account"]?.name ?? "");
@@ -649,7 +669,114 @@ async function renderFolders(): Promise<void> {
       <span class="w-14 text-right">${l.unread || ""}</span><span class="w-14 text-right opacity-70">${l.total}</span>
     </button>`.value).join("");
   void notifier.badge(notifySettings.badge).catch(() => undefined);
-  $("folder-tree").innerHTML = accounts.map((a) => accountRow(a) + (a.id === activeId ? folderRows : "")).join("");
+  accountEmails = new Map(accounts.map((a) => [a.id, a.email]));
+  finderLabels = [...(accounts.length > 1 ? [UNIFIED] : []), ...virtualFolders.map((v) => savedLabel(v.id)), ...(lastSearch ? [RESULTS] : [])];
+  const finderRow = (l: string) => html`
+    <button data-label="${l}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l === state.activeLabel ? "folder-active" : "text-slate-700 hover:bg-slate-200/60"} ${foundCounts.get(l)?.unread ? "font-semibold" : ""}">
+      <span class="flex-1 truncate text-left">${folderIcon(l)} ${labelName(l)}</span>
+      <span class="w-14 text-right">${foundCounts.get(l)?.unread || ""}</span><span class="w-14 text-right opacity-70">${foundCounts.get(l)?.total ?? ""}</span>
+    </button>`.value;
+  const section = finderLabels.length
+    ? html`<div class="px-2 py-1 font-semibold text-slate-500">${t("fd.section")}</div>`.value + finderLabels.map(finderRow).join("") : "";
+  $("folder-tree").innerHTML = section + accounts.map((a) => accountRow(a) + (a.id === activeId ? folderRows : "")).join("");
+  void countFinders();
+}
+
+/** Views over all accounts now in the tree, and how many messages each had at the last count. */
+let finderLabels: string[] = [];
+let accountEmails = new Map<number, string>();
+const foundCounts = new Map<string, { total: number; unread: number }>();
+
+/** Searches can take a moment in a large mailbox, so the tree shows the last counts until the new ones come. */
+let countAgain = false;
+const countFinders = async (): Promise<void> => {
+  countAgain = true;
+  await countAll().catch(() => undefined);
+};
+const countAll = singleFlight(async () => {
+  while (countAgain) {
+    countAgain = false;
+    await countOnce();
+  }
+});
+async function countOnce(): Promise<void> {
+  const labels = finderLabels.filter((l) => finderOf(l));
+  if (!labels.length) return;
+  const counts = await backend.countFound(labels.map((l) => finderOf(l)!));
+  const changed = labels.filter((l, i) => {
+    const old = foundCounts.get(l);
+    foundCounts.set(l, counts[i]);
+    return old?.total !== counts[i].total || old.unread !== counts[i].unread;
+  });
+  for (const row of document.querySelectorAll<HTMLElement>("#folder-tree [data-label]")) {
+    const n = changed.includes(row.dataset.label ?? "") ? foundCounts.get(row.dataset.label!) : undefined;
+    if (!n) continue;
+    row.classList.toggle("font-semibold", n.unread > 0);
+    row.children[1].textContent = n.unread ? String(n.unread) : "";
+    row.children[2].textContent = String(n.total);
+  }
+}
+
+/** Message Finder: searches, and with a name also keeps the search as a virtual folder. */
+async function openFinder(edit?: VirtualFolder, asFolder = false): Promise<void> {
+  const accounts = await backend.listAccounts();
+  const now = valuesOf(edit?.finder ?? (asFolder ? {} : lastSearch ?? {}));
+  const text = (id: string, label: Key, type: "text" | "date" | "number" = "text", autofocus = false) => ({ id, label: t(label), type, value: String(now[id] ?? ""), autofocus });
+  const check = (id: string, label: Key) => ({ id, label: t(label), type: "checkbox" as const, value: !!now[id] });
+  const folders = folderList.filter((l) => !VIRTUAL.has(l) && l !== TRASH);
+  if (now.label && !folders.includes(String(now.label))) folders.push(String(now.label));
+  const v = await formDialog({
+    title: t(edit ? "fd.edit" : "fd.title"), note: t("fd.note"), submit: t(edit ? "fd.save" : "fd.search"),
+    fields: [
+      text("text", "fd.text", "text", true),
+      { id: "account", label: t("fd.account"), type: "select", value: String(now.account), options: [["", t("fd.anyAccount")], ...accounts.map((a): [string, string] => [String(a.id), a.email])] },
+      text("from", "fd.from"),
+      { id: "label", label: t("fd.folder"), type: "select", value: String(now.label), options: [["", t("fd.anyFolder")], ...folders.map((l): [string, string] => [l, labelName(l)])] },
+      text("to", "fd.to"), text("subject", "fd.subject"), text("body", "fd.body"),
+      { id: "name", label: t(edit || asFolder ? "fd.nameEdit" : "fd.name"), type: "text", value: edit?.name },
+      text("since", "fd.since", "date"), text("until", "fd.until", "date"), text("min", "fd.min", "number"), text("max", "fd.max", "number"),
+      check("attachments", "fd.attachments"), check("unread", "fd.unread"), check("starred", "fd.starred"),
+    ],
+    check: (x) => {
+      if ((edit || asFolder) && !String(x.name).trim()) return t("fd.needName");
+      return x.since && x.until && String(x.since) > String(x.until) ? t("fd.dates") : null;
+    },
+  });
+  if (!v) return;
+  const finder = finderFrom(v);
+  const name = String(v.name).trim();
+  let label = RESULTS;
+  if (name) {
+    const id = edit?.id ?? crypto.randomUUID();
+    const folder = { id, name, finder };
+    virtualFolders = edit ? virtualFolders.map((f) => (f.id === id ? folder : f)) : [...virtualFolders, folder];
+    saveVirtual(virtualFolders);
+    label = savedLabel(id);
+    foundCounts.delete(label);
+  } else {
+    lastSearch = finder;
+    foundCounts.delete(RESULTS);
+  }
+  input("search-input").value = "";
+  switchTab("mail");
+  await selectLabel(label);
+}
+
+async function deleteVirtual(v: VirtualFolder): Promise<void> {
+  if (!window.confirm(t("fd.deleteConfirm", { name: v.name }))) return;
+  virtualFolders = virtualFolders.filter((f) => f.id !== v.id);
+  saveVirtual(virtualFolders);
+  if (state.activeLabel === savedLabel(v.id)) await selectLabel("INBOX"); else await renderFolders();
+}
+
+/** Menu of a view over several accounts, in place of the folder commands. */
+function finderItems(label: string): MenuItem[] {
+  const saved = virtualFolders.find((v) => v.id === savedId(label));
+  return [
+    { label: t("fd.new"), run: () => void openFinder(undefined, true) },
+    { label: t("fd.change"), disabled: label === UNIFIED, run: () => void openFinder(saved) },
+    { label: t("fd.delete"), disabled: !saved, run: () => { if (saved) void deleteVirtual(saved); } },
+  ];
 }
 
 const FOLDER_COLORS: Record<string, [Key, string]> = {
@@ -740,6 +867,7 @@ const outboxCard = ({ id, subject, to, status, error }: OutboxEntry): string => 
 
 function renderTable(): void {
   const rows = threadRows();
+  const byAccount = accountEmails.size > 1 && !!finderOf(state.activeLabel);
   document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.filter === state.filter)));
   const drafts = shownDrafts();
   if (state.activeLabel === OUTBOX) {
@@ -759,6 +887,7 @@ function renderTable(): void {
           <div class="flex justify-between gap-2"><span class="truncate text-slate-800 ${r.seen && !hiddenUnread ? "" : "font-bold"}">${fromLabel(r)}</span><span class="whitespace-nowrap text-slate-500">${formatDate(date)}</span></div>
           <div class="flex justify-between gap-2 text-slate-700 ${r.seen && !hiddenUnread ? "" : "font-bold"}"><span class="truncate">${r.priority === 1 ? html`<span class="text-red-500" title="${t("pri.high")}">❗</span>` : ""}${r.subject}</span><span class="whitespace-nowrap font-normal text-slate-500">${r.has_attachments ? "📎 " : ""}${formatSize(r.size)}</span></div>
           <div class="text-slate-500 line-clamp-2">${r.snippet}</div>
+          ${byAccount ? html`<div class="text-[10px] text-slate-400 truncate">${accountEmails.get(r.account_id) ?? ""}</div>` : ""}
         </div>
       </div>`.value).join("")
     : drafts.length ? "" : `<div class="p-6 text-center text-slate-400 text-xs">${t("list.empty")}</div>`);
@@ -786,10 +915,11 @@ async function refreshList(): Promise<void> {
   const label = state.activeLabel;
   const only = state.filter;
   const limit = listLimit;
+  const finder = finderOf(label);
   // One more than shown tells whether there is anything further.
   const view = { sort: state.sort.key, desc: state.sort.dir === "desc", only, limit: limit + 1, threads: threadView };
   const [rows, drafts, outbox] = await Promise.all([
-    label === OUTBOX ? [] : backend.listMessages(label, input("search-input").value, view),
+    label === OUTBOX ? [] : finder ? backend.findMessages(finder, input("search-input").value, view) : backend.listMessages(label, input("search-input").value, view),
     label === DRAFTS ? backend.listDrafts() : [],
     label === OUTBOX ? backend.outbox() : [],
   ]);
@@ -829,7 +959,7 @@ $("reader-receipt").addEventListener("click", (e) => {
   $("reader-receipt").querySelectorAll("button").forEach((b) => (b.disabled = true));
   void (async () => {
     try {
-      const me = await activeSender();
+      const me = await senderFor(m.account_id);
       const result = await backend.answerReceipt(m.id, button.dataset.receipt === "send" ? me : null,
         t("rc.subject", { subject: m.subject }), t("rc.text", { subject: m.subject, email: me.email }));
       m.receipt_to = "";
@@ -840,9 +970,8 @@ $("reader-receipt").addEventListener("click", (e) => {
   })();
 });
 
-/** The account shown in the tree, as a sender: only its own address may send from it. */
-async function activeSender(): Promise<{ name: string; email: string }> {
-  const id = await backend.activeAccount();
+/** An account as a sender: only its own address may send from it. */
+async function senderFor(id: number): Promise<{ name: string; email: string }> {
   const account = (await backend.listAccounts()).find((a) => a.id === id);
   if (!account) throw new Error(t("acc.none"));
   const alias = Object.values(config.aliases).find((a) => a.email.toLowerCase() === account.email.toLowerCase());
@@ -861,7 +990,7 @@ async function redirectMessage(m: StoredMessage): Promise<void> {
   });
   if (!v) return;
   try {
-    listStatus(deliveryStatus(await backend.redirect(m.id, splitRecipients(String(v.to)).join(", "), await activeSender())));
+    listStatus(deliveryStatus(await backend.redirect(m.id, splitRecipients(String(v.to)).join(", "), await senderFor(m.account_id))));
   } catch (e) { listStatus(errorText(e)); }
   await outboxChanged();
 }
@@ -1640,18 +1769,29 @@ $("enc-toggle").addEventListener("click", async () => {
 
 /** Points the sidebar identity and the composer's From at the account now shown. */
 async function followAccount(id: number): Promise<void> {
-  const selected = (await backend.listAccounts()).find((a) => a.id === id);
-  if (!selected) return;
-  const connected = await gmail.status();
-  const own = aliasId(selected.email);
-  const identity = connected.connected && selected.email.toLowerCase() === connected.email.toLowerCase()
-    ? "__gmail_account"
-    : config.aliases[own] ? own
-    : Object.entries(config.aliases).find(([, a]) => a.email.toLowerCase() === selected.email.toLowerCase())?.[0];
+  const identity = await identityOf(id);
   if (!identity) return;
   input("sidebar-alias").value = identity;
   input("comp-from").value = identity;
   await updateComposerPreview();
+}
+
+/** An answer goes out from the account the message came to, also when another one is shown. */
+async function answerFrom(m: StoredMessage): Promise<void> {
+  if (m.account_id === await backend.activeAccount()) return;
+  const identity = await identityOf(m.account_id);
+  if (identity) input("comp-from").value = identity;
+}
+
+async function identityOf(id: number): Promise<string | undefined> {
+  const selected = (await backend.listAccounts()).find((a) => a.id === id);
+  if (!selected) return undefined;
+  const connected = await gmail.status();
+  const own = aliasId(selected.email);
+  return connected.connected && selected.email.toLowerCase() === connected.email.toLowerCase()
+    ? "__gmail_account"
+    : config.aliases[own] ? own
+    : Object.entries(config.aliases).find(([, a]) => a.email.toLowerCase() === selected.email.toLowerCase())?.[0];
 }
 
 // ---------- deleting an account (Account > Delete account in The Bat!) ----------
@@ -1711,13 +1851,14 @@ $("folder-tree").addEventListener("contextmenu", (e) => {
 const listStatus = (text: string) => { $("delete-message-status").textContent = text; };
 
 /** Folders a message can be moved to from the one shown now. */
-const moveTargets = (): string[] => folderList.filter((l) => l !== state.activeLabel && !VIRTUAL.has(l) && !["SENT", "DRAFT", TRASH].includes(l));
+/** Folders of the account shown, so messages of other accounts have nowhere to go. */
+const moveTargets = (): string[] => (selectedRows().some((r) => r.account_id !== activeAccountId) ? [] : folderList).filter((l) => l !== state.activeLabel && !VIRTUAL.has(l) && !["SENT", "DRAFT", TRASH].includes(l));
 
 async function moveTo(ids: number[], to: string): Promise<void> {
   const wasSelected = ids.some((id) => state.selection.has(id));
   const shown = visibleRows().map((r) => r.id);
   try {
-    const n = await backend.moveMessages(ids, state.activeLabel, to);
+    const n = await backend.moveMessages(ids, finderOf(state.activeLabel) ? "ALL" : state.activeLabel, to);
     listStatus(n ? t("fo.moved", { folder: labelName(to), n }) : "");
   } catch (e) {
     listStatus(t("fo.failed", { e: errorText(e) }));
@@ -1785,7 +1926,7 @@ async function deleteFolder(label: string): Promise<void> {
   });
 }
 
-const folderItems = (label: string): MenuItem[] => [
+const folderItems = (label: string): MenuItem[] => finderOf(label) ? finderItems(label) : [
   { label: t("m.folderNew"), run: () => void newFolder() },
   { label: t("m.folderRename"), disabled: !ownFolder(label), run: () => void renameFolder(label) },
   { label: t("m.folderDelete"), disabled: !ownFolder(label), run: () => void deleteFolder(label) },
@@ -1981,6 +2122,7 @@ async function runCommand(command: Command, shift: boolean): Promise<void> {
     case "forward": return startForward();
     case "editAsNew": return state.current ? editAsNew(state.current) : undefined;
     case "source": return state.current ? showSource(state.current) : undefined;
+    case "finder": return openFinder();
     case "search": switchTab("mail"); input("search-input").focus(); return;
     case "contacts": switchTab("contacts"); return;
     case "rules": switchTab("rules"); return;
@@ -2696,6 +2838,7 @@ const exportMessageItems = (): MenuItem[] => [
 const exportFolderItems = (): MenuItem[] => [
   ...(["mbox", "eml", "csv"] as MessageFormat[]).map((f): MenuItem => ({
     label: t(`m.exportFolder.${f}` as Key, { name: labelName(state.activeLabel) }),
+    disabled: !!finderOf(state.activeLabel),
     run: () => void exportMessages({ kind: "label", label: state.activeLabel }, f, labelName(state.activeLabel)),
   })),
 ];
@@ -2768,6 +2911,9 @@ mountMenus($("menubar"), {
     })),
   ],
   tools: () => [
+    { label: t("fd.menu"), hint: "F7", run: () => void openFinder() },
+    { label: t("fd.new"), run: () => void openFinder(undefined, true) },
+    { sep: true, label: "" },
     { label: t("tab.contacts"), run: () => switchTab("contacts") },
     { label: t("tab.rules"), run: () => switchTab("rules") },
     { sep: true, label: "" },

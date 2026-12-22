@@ -58,6 +58,7 @@ export interface ResolvedSignature {
 // Mirrors crates/batmail-core/src/store.rs.
 export interface MessageRow {
   id: number;
+  account_id: number;
   gm_thrid: number;
   from_name: string;
   from_email: string;
@@ -84,6 +85,7 @@ export interface SyncSummary { folder: string; added: number; refreshed: number;
 export interface LabelInfo { label: string; total: number; unread: number }
 export interface StoredMessage {
   id: number;
+  account_id: number;
   gm_thrid: number;
   rfc_message_id: string;
   references: string[];

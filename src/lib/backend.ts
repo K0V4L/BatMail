@@ -1,3 +1,4 @@
+import type { Finder } from "./finder";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { mockBackend } from "./mock-db";
 import { t } from "../i18n";
@@ -14,6 +15,9 @@ import type {
 export interface Backend {
   listMessages(label: string, query: string, view: ListView): Promise<MessageRow[]>;
   listLabels(): Promise<LabelInfo[]>;
+  /** Messages of every account that meet a search; `query` narrows them further. */
+  findMessages(finder: Finder, query: string, view: ListView): Promise<MessageRow[]>;
+  countFound(finders: Finder[]): Promise<{ total: number; unread: number }[]>;
   getMessage(id: number): Promise<StoredMessage | null>;
   /** Deletes the local copy only, without contacting the mail server. */
   /** Deletes the local copy for good (used in Trash). */
@@ -86,6 +90,8 @@ export interface Backend {
 const tauriBackend: Backend = {
   listMessages: (label, query, { limit, ...view }) => invoke("list_messages", { label, query: query.trim() || null, view, limit }),
   listLabels: () => invoke("list_labels"),
+  findMessages: (finder, query, view) => invoke("find_messages", { finder, query, view, limit: view.limit }),
+  countFound: (finders) => invoke("count_found", { finders }),
   getMessage: (id) => invoke("get_message", { id }),
   deleteLocalMessage: (id) => invoke("delete_local_message", { id }),
   trashLocalMessage: (id) => invoke("trash_local_message", { id }),

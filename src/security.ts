@@ -40,7 +40,7 @@ const schemeName = (s: string) => (s.startsWith("pgp") ? "OpenPGP" : "S/MIME");
 // ---------- dialogs ----------
 
 type Field =
-  | { id: string; label: string; type: "text" | "email" | "password"; value?: string; autofocus?: boolean }
+  | { id: string; label: string; type: "text" | "email" | "password" | "date" | "number"; value?: string; autofocus?: boolean }
   | { id: string; label: string; type: "select"; options: [string, string][]; value?: string }
   | { id: string; label: string; type: "checkbox"; value?: boolean };
 
@@ -56,15 +56,17 @@ export function formDialog(opts: {
     overlay.setAttribute("role", "dialog");
     overlay.setAttribute("aria-modal", "true");
     const form = document.createElement("form");
-    form.className = "bg-white text-slate-800 rounded-lg shadow-xl w-full max-w-md p-4 space-y-3 text-xs";
+    // A long form is laid out in two columns.
+    const wide = opts.fields.length > 8;
+    form.className = `bg-white text-slate-800 rounded-lg shadow-xl w-full max-h-full overflow-y-auto p-4 text-xs ${wide ? "max-w-2xl grid grid-cols-2 gap-3" : "max-w-md space-y-3"}`;
     form.noValidate = true;
     const h = document.createElement("h2");
-    h.className = "text-sm font-semibold text-slate-900";
+    h.className = "text-sm font-semibold text-slate-900 col-span-2";
     h.textContent = opts.title;
     form.append(h);
     if (opts.note) {
       const p = document.createElement("p");
-      p.className = "text-slate-500 whitespace-pre-line";
+      p.className = "text-slate-500 whitespace-pre-line col-span-2";
       p.textContent = opts.note;
       form.append(p);
     }
@@ -91,6 +93,7 @@ export function formDialog(opts: {
           control.type = f.type;
           control.autocomplete = "off";
           control.spellcheck = false;
+          if (f.type === "number") control.min = "0";
           control.value = f.value ?? "";
         }
         control.className = "block w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1";
@@ -100,10 +103,10 @@ export function formDialog(opts: {
       form.append(label);
     }
     const status = document.createElement("p");
-    status.className = "text-red-600 min-h-[1rem] whitespace-pre-line";
+    status.className = "text-red-600 min-h-[1rem] whitespace-pre-line col-span-2";
     status.setAttribute("role", "status");
     const buttons = document.createElement("div");
-    buttons.className = "flex justify-end gap-2";
+    buttons.className = "flex justify-end gap-2 col-span-2";
     const cancel = Object.assign(document.createElement("button"), { type: "button", textContent: t("sec.cancel"), className: "px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" });
     const ok = Object.assign(document.createElement("button"), { type: "submit", textContent: opts.submit, className: "px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" });
     buttons.append(cancel, ok);

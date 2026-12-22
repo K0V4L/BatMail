@@ -205,6 +205,8 @@ pub struct ThreadSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MessageRow {
     pub id: i64,
+    #[serde(default)]
+    pub account_id: i64,
     pub gm_thrid: i64,
     pub from_name: String,
     pub from_email: String,
@@ -243,6 +245,8 @@ pub struct LabelInfo {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StoredMessage {
     pub id: i64,
+    #[serde(default)]
+    pub account_id: i64,
     pub gm_thrid: i64,
     pub rfc_message_id: String,
     pub references: Vec<String>,
@@ -1107,6 +1111,7 @@ impl Store {
                 let refs: String = r.get(3)?;
                 Ok(StoredMessage {
                     id: r.get(0)?,
+                    account_id,
                     gm_thrid: r.get(1)?,
                     rfc_message_id: r.get(2)?,
                     references: serde_json::from_str(&refs).unwrap_or_default(),
@@ -1185,6 +1190,32 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<MessageRow>> {
         let fts = query.and_then(fts_query);
+        let condition = "WHERE m.account_id = ?1
+               AND (CASE WHEN ?2 = 'TRASH' THEN m.trashed = 1
+                         OR EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = 'TRASH')
+                    ELSE m.trashed = 0 END)
+               AND (CASE ?2 WHEN 'TRASH' THEN 1 WHEN 'STARRED' THEN m.starred = 1
+                    WHEN 'ALL' THEN NOT EXISTS (SELECT 1 FROM message_labels ml
+                         WHERE ml.message_id = m.id AND ml.label IN ('SPAM', 'TRASH'))
+                    WHEN 'UNREAD' THEN m.seen = 0 AND NOT EXISTS (SELECT 1
+                         FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = 'SPAM')
+                    WHEN 'PARKED' THEN m.parked = 1
+                    WHEN 'ATTACHMENTS' THEN m.has_attachments = 1
+                    ELSE EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = ?2) END)
+               AND (?3 IS NULL OR m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?3))";
+        self.select_rows(condition, params![account_id, label, fts], view, limit)
+    }
+
+    /// Rows of the messages `m` that meet `condition` (a WHERE clause with `params`), under the
+    /// tab and in the order of `view`.
+    pub(crate) fn select_rows(
+        &self,
+        condition: &str,
+        params: &[&dyn rusqlite::ToSql],
+        view: ListView,
+        limit: u32,
+    ) -> Result<Vec<MessageRow>> {
+        use crate::finder::SIZE;
         let key = match view.sort {
             ListSort::Date => "m.date_ts",
             ListSort::From => "COALESCE(NULLIF(m.from_name, ''), m.from_email)",
@@ -1212,37 +1243,21 @@ impl Store {
             ListOnly::Flagged => "m.starred = 1",
             ListOnly::Parked => "m.parked = 1",
         };
-        let where_clause = format!(
-            "WHERE m.account_id = ?1
-               AND (CASE WHEN ?2 = 'TRASH' THEN m.trashed = 1
-                         OR EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = 'TRASH')
-                    ELSE m.trashed = 0 END)
-               AND (CASE ?2 WHEN 'TRASH' THEN 1 WHEN 'STARRED' THEN m.starred = 1
-                    WHEN 'ALL' THEN NOT EXISTS (SELECT 1 FROM message_labels ml
-                         WHERE ml.message_id = m.id AND ml.label IN ('SPAM', 'TRASH'))
-                    WHEN 'UNREAD' THEN m.seen = 0 AND NOT EXISTS (SELECT 1
-                         FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = 'SPAM')
-                    WHEN 'PARKED' THEN m.parked = 1
-                    WHEN 'ATTACHMENTS' THEN m.has_attachments = 1
-                    ELSE EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = ?2) END)
-               AND (?3 IS NULL OR m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?3))
-               AND {only}"
-        );
         // The rows are chosen first: only those shown need their size, which reads the whole text.
         let mut stmt = self.conn.prepare(&format!(
             "WITH shown AS (
              SELECT m.id AS message_id, {THREAD} AS thread, m.date_ts AS sent, {key} AS sort_key
              FROM messages m
-             {where_clause}
-             ORDER BY {order} LIMIT ?4)
+             {condition} AND {only}
+             ORDER BY {order} LIMIT {limit})
              SELECT m.id, m.gm_thrid, m.from_name, m.from_email, m.subject, m.date_ts, m.snippet,
                     m.has_attachments, m.seen, m.starred, m.color, m.parked,
-                    length(CAST(m.body_text AS BLOB)) + length(CAST(COALESCE(m.body_html, '') AS BLOB)),
-                    m.trashed, m.priority
+                    {SIZE},
+                    m.trashed, m.priority, m.account_id
              FROM shown JOIN messages m ON m.id = message_id ORDER BY {order}",
         ))?;
         let rows = stmt
-            .query_map(params![account_id, label, fts, limit], |r| {
+            .query_map(params, |r| {
                 Ok(MessageRow {
                     id: r.get(0)?,
                     gm_thrid: r.get(1)?,
@@ -1259,6 +1274,7 @@ impl Store {
                     size: r.get(12)?,
                     trashed: r.get(13)?,
                     priority: r.get(14)?,
+                    account_id: r.get(15)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
