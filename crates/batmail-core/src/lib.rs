@@ -36,4 +36,13 @@ pub enum Error {
     Invalid(String),
 }
 
+impl Error {
+    /// The connection itself failed, so nothing more can be sent on it.
+    pub fn is_connection(&self) -> bool {
+        matches!(self, Error::Server(m) if ["read", "write: ", "connection closed"]
+            .iter()
+            .any(|p| m.starts_with(p)))
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;

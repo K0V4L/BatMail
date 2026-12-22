@@ -1,5 +1,6 @@
 use batmail_core::{
     backup::{self, BackupInfo, Extras},
+    changes::{check_folder_name, ServerMode},
     dbcrypt,
     demo::{self, DEMO_ACCOUNT},
     filters::Filter,
@@ -82,12 +83,14 @@ fn resolve_signature(
 /// Runs Sorting Office filters over the whole mailbox.
 #[tauri::command]
 fn run_filters(state: State<AppState>, filters: Vec<Filter>) -> CmdResult<FilterReport> {
-    state
-        .store
-        .lock()
-        .map_err(err)?
-        .run_filters(acc(&state)?, &filters)
-        .map_err(err)
+    let account_id = acc(&state)?;
+    let mut store = state.store.lock().map_err(err)?;
+    let mode = server_mode(&state.data_dir, &store, account_id);
+    let report = store
+        .run_filters_on(account_id, &filters, mode)
+        .map_err(err)?;
+    push_in_background(&state.data_dir, &store, account_id);
+    Ok(report)
 }
 
 /// Imports an .mbox or .eml file sent as the raw request body (the label comes in the `label` header).
@@ -457,6 +460,38 @@ fn server_kind(dir: &std::path::Path, store: &Store, account_id: i64) -> Option<
     accounts::find(dir, &email).map(ServerKind::Other)
 }
 
+/// How label, folder and flag changes of this account are sent.
+pub(crate) fn server_mode(dir: &std::path::Path, store: &Store, account_id: i64) -> ServerMode {
+    match server_kind(dir, store, account_id) {
+        Some(ServerKind::Gmail {
+            mark_seen_on_server,
+        }) => ServerMode::Gmail {
+            keep_read: mark_seen_on_server,
+        },
+        Some(ServerKind::Other(a)) if a.incoming == accounts::Incoming::Imap => ServerMode::Imap,
+        _ => ServerMode::Local,
+    }
+}
+
+/// Sends queued changes in the background; what fails waits for the next mail check.
+pub(crate) fn push_in_background(dir: &std::path::Path, store: &Store, account_id: i64) {
+    if store
+        .folders_with_changes(account_id)
+        .map_or(true, |f| f.is_empty())
+    {
+        return;
+    }
+    let Some(kind) = server_kind(dir, store, account_id) else {
+        return;
+    };
+    let dir = dir.to_path_buf();
+    std::thread::spawn(move || {
+        if let Err(e) = push_now(&dir, &kind) {
+            eprintln!("server change queued for the next mail check: {e}");
+        }
+    });
+}
+
 fn push_now(dir: &std::path::Path, kind: &ServerKind) -> Result<u32, String> {
     match kind {
         ServerKind::Gmail { .. } => gmail::push(dir),
@@ -496,14 +531,183 @@ fn queue_flag(
         .queue_server_change(account_id, id, action)
         .map_err(err)?
     {
-        let dir = state.data_dir.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = push_now(&dir, &kind) {
-                eprintln!("server change queued for the next mail check: {e}");
-            }
-        });
+        push_in_background(&state.data_dir, store, account_id);
     }
     Ok(())
+}
+
+/// Moves messages from the folder they are shown in to another one, here at once and on the
+/// server in the background. Returns how many were moved.
+#[tauri::command]
+fn move_messages(
+    state: State<AppState>,
+    ids: Vec<i64>,
+    from: String,
+    to: String,
+) -> CmdResult<usize> {
+    let account_id = acc(&state)?;
+    let mut store = state.store.lock().map_err(err)?;
+    let mode = server_mode(&state.data_dir, &store, account_id);
+    let mut moved = 0;
+    for id in ids {
+        if store
+            .move_message(account_id, id, mode, &from, &to)
+            .map_err(err)?
+        {
+            moved += 1;
+        }
+    }
+    push_in_background(&state.data_dir, &store, account_id);
+    Ok(moved)
+}
+
+/// Marks everything in a folder as read, here and on the server.
+#[tauri::command]
+fn mark_folder_read(state: State<AppState>, label: String) -> CmdResult<usize> {
+    let account_id = acc(&state)?;
+    let mut store = state.store.lock().map_err(err)?;
+    let mode = server_mode(&state.data_dir, &store, account_id);
+    let n = store
+        .mark_label_read(account_id, &label, mode)
+        .map_err(err)?;
+    push_in_background(&state.data_dir, &store, account_id);
+    Ok(n)
+}
+
+/// Runs a folder operation on the account's server; `false` when the account has none.
+fn on_server(
+    dir: &std::path::Path,
+    kind: Option<&ServerKind>,
+    f: impl FnOnce(
+        &mut batmail_core::imap::ImapClient<batmail_core::imap::TlsStream>,
+    ) -> batmail_core::Result<()>,
+) -> CmdResult<bool> {
+    match kind {
+        Some(ServerKind::Gmail { .. }) => gmail::with_client(dir, f).map(|()| true),
+        Some(ServerKind::Other(a)) if a.incoming == accounts::Incoming::Imap => {
+            accounts::with_client(dir, a, f).map(|()| true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Creates a folder (Gmail: a label).
+#[tauri::command]
+async fn folder_create(app: tauri::AppHandle, name: String) -> CmdResult<()> {
+    let account_id = acc(&app.state::<AppState>())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let name = check_folder_name(&name).map_err(err)?;
+        let kind = {
+            let store = state.store.lock().map_err(err)?;
+            let exists = store
+                .list_labels(account_id)
+                .map_err(err)?
+                .iter()
+                .any(|l| l.label.to_lowercase() == name.to_lowercase());
+            if exists {
+                return Err(format!("Folder „{name}” już istnieje"));
+            }
+            server_kind(&state.data_dir, &store, account_id)
+        };
+        let remote = on_server(&state.data_dir, kind.as_ref(), |c| c.create_folder(name))?;
+        let store = state.store.lock().map_err(err)?;
+        store
+            .add_known_folder(account_id, name, !remote)
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Renames a folder with the folders inside it. Returns the delimiter between folder levels.
+#[tauri::command]
+async fn folder_rename(app: tauri::AppHandle, label: String, name: String) -> CmdResult<String> {
+    let account_id = acc(&app.state::<AppState>())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let dir = &state.data_dir;
+        check_folder_name(&label).map_err(err)?;
+        let name = check_folder_name(&name).map_err(err)?;
+        let (kind, pending) = {
+            let store = state.store.lock().map_err(err)?;
+            let taken = store
+                .list_labels(account_id)
+                .map_err(err)?
+                .iter()
+                .any(|l| l.label == name);
+            if taken {
+                return Err(format!("Folder „{name}” już istnieje"));
+            }
+            (
+                server_kind(dir, &store, account_id),
+                !store
+                    .folders_with_changes(account_id)
+                    .map_err(err)?
+                    .is_empty(),
+            )
+        };
+        // Queued changes name folders, so they have to be sent first.
+        if let (true, Some(kind)) = (pending, &kind) {
+            push_now(dir, kind)?;
+        }
+        let mut delimiter = "/".to_string();
+        let remote = on_server(dir, kind.as_ref(), |c| {
+            c.list_folders()?;
+            delimiter = c.delimiter().to_string();
+            c.rename_folder(&label, name)
+        })?;
+        let mut store = state.store.lock().map_err(err)?;
+        if remote && server_mode(dir, &store, account_id) == ServerMode::Imap {
+            store
+                .rename_server_folder(account_id, &label, name, &delimiter)
+                .map_err(err)?;
+        }
+        store
+            .rename_label(account_id, &label, name, &delimiter)
+            .map_err(err)?;
+        Ok(delimiter)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Deletes a folder: on Gmail only the label (the messages stay), on other servers only an empty
+/// folder, so no mail is lost with it.
+#[tauri::command]
+async fn folder_delete(app: tauri::AppHandle, label: String) -> CmdResult<()> {
+    let account_id = acc(&app.state::<AppState>())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        check_folder_name(&label).map_err(err)?;
+        let kind = {
+            let store = state.store.lock().map_err(err)?;
+            server_kind(&state.data_dir, &store, account_id)
+        };
+        // A label used only in BatMail has nothing to delete on the server.
+        on_server(&state.data_dir, kind.as_ref(), |c| {
+            if c.list_folders()?.iter().any(|f| f.name == label) {
+                c.delete_folder(&label)?;
+            }
+            Ok(())
+        })?;
+        let mut store = state.store.lock().map_err(err)?;
+        store.remove_label(account_id, &label).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// `gmail`, `imap` or `local`: what folders mean in the account now shown.
+#[tauri::command]
+fn folder_mode(state: State<AppState>) -> CmdResult<&'static str> {
+    let account_id = acc(&state)?;
+    let store = state.store.lock().map_err(err)?;
+    Ok(match server_mode(&state.data_dir, &store, account_id) {
+        ServerMode::Gmail { .. } => "gmail",
+        ServerMode::Imap => "imap",
+        ServerMode::Local => "local",
+    })
 }
 
 #[tauri::command]
@@ -1231,6 +1435,12 @@ pub fn run() {
             set_message_seen,
             set_message_starred,
             set_message_parked,
+            move_messages,
+            mark_folder_read,
+            folder_create,
+            folder_rename,
+            folder_delete,
+            folder_mode,
             queue_send,
             outbox,
             send_gmail,

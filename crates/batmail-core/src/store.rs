@@ -53,7 +53,16 @@ CREATE INDEX IF NOT EXISTS idx_messages_folder_uid ON messages(folder_id, uid);
 CREATE TABLE IF NOT EXISTS message_labels (
     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     label TEXT NOT NULL,
+    -- v13: 1 = exists only in BatMail, so a sync does not remove it.
+    local INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (message_id, label)
+);
+-- v13: folders (Gmail: labels) of the account, so empty ones are shown too.
+CREATE TABLE IF NOT EXISTS known_folders (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    local INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, label)
 );
 CREATE INDEX IF NOT EXISTS idx_labels_label ON message_labels(label);
 CREATE TABLE IF NOT EXISTS message_recipients (
@@ -117,7 +126,8 @@ CREATE TABLE IF NOT EXISTS server_changes (
     uidvalidity INTEGER NOT NULL,
     uid INTEGER NOT NULL,
     gm_msgid INTEGER NOT NULL,
-    action TEXT NOT NULL CHECK (action IN ('seen','unseen','flag','unflag','trash','delete')),
+    action TEXT NOT NULL,
+    arg TEXT NOT NULL DEFAULT '',
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT NOT NULL DEFAULT '',
     created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now'))
@@ -170,7 +180,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 12;
+pub(crate) const SCHEMA_VERSION: i64 = 13;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -617,6 +627,46 @@ impl Store {
                 "ALTER TABLE messages ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0",
             )?;
         }
+        // v13: labels kept only here, and queued label changes and moves. The old queue table
+        // allowed only the old actions (CHECK), so it is rebuilt with its contents.
+        let has_local = conn
+            .prepare("SELECT 1 FROM pragma_table_info('message_labels') WHERE name = 'local'")?
+            .exists([])?;
+        if !has_local {
+            conn.execute_batch(
+                "ALTER TABLE message_labels ADD COLUMN local INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
+        let has_arg = conn
+            .prepare("SELECT 1 FROM pragma_table_info('server_changes') WHERE name = 'arg'")?
+            .exists([])?;
+        if !has_arg {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE server_changes RENAME TO server_changes_v12;
+                 DROP INDEX IF EXISTS idx_server_changes_folder;
+                 CREATE TABLE server_changes (
+                     id INTEGER PRIMARY KEY,
+                     account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                     folder TEXT NOT NULL,
+                     uidvalidity INTEGER NOT NULL,
+                     uid INTEGER NOT NULL,
+                     gm_msgid INTEGER NOT NULL,
+                     action TEXT NOT NULL,
+                     arg TEXT NOT NULL DEFAULT '',
+                     attempts INTEGER NOT NULL DEFAULT 0,
+                     last_error TEXT NOT NULL DEFAULT '',
+                     created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+                 );
+                 INSERT INTO server_changes(id, account_id, folder, uidvalidity, uid, gm_msgid,
+                     action, attempts, last_error, created_ts)
+                   SELECT id, account_id, folder, uidvalidity, uid, gm_msgid,
+                     action, attempts, last_error, created_ts FROM server_changes_v12;
+                 DROP TABLE server_changes_v12;
+                 CREATE INDEX idx_server_changes_folder ON server_changes(account_id, folder);
+                 COMMIT;",
+            )?;
+        }
         crate::sorting::init_schema(&conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
@@ -848,10 +898,14 @@ impl Store {
                 params![id, kind, raw],
             )?;
         }
-        tx.execute("DELETE FROM message_labels WHERE message_id = ?1", [id])?;
+        tx.execute(
+            "DELETE FROM message_labels WHERE message_id = ?1 AND local = 0",
+            [id],
+        )?;
         for label in &meta.labels {
             tx.execute(
-                "INSERT OR IGNORE INTO message_labels(message_id, label) VALUES (?1, ?2)",
+                "INSERT INTO message_labels(message_id, label) VALUES (?1, ?2)
+                 ON CONFLICT(message_id, label) DO UPDATE SET local = 0",
                 params![id, label],
             )?;
         }
@@ -1003,7 +1057,10 @@ impl Store {
                          OR EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = 'TRASH')
                     ELSE m.trashed = 0 END)
                AND (CASE ?2 WHEN 'TRASH' THEN 1 WHEN 'STARRED' THEN m.starred = 1
-                    WHEN 'UNREAD' THEN m.seen = 0
+                    WHEN 'ALL' THEN NOT EXISTS (SELECT 1 FROM message_labels ml
+                         WHERE ml.message_id = m.id AND ml.label IN ('SPAM', 'TRASH'))
+                    WHEN 'UNREAD' THEN m.seen = 0 AND NOT EXISTS (SELECT 1
+                         FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = 'SPAM')
                     WHEN 'PARKED' THEN m.parked = 1
                     WHEN 'ATTACHMENTS' THEN m.has_attachments = 1
                     ELSE EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = ?2) END)
@@ -1053,10 +1110,29 @@ impl Store {
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
+        // Folders that exist but hold no messages.
+        let mut empty = self.conn.prepare(
+            "SELECT label FROM known_folders WHERE account_id = ?1 AND label NOT IN
+                ('TRASH', 'ALL', 'STARRED', 'UNREAD', 'PARKED', 'ATTACHMENTS') ORDER BY label",
+        )?;
+        for label in empty.query_map([account_id], |r| r.get::<_, String>(0))? {
+            let label = label?;
+            if !out.iter().any(|l| l.label == label) {
+                out.push(LabelInfo {
+                    label,
+                    total: 0,
+                    unread: 0,
+                });
+            }
+        }
         // Virtual folders: computed from message state, not stored as labels.
         for (label, cond) in [
+            (
+                "ALL",
+                "NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = messages.id AND ml.label IN ('SPAM', 'TRASH'))",
+            ),
             ("STARRED", "starred = 1"),
-            ("UNREAD", "seen = 0"),
+            ("UNREAD", "seen = 0 AND NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = messages.id AND ml.label = 'SPAM')"),
             ("PARKED", "parked = 1"),
             ("ATTACHMENTS", "has_attachments = 1"),
             (
@@ -1477,10 +1553,14 @@ impl Store {
              WHERE id = ?1",
             params![id, meta.uid, meta.seen, meta.starred],
         )?;
-        tx.execute("DELETE FROM message_labels WHERE message_id = ?1", [id])?;
+        tx.execute(
+            "DELETE FROM message_labels WHERE message_id = ?1 AND local = 0",
+            [id],
+        )?;
         for label in &meta.labels {
             tx.execute(
-                "INSERT OR IGNORE INTO message_labels(message_id, label) VALUES (?1, ?2)",
+                "INSERT INTO message_labels(message_id, label) VALUES (?1, ?2)
+                 ON CONFLICT(message_id, label) DO UPDATE SET local = 0",
                 params![id, label],
             )?;
         }
@@ -1517,7 +1597,18 @@ impl Store {
     /// Idempotent: a second run changes nothing. Only local actions run (labels, flags, colour,
     /// address book); forwarding, auto-replies, exports and programs run only on new events.
     pub fn run_filters(&mut self, account_id: i64, filters: &[Filter]) -> Result<FilterReport> {
-        crate::sorting::run_manual(self, account_id, filters)
+        self.run_filters_on(account_id, filters, crate::changes::ServerMode::Local)
+    }
+
+    /// [`Store::run_filters`] for an account with a server: labels, moves and flags are queued
+    /// for it as well.
+    pub fn run_filters_on(
+        &mut self,
+        account_id: i64,
+        filters: &[Filter],
+        mode: crate::changes::ServerMode,
+    ) -> Result<FilterReport> {
+        crate::sorting::run_manual(self, account_id, filters, mode)
     }
 }
 

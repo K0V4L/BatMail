@@ -7,7 +7,7 @@ import type { Approved, FilterAction, FilterCategory, FilterCondition, FilterDef
 const FIELDS: [string, Key][] = [["from", "fe.from"], ["recipients", "fe.recipients"], ["subject", "fe.subject"], ["body", "fe.body"], ["has_attachment", "fe.attachment"]];
 const OPS: [string, Key][] = [["contains", "fe.contains"], ["equals", "fe.equals"], ["starts_with", "fe.startsWith"], ["ends_with", "fe.endsWith"]];
 const ACTIONS: [string, Key][] = [
-  ["add_label", "fe.addLabel"], ["remove_label", "fe.removeLabel"], ["mark_read", "fe.markRead"], ["mark_unread", "fe.markUnread"],
+  ["move_to", "fe.moveTo"], ["add_label", "fe.addLabel"], ["remove_label", "fe.removeLabel"], ["mark_read", "fe.markRead"], ["mark_unread", "fe.markUnread"],
   ["star", "fe.star"], ["park", "fe.park"], ["set_color", "fe.setColor"], ["capture_address", "fe.capture"],
   ["forward", "fe.forward"], ["redirect", "fe.redirect"], ["auto_reply", "fe.autoReply"],
   ["export", "fe.export"], ["save_attachments", "fe.saveAttachments"], ["run_program", "fe.runProgram"],
@@ -21,7 +21,7 @@ export function actionOfType(type: string, old?: FilterAction): FilterAction {
   const to = old && "to" in old ? old.to : "";
   const folder = old && "folder" in old ? old.folder : "";
   switch (type) {
-    case "add_label": case "remove_label": return { type, label: old && "label" in old ? old.label : "" };
+    case "move_to": case "add_label": case "remove_label": return { type, label: old && "label" in old ? old.label : "" };
     case "set_color": return { type: "set_color", color: "green" };
     case "forward": return { type: "forward", to, note: "" };
     case "redirect": return { type: "redirect", to };
@@ -73,7 +73,7 @@ function actionRow(a: FilterAction, fi: number, ai: number, approved: Approved):
   const at = `data-f="${fi}" data-a="${ai}"`;
   let param: SafeHtml = html``;
   let extra: SafeHtml = html``;
-  if (a.type === "add_label" || a.type === "remove_label") {
+  if (a.type === "move_to" || a.type === "add_label" || a.type === "remove_label") {
     param = html`<input type="text" value="${a.label}" placeholder="${t("fe.labelName")}" aria-label="${t("fe.labelAria")}" class="${field}" ${new SafeHtml(`${at} data-k="label"`)} />`;
   } else if (a.type === "set_color") {
     param = select("", COLORS, a.color, `${at} data-k="color"`);

@@ -6,6 +6,7 @@ const SHAPES: Record<string, string> = {
   SENT: '<path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4z"/>',
   STARRED: '<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/>',
   UNREAD: '<path d="M3 5h18v14H3z"/><path d="M3 6l9 7 9-7"/>',
+  ALL: '<path d="M4 4h16v5H4z"/><path d="M5 9v11h14V9"/><path d="M10 13h4"/>',
   PARKED: '<path d="M4 4h16v16H4z"/><path d="M10 17V8h3a2.5 2.5 0 0 1 0 5h-3"/>',
   ATTACHMENTS: '<path d="M20 11.5l-8.5 8.5a5 5 0 0 1-7-7L13 4.5a3.3 3.3 0 0 1 4.7 4.7L9.5 17.5a1.6 1.6 0 0 1-2.3-2.3L15 7.5"/>',
   DRAFT: '<path d="M4 20l1-4.5L16.5 4l3.5 3.5L8.5 19z"/><path d="M14 6.5l3.5 3.5"/>',

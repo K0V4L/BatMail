@@ -149,8 +149,13 @@ pub async fn filter_event(
             .unwrap_or(0);
         let run = {
             let mut store = state.store.lock().map_err(err)?;
-            sorting::apply_event(&mut store, account_id, &filters, event, &ids, &own, now)
-                .map_err(err)?
+            let mode = crate::server_mode(&state.data_dir, &store, account_id);
+            let run = sorting::apply_event_on(
+                &mut store, account_id, &filters, event, &ids, &own, now, mode,
+            )
+            .map_err(err)?;
+            crate::push_in_background(&state.data_dir, &store, account_id);
+            run
         };
         let mut report = EventReport {
             processed: run.processed,
