@@ -138,7 +138,7 @@ export const mockBackend = {
     for (const id of ids) await mockBackend.deleteLocalMessage(id);
     return ids.length;
   },
-  async deleteMessageOnServer(): Promise<never> {
+  async deleteMessagesOnServer(): Promise<never> {
     // The browser preview has no mail server; only local deletion exists here.
     throw new Error(t("msg.noServer"));
   },
@@ -155,7 +155,7 @@ export const mockBackend = {
   async deleteAttachment(id: number) { const a = attachmentFiles.get(id); if (a) a.data = null; },
   async saveAttachment(): Promise<boolean> { throw new Error(t("be.onlyAppGmail")); },
   async recoverAttachments(): Promise<void> { throw new Error(t("be.onlyAppGmail")); },
-  async setMessageSeen(id: number, seen: boolean) { const x = messages.find((m) => m.id === id); if (x) x.seen = seen; },
+  async setMessagesSeen(ids: number[], seen: boolean) { for (const m of messages) if (ids.includes(m.id)) m.seen = seen; },
   async listAccounts() { return demoDeleted ? [] : [{ id: 1, email: "jan.kowalski@firma.pl", display_name: "Jan Kowalski" }]; },
   async activeAccount() { return demoDeleted ? 0 : 1; },
   async setActiveAccount() { /* a single demo account */ },
@@ -172,13 +172,13 @@ export const mockBackend = {
     }
     return 0;
   },
-  async setMessageParked(id: number, value: boolean) { if (value) parked.add(id); else parked.delete(id); },
-  async setMessageStarred(id: number, starred: boolean) { const x = messages.find((m) => m.id === id); if (x) x.starred = starred; },
+  async setMessagesParked(ids: number[], value: boolean) { for (const id of ids) { if (value) parked.add(id); else parked.delete(id); } },
+  async setMessagesStarred(ids: number[], starred: boolean) { for (const m of messages) if (ids.includes(m.id)) m.starred = starred; },
   async moveMessages(ids: number[], from: string, to: string): Promise<number> {
     let n = 0;
     for (const x of messages.filter((m) => ids.includes(m.id))) {
-      if (from === to || x.labels.includes(to)) continue;
-      x.labels = [...x.labels.filter((l) => l !== from && l !== "INBOX"), to];
+      if (from === to) continue;
+      x.labels = [...x.labels.filter((l) => l !== from && l !== "INBOX" && l !== to), to];
       n++;
     }
     return n;

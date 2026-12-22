@@ -185,3 +185,6 @@ body {
 .folder-drop { outline: 2px dashed var(--accent, #38bdf8); outline-offset: -2px; }
 /* A long folder list in "Move to" scrolls instead of leaving the window. */
 .menu-pop { max-height: calc(100vh - 8px); overflow-y: auto; }
+
+/* ⇧-klik zaznacza wiadomości, nie tekst na liście. */
+.mail-card { -webkit-user-select: none; user-select: none; }
