@@ -68,6 +68,10 @@ body {
 /* Ikona rysowana jako SVG (glif ⟳ był w fontach systemowych wyraźnie mniejszy od pozostałych). */
 .act-icon.act-svg { display: inline-flex; height: 1.125rem; align-items: center; }
 .tool-btn { white-space: nowrap; }
+/* A long bar scrolls sideways. */
+#toolbar { overflow-x: auto; scrollbar-width: none; }
+#toolbar .tool-btn, #toolbar [data-line] { flex-shrink: 0; }
+#toolbar.no-labels .tool-btn > :last-child { display: none; }
 .menu-item { cursor: default; }
 .menu-item:hover { color: #fff; }
 .tool-btn { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 2px 8px; font-size: 10px; color: #c4c4c4; border-radius: 4px; }
@@ -164,6 +168,7 @@ body {
 
 [data-theme="thebat"] header .act-icon { width: 24px; height: 19px; font-size: 0; background: center / contain no-repeat; }
 [data-theme="thebat"] header .act-icon svg { display: none; }
+[data-theme="thebat"] header .act-icon.own-glyph { width: auto; font-size: 17px; line-height: 19px; }
 [data-theme="thebat"] #btn-get-mail .act-icon { background-image: url("./assets/thebat/get.svg"); }
 [data-theme="thebat"] #btn-compose-new .act-icon { background-image: url("./assets/thebat/new.svg"); }
 [data-theme="thebat"] #btn-reply .act-icon { background-image: url("./assets/thebat/reply.svg"); }

@@ -28,7 +28,9 @@ import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t,
 import { loadNotify, notificationText, saveNotify, type NotifyMode, type NotifySettings } from "./lib/notify";
 import { replyRecipients } from "./lib/reply";
 import { afterRemoval, nextUnread, range } from "./lib/selection";
-import { LIST_COMMANDS, shortcutFor, type Command } from "./lib/shortcuts";
+import { hintFor, LIST_COMMANDS, shortcutFor, type Command } from "./lib/shortcuts";
+import { openShortcuts, openToolbarSettings } from "./customize";
+import { buttonFor, NEEDS_MESSAGE, renderToolbar } from "./toolbar";
 import { renamedLabel, renameInConfig } from "./lib/folders";
 import { INTERVALS, Scheduler, checkInterval, setCheckInterval, singleFlight } from "./mailcheck";
 import { showAbout } from "./about";
@@ -1252,6 +1254,7 @@ function renderTable(): void {
   $("list-more").textContent = listMore ? t("list.more", { n: state.rows.length }) : "";
   for (const id of ["btn-reply", "btn-reply-all", "btn-forward"]) $<HTMLButtonElement>(id).disabled = !state.current;
   $<HTMLButtonElement>("btn-delete-server").disabled = !state.selection.size || deletingMessage;
+  for (const id of NEEDS_MESSAGE) { const b = buttonFor(id); if (b) b.disabled = !state.selection.size; }
 }
 
 /** Messages loaded at once; scrolling to the end loads as many again. */
@@ -2043,13 +2046,13 @@ const selectionItems = (): MenuItem[] => {
   const rows = selectedRows();
   const none = !rows.length;
   return [
-    { label: t("m.markRead"), hint: "⌃M", disabled: none || rows.every((r) => r.seen), run: () => void markSelected(true) },
-    { label: t("m.markUnread"), hint: "⌘U", disabled: none || rows.every((r) => !r.seen), run: () => void markSelected(false) },
-    { label: t(!none && rows.every((r) => r.starred) ? "m.unstar" : "m.star"), hint: "⌘G", disabled: none, run: () => void starSelected() },
-    { label: t(!none && rows.every((r) => r.parked) ? "m.unpark" : "m.park"), hint: "⇧⌘J", disabled: none, run: () => void parkSelected() },
+    { label: t("m.markRead"), hint: hintFor("markRead"), disabled: none || rows.every((r) => r.seen), run: () => void markSelected(true) },
+    { label: t("m.markUnread"), hint: hintFor("markUnread"), disabled: none || rows.every((r) => !r.seen), run: () => void markSelected(false) },
+    { label: t(!none && rows.every((r) => r.starred) ? "m.unstar" : "m.star"), hint: hintFor("star"), disabled: none, run: () => void starSelected() },
+    { label: t(!none && rows.every((r) => r.parked) ? "m.unpark" : "m.park"), hint: hintFor("park"), disabled: none, run: () => void parkSelected() },
     { sep: true, label: "" },
     ...(rows.some((r) => r.trashed) ? [{ label: t("msg.restore"), run: () => void restoreMessages(rows.filter((r) => r.trashed).map((r) => r.id)) }] : []),
-    { icon: "trash", iconClass: "trash-icon", label: t(rows.some(inTrash) ? "msg.deleteForever" : "msg.delete"), hint: "⌫", disabled: none || deletingMessage, run: () => void removeSelected() },
+    { icon: "trash", iconClass: "trash-icon", label: t(rows.some(inTrash) ? "msg.deleteForever" : "msg.delete"), hint: hintFor("delete"), disabled: none || deletingMessage, run: () => void removeSelected() },
     { label: t("msg.deleteServer"), disabled: none || deletingMessage, run: () => void removeSelected(true) },
   ];
 };
@@ -2175,6 +2178,14 @@ async function showDispatcher(): Promise<void> {
     await Promise.all([renderFolders(), refreshList()]);
     if (r.downloaded) await sortingEvent("incoming");
   });
+}
+
+const showNotes = (): Promise<void> => openNotes(notes, (title, body) => void mailNote(title, body)).catch((e) => mailStatus(errorText(e), true));
+
+/** The shortcut and the toolbar button; without a password there is nothing to lock with. */
+async function lockIfPossible(): Promise<void> {
+  if (appLock.available() && (await appLock.status()).has_password) return lockApp();
+  switchTab("security");
 }
 
 async function mailNote(title: string, body: string): Promise<void> {
@@ -2581,12 +2592,22 @@ async function runCommand(command: Command, shift: boolean): Promise<void> {
       return ids.length ? selectMany(ids, state.focusId ?? ids[0], state.anchorId ?? ids[0]) : undefined;
     }
     case "print": return printMessages();
+    case "notes": return showNotes();
+    case "lock": return lockIfPossible();
     case "expand": return foldFocused(true);
     case "collapse": return foldFocused(false);
     case "nextUnread": return goToUnread(1);
     case "prevUnread": return goToUnread(-1);
     default: return moveFocus(command, shift);
   }
+}
+
+const drawToolbar = (): void => renderToolbar((command) => void runCommand(command, false));
+/** Texts that name a key follow the user's choice. */
+function showKeys(): void {
+  drawToolbar();
+  const key = hintFor("search");
+  input("search-input").placeholder = t("search.placeholder") + (key ? ` (${key})` : "");
 }
 
 /** One place for every shortcut (see lib/shortcuts.ts). */
@@ -3469,17 +3490,17 @@ $("btn-export").addEventListener("click", () => {
 });
 mountMenus($("menubar"), {
   message: () => [
-    { label: t("m.newMessage"), hint: "⌘N", run: () => void startNew() },
+    { label: t("m.newMessage"), hint: hintFor("new"), run: () => void startNew() },
     { sep: true, label: "" },
-    { label: t("m.reply"), hint: "⌘R", run: () => void startReply(false), disabled: !cur() },
-    { label: t("m.replyAll"), hint: "⇧⌘R", run: () => void startReply(true), disabled: !cur() },
-    { label: t("m.forward"), hint: "⌘J", run: () => void startForward(), disabled: !cur() },
+    { label: t("m.reply"), hint: hintFor("reply"), run: () => void startReply(false), disabled: !cur() },
+    { label: t("m.replyAll"), hint: hintFor("replyAll"), run: () => void startReply(true), disabled: !cur() },
+    { label: t("m.forward"), hint: hintFor("forward"), run: () => void startForward(), disabled: !cur() },
     { label: t("rd.menu"), disabled: !cur(), run: () => { const m = cur(); if (m) void redirectMessage(m); } },
     { label: t("dr.editAsNew"), disabled: !cur(), run: () => { const m = cur(); if (m) void editAsNew(m); } },
-    { label: t("m.replySelection"), hint: "F4", disabled: !cur() || !readerSelection(), run: () => void startReply(false, "selection") },
-    { label: t("m.replyNoQuote"), hint: "⇧F4", disabled: !cur(), run: () => void startReply(false, "none") },
-    { label: t("pr.menu"), hint: "⌘P", disabled: !state.selection.size, run: () => void printMessages() },
-    { label: t("m.source"), hint: "F9", disabled: !cur(), run: () => { const m = cur(); if (m) void showSource(m); } },
+    { label: t("m.replySelection"), hint: hintFor("replySelection"), disabled: !cur() || !readerSelection(), run: () => void startReply(false, "selection") },
+    { label: t("m.replyNoQuote"), hint: hintFor("replyNoQuote"), disabled: !cur(), run: () => void startReply(false, "none") },
+    { label: t("pr.menu"), hint: hintFor("print"), disabled: !state.selection.size, run: () => void printMessages() },
+    { label: t("m.source"), hint: hintFor("source"), disabled: !cur(), run: () => { const m = cur(); if (m) void showSource(m); } },
     { sep: true, label: "" },
     { label: t("m.moveTo"), disabled: !state.selection.size || state.activeLabel === TRASH || !moveTargets().length, items: () => moveItems(selectedIds()) },
     spamItem(selectedIds()),
@@ -3491,9 +3512,9 @@ mountMenus($("menubar"), {
     ...selectionItems(),
     { label: t("msg.emptyTrash"), run: () => void emptyTrash() },
     { sep: true, label: "" },
-    { label: t("m.selectAll"), hint: "⌘A", run: () => void runCommand("selectAll", false) },
-    { label: t("m.nextUnread"), hint: "⌥⌘→", run: () => void goToUnread(1) },
-    { label: t("m.prevUnread"), hint: "⌥⌘←", run: () => void goToUnread(-1) },
+    { label: t("m.selectAll"), hint: hintFor("selectAll"), run: () => void runCommand("selectAll", false) },
+    { label: t("m.nextUnread"), hint: hintFor("nextUnread"), run: () => void goToUnread(1) },
+    { label: t("m.prevUnread"), hint: hintFor("prevUnread"), run: () => void goToUnread(-1) },
   ],
   specials: () => [
     { label: t("m.runFilters"), run: () => { switchTab("rules"); $("btn-run-filters").click(); } },
@@ -3510,8 +3531,8 @@ mountMenus($("menubar"), {
   account: () => [
     { label: t("m.newAccount"), run: () => void openAccountWizard() },
     { label: t("m.accountProps"), run: () => void activeImapEmail().then((e) => (e ? openAccountWizard(e) : switchTab("accounts"))) },
-    { label: t("m.getMail"), hint: "F2", run: () => void getNewMail() },
-    { label: t("m.sendQueued"), hint: "⇧F2", run: () => void sendQueued() },
+    { label: t("m.getMail"), hint: hintFor("getMail"), run: () => void getNewMail() },
+    { label: t("m.sendQueued"), hint: hintFor("sendQueued"), run: () => void sendQueued() },
     ...(isTauri() ? [{ label: t("pd.menu"), run: () => void showDispatcher() }] : []),
     { label: t("m.deleteAccount"), run: () => void backend.activeAccount().then(deleteAccount) },
     { sep: true, label: "" },
@@ -3522,12 +3543,12 @@ mountMenus($("menubar"), {
     })),
   ],
   tools: () => [
-    { label: t("fd.menu"), hint: "F7", run: () => void openFinder() },
+    { label: t("fd.menu"), hint: hintFor("finder"), run: () => void openFinder() },
     { label: t("fd.new"), run: () => void openFinder(undefined, true) },
     { sep: true, label: "" },
     { label: t("tab.contacts"), run: () => switchTab("contacts") },
     { label: t("tab.rules"), run: () => switchTab("rules") },
-    { label: t("nb.menu"), run: () => void openNotes(notes, (title, body) => void mailNote(title, body)).catch((e) => mailStatus(errorText(e), true)) },
+    { label: t("nb.menu"), hint: hintFor("notes"), run: () => void showNotes() },
     { sep: true, label: "" },
     ...exportAllItems(),
     { label: t("m.contactsImport"), run: () => { switchTab("contacts"); $("btn-contacts-import").click(); } },
@@ -3569,6 +3590,8 @@ mountMenus($("menubar"), {
   ],
   options: () => [
     { label: t("m.security"), run: () => switchTab("security") },
+    { label: t("sk.menu"), run: () => openShortcuts(showKeys) },
+    { label: t("tc.menu"), run: () => openToolbarSettings(showKeys) },
     { label: t("m.advanced"), run: () => openAdvanced() },
     { sep: true, label: "" },
     ...LANGS.map((l): MenuItem => ({ label: t("m.language", { name: LANG_NAMES[l] }), hint: lang() === l ? "✓" : "", run: () => setLang(l) })),
@@ -4068,8 +4091,10 @@ $("ma-form").addEventListener("submit", (e) => {
 // ---------- interface language ----------
 
 applyStatic();
+showKeys();
 // Text built in code is redrawn in the new language; static text was already swapped by setLang.
 onLangChange(() => {
+  showKeys();
   $("comp-status").title = t("comp.engine", { name: runtimeName() });
   renderTable();
   renderReader();

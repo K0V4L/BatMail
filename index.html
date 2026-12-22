@@ -25,18 +25,15 @@
           <button data-tab="accounts" data-i18n="tab.accounts" class="tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900">Konta</button>
         </nav>
       </div>
-      <div class="h-11 px-3 flex items-center gap-1.5 border-t border-slate-200/70">
-        <button id="btn-get-mail" class="tool-btn disabled:opacity-40" data-i18n-title="tb.getMail.title" title="Pobierz nową pocztę ze wszystkich kont (F2, ⇧⌘N)"><span class="act-icon act-svg text-lg leading-none"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg></span><span data-i18n="tb.getMail">Pobierz</span></button>
-        <span class="w-px h-6 bg-slate-300 mx-1"></span>
-        <button id="btn-compose-new" class="tool-btn" data-i18n-title="tb.new.title" title="Nowa wiadomość (⌘N)"><span class="act-icon text-lg leading-none">✎</span><span data-i18n="tb.new">Nowa</span></button>
-        <span class="w-px h-6 bg-slate-300 mx-1"></span>
-        <button id="btn-reply" class="tool-btn disabled:opacity-40" data-i18n-title="tb.reply.title" title="Odpowiedz (⌘R)"><span class="act-icon text-lg leading-none">↩</span><span data-i18n="tb.reply">Odpowiedz</span></button>
-        <button id="btn-reply-all" class="tool-btn disabled:opacity-40" data-i18n-title="tb.replyAll.title" title="Odpowiedz wszystkim (⇧⌘R)"><span class="act-icon text-lg leading-none">⇇</span><span data-i18n="tb.replyAll">Wszystkim</span></button>
-        <button id="btn-forward" class="tool-btn disabled:opacity-40" data-i18n-title="tb.forward.title" title="Przekaż (⌘J)"><span class="act-icon text-lg leading-none">↪</span><span data-i18n="tb.forward">Przekaż</span></button>
-        <button id="btn-delete-server" class="tool-btn disabled:opacity-40" data-i18n-title="msg.deleteServerTitle" title="Przenieś wiadomość do Kosza na serwerze i usuń ją tutaj"><span aria-hidden="true" class="delete-server-icon leading-none"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></span><span data-i18n="msg.deleteServer">Usuń z serwera</span></button>
-        <span class="w-px h-6 bg-slate-300 mx-1"></span>
-        <button id="btn-import" class="tool-btn" data-i18n-title="tb.import.title" title="Importuj .eml lub .mbox"><span class="act-icon text-lg leading-none">⇩</span><span data-i18n="tb.import">Importuj</span></button>
-        <button id="btn-export" class="tool-btn" aria-haspopup="menu" data-i18n-title="tb.export.title" title="Eksportuj wiadomość, folder lub całą pocztę"><span class="act-icon arrow-up text-lg leading-none">⇩</span><span data-i18n="tb.export">Eksportuj</span></button>
+      <div id="toolbar" class="h-11 px-3 flex items-center gap-1.5 border-t border-slate-200/70">
+        <button id="btn-get-mail" data-tool="getMail" class="tool-btn disabled:opacity-40" data-i18n-title="tb.getMail.title" title="Pobierz nową pocztę ze wszystkich kont"><span class="act-icon act-svg text-lg leading-none"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg></span><span data-i18n="tb.getMail">Pobierz</span></button>
+        <button id="btn-compose-new" data-tool="new" class="tool-btn" data-i18n-title="tb.new.title" title="Nowa wiadomość"><span class="act-icon text-lg leading-none">✎</span><span data-i18n="tb.new">Nowa</span></button>
+        <button id="btn-reply" data-tool="reply" class="tool-btn disabled:opacity-40" data-i18n-title="tb.reply.title" title="Odpowiedz"><span class="act-icon text-lg leading-none">↩</span><span data-i18n="tb.reply">Odpowiedz</span></button>
+        <button id="btn-reply-all" data-tool="replyAll" class="tool-btn disabled:opacity-40" data-i18n-title="tb.replyAll.title" title="Odpowiedz wszystkim"><span class="act-icon text-lg leading-none">⇇</span><span data-i18n="tb.replyAll">Wszystkim</span></button>
+        <button id="btn-forward" data-tool="forward" class="tool-btn disabled:opacity-40" data-i18n-title="tb.forward.title" title="Przekaż"><span class="act-icon text-lg leading-none">↪</span><span data-i18n="tb.forward">Przekaż</span></button>
+        <button id="btn-delete-server" data-tool="deleteServer" class="tool-btn disabled:opacity-40" data-i18n-title="msg.deleteServerTitle" title="Przenieś wiadomość do Kosza na serwerze i usuń ją tutaj"><span aria-hidden="true" class="delete-server-icon leading-none"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></span><span data-i18n="msg.deleteServer">Usuń z serwera</span></button>
+        <button id="btn-import" data-tool="import" class="tool-btn" data-i18n-title="tb.import.title" title="Importuj .eml lub .mbox"><span class="act-icon text-lg leading-none">⇩</span><span data-i18n="tb.import">Importuj</span></button>
+        <button id="btn-export" data-tool="export" class="tool-btn" aria-haspopup="menu" data-i18n-title="tb.export.title" title="Eksportuj wiadomość, folder lub całą pocztę"><span class="act-icon arrow-up text-lg leading-none">⇩</span><span data-i18n="tb.export">Eksportuj</span></button>
         <input id="import-file" type="file" accept=".eml,.mbox,.mbx,message/rfc822" multiple class="hidden" />
         <span id="mailcheck-status" class="text-[11px] text-slate-500 truncate ml-2" role="status"></span>
         <span id="import-status" class="text-[11px] text-slate-500 truncate ml-2" role="status"></span>
@@ -59,7 +56,7 @@
       <section class="w-[22rem] bg-white border-r border-slate-200 flex flex-col shrink-0 min-h-0">
         <div class="flex items-center gap-1 p-2 border-b border-slate-200 shrink-0">
           <span class="text-slate-400 px-1" aria-hidden="true">‹</span>
-          <input id="search-input" type="search" data-i18n-placeholder="search.placeholder" placeholder="Szybkie szukanie (⌘F)" data-i18n-aria="search.aria" aria-label="Szukaj"
+          <input id="search-input" type="search" data-i18n-placeholder="search.placeholder" placeholder="Szybkie szukanie" data-i18n-aria="search.aria" aria-label="Szukaj"
             class="flex-1 min-w-0 text-xs bg-white border border-slate-300 rounded px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500" />
           <span class="text-slate-400 px-1" aria-hidden="true">›</span>
         </div>
