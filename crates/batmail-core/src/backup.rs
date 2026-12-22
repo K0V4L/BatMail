@@ -287,13 +287,53 @@ pub fn prepare_restore(
         conn.execute_batch(&format!("DROP TABLE {META_TABLE}"))?;
         drop(conn);
         // Runs the migrations; closing it checkpoints the WAL back into the file.
-        drop(Store::open(staging)?);
+        Store::open(staging)?.unschedule_all()?;
         Ok((info, extras))
     })();
     if result.is_err() {
         let _ = remove_db_files(staging);
     }
     result
+}
+
+/// Start of the names of backups made by themselves; the rest is `YYYY-MM-DD-HHMMSS`.
+const AUTO_PREFIX: &str = "BatMail-auto-";
+
+/// File name for an automatic backup made at `stamp` (local time, `YYYY-MM-DD-HHMMSS`).
+pub fn auto_name(stamp: &str) -> Result<String> {
+    if !is_stamp(stamp) {
+        return Err(invalid("nieprawidłowa data kopii"));
+    }
+    Ok(format!("{AUTO_PREFIX}{stamp}.{EXTENSION}"))
+}
+
+fn is_stamp(s: &str) -> bool {
+    s.len() == 17
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 | 10 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+}
+
+/// Deletes the oldest automatic backups in `folder` beyond the newest `keep`. Other files,
+/// backups made by hand included, are never touched.
+pub fn prune_auto(folder: &Path, keep: usize) -> Result<usize> {
+    let io = |e: std::io::Error| Error::Invalid(e.to_string());
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .map_err(io)?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| {
+            n.strip_prefix(AUTO_PREFIX)
+                .and_then(|n| n.strip_suffix(EXTENSION)?.strip_suffix('.'))
+                .is_some_and(is_stamp)
+        })
+        .collect();
+    names.sort();
+    let extra = names.len().saturating_sub(keep.max(1));
+    for name in &names[..extra] {
+        std::fs::remove_file(folder.join(name)).map_err(io)?;
+    }
+    Ok(extra)
 }
 
 /// Replaces the database at `live` with `staging`. The previous database is kept next to it as
@@ -345,6 +385,37 @@ mod tests {
             .save_contact(account, None, "Ala", "ala@example.com", "")
             .unwrap();
         store
+    }
+
+    #[test]
+    fn only_old_automatic_backups_are_deleted() {
+        let dir = std::env::temp_dir().join(format!("batmail-prune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = [
+            "BatMail-2026-01-01.bmbk",
+            "BatMail-auto-notatki.bmbk",
+            "BatMail-auto-2026-01-01-080000.txt",
+        ];
+        let auto: Vec<String> = [
+            "2026-01-01-080000",
+            "2026-01-02-080000",
+            "2026-01-03-080000",
+        ]
+        .iter()
+        .map(|s| auto_name(s).unwrap())
+        .collect();
+        for n in mine.iter().copied().chain(auto.iter().map(String::as_str)) {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        assert_eq!(prune_auto(&dir, 2).unwrap(), 1);
+        assert!(!dir.join(&auto[0]).exists());
+        assert!(dir.join(&auto[1]).exists() && dir.join(&auto[2]).exists());
+        assert!(mine.iter().all(|n| dir.join(n).exists()));
+        // The newest one stays whatever the setting says.
+        assert_eq!(prune_auto(&dir, 0).unwrap(), 1);
+        assert!(dir.join(&auto[2]).exists());
+        assert!(auto_name("../../x").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

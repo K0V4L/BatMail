@@ -1,4 +1,4 @@
-import { RESULTS, UNIFIED, savedId } from "./lib/finder";
+import { REMINDERS, RESULTS, UNIFIED, savedId } from "./lib/finder";
 import { SafeHtml } from "./lib/html";
 
 /** Outline folder icons drawn with currentColor, so they take the theme's icon colour (emoji cannot). */
@@ -15,11 +15,12 @@ const SHAPES: Record<string, string> = {
   SPAM: '<circle cx="12" cy="12" r="9"/><path d="M5.7 5.7l12.6 12.6"/>',
   TRASH: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/>',
 };
+const BELL = '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/>';
 const FINDER = '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/>';
 const FOLDER = '<path d="M3 6h6l2 2.5h10V19H3z"/>';
 
 export function folderIcon(label: string): SafeHtml {
   if (label === UNIFIED) return folderIcon("INBOX");
-  const shape = label === RESULTS || savedId(label) !== null ? FINDER : Object.hasOwn(SHAPES, label) ? SHAPES[label] : FOLDER;
+  const shape = label === REMINDERS ? BELL : label === RESULTS || savedId(label) !== null ? FINDER : Object.hasOwn(SHAPES, label) ? SHAPES[label] : FOLDER;
   return new SafeHtml(`<svg class="folder-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${shape}</svg>`);
 }

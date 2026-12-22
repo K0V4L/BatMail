@@ -1,4 +1,5 @@
 import { withSignature } from "./compose";
+import { withSignatureRich } from "./rich-text";
 import type { ComposeAction, ComposeContext, DeliveryResult, ResolvedSignature, SendDraft, SignatureConfig } from "./types";
 
 type Parent = { rfc_message_id: string; references: string[] };
@@ -12,11 +13,15 @@ type SnapshotInput = {
   bcc?: string[];
   subject: string;
   body: string;
+  /** Formatted version from the HTML editor. */
+  html?: string;
   parent: Parent | null;
   files: File[];
   security?: SendDraft["security"];
   priority?: number;
   receipt?: boolean;
+  /** Send later: the time and the draft to keep until then. */
+  later?: { sendAt: number; draftId: number | null };
 };
 type Snapshot = SnapshotInput & { alias: { name: string; email: string } };
 
@@ -55,7 +60,7 @@ export class ComposeSender {
       // Every recipient counts for signature rules (an internal-only signature must not reach Bcc outsiders).
       alias_id: snapshot.aliasId, action: snapshot.action, recipients: [...snapshot.recipients, ...(snapshot.cc ?? []), ...(snapshot.bcc ?? [])],
     });
-    const body = withSignature(snapshot.body, signature.text, signature.html, signature.signature_id, signature.placement);
+    const body = (snapshot.html === undefined ? withSignature : withSignatureRich)(snapshot.html ?? snapshot.body, signature.text, signature.html, signature.signature_id, signature.placement);
     const attachments = await Promise.all(snapshot.files.map((file) => this.dependencies.encode(file)));
     const draft: SendDraft = {
       from_name: snapshot.alias.name,
@@ -72,6 +77,8 @@ export class ComposeSender {
       priority: snapshot.priority ?? 0,
       request_receipt: snapshot.receipt ?? false,
       security: snapshot.security ?? null,
+      send_at: snapshot.later?.sendAt ?? null,
+      draft_id: snapshot.later?.draftId ?? null,
     };
     const fingerprint = JSON.stringify(draft);
     if (fingerprint === this.lastSendFingerprint) throw new DuplicateDeliveryError();

@@ -15,6 +15,7 @@ use batmail_core::{
     templates::{self, Expanded, MacroContext},
 };
 mod accounts;
+mod autobackup;
 mod dbkey;
 mod exchange;
 mod gmail;
@@ -225,12 +226,8 @@ fn count_found(state: State<AppState>, finders: Vec<Finder>) -> CmdResult<Vec<Fo
 /// New mail of every account since the last call, for a notification.
 #[tauri::command]
 fn take_arrivals(state: State<AppState>) -> CmdResult<batmail_core::arrivals::Arrivals> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(err)?
-        .as_secs() as i64;
     let mut store = state.store.lock().map_err(err)?;
-    store.take_arrivals(now).map_err(err)
+    store.take_arrivals(unix_now()?).map_err(err)
 }
 
 #[tauri::command]
@@ -1195,6 +1192,96 @@ async fn answer_receipt(
     .map_err(err)?
 }
 
+#[derive(Serialize, Default)]
+struct DueReport {
+    sent: u32,
+    /// Those not sent, with the reasons.
+    failed: u32,
+    errors: Vec<String>,
+}
+
+/// Seconds between tries of a message whose time has come but which could not be sent.
+const RETRY_AFTER: i64 = 300;
+
+/// Sends the messages whose time has come, from every account. Called by the window's clock.
+#[tauri::command]
+async fn send_due(app: tauri::AppHandle) -> CmdResult<DueReport> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let now = unix_now()?;
+        let due = state
+            .store
+            .lock()
+            .map_err(err)?
+            .due_deliveries(now)
+            .map_err(err)?;
+        let mut report = DueReport::default();
+        for (account_id, id) in due {
+            let error = match retry_delivery(&state.data_dir, account_id, id) {
+                Ok(r) if r.status == "sent" => {
+                    report.sent += 1;
+                    continue;
+                }
+                Ok(r) => r.error,
+                Err(e) => e,
+            };
+            report.failed += 1;
+            report.errors.push(error);
+            let store = state.store.lock().map_err(err)?;
+            store
+                .postpone_delivery(id, now + RETRY_AFTER)
+                .map_err(err)?;
+        }
+        Ok(report)
+    })
+    .await
+    .map_err(err)?
+}
+
+fn retry_delivery(
+    dir: &std::path::Path,
+    account_id: i64,
+    id: i64,
+) -> CmdResult<gmail::DeliveryResult> {
+    if accounts::owns(dir, account_id) {
+        accounts::retry(dir, account_id, id)
+    } else {
+        gmail::retry(dir, account_id, id)
+    }
+}
+
+fn unix_now() -> CmdResult<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .map_err(err)
+}
+
+/// Opens a message waiting in the outbox for changes: gives back its draft.
+#[tauri::command]
+fn reopen_queued(state: State<AppState>, id: i64) -> CmdResult<i64> {
+    let mut store = state.store.lock().map_err(err)?;
+    store.reopen_delivery(id).map_err(err)
+}
+
+#[tauri::command]
+fn list_reminders(state: State<AppState>) -> CmdResult<Vec<batmail_core::schedule::Reminder>> {
+    state.store.lock().map_err(err)?.reminders().map_err(err)
+}
+
+/// `due` None removes the reminder.
+#[tauri::command]
+fn set_reminder(state: State<AppState>, id: i64, due: Option<i64>, note: String) -> CmdResult<()> {
+    let store = state.store.lock().map_err(err)?;
+    store.set_reminder(id, due, &note).map_err(err)
+}
+
+#[tauri::command]
+fn reminders_notified(state: State<AppState>) -> CmdResult<()> {
+    let store = state.store.lock().map_err(err)?;
+    store.reminders_notified(unix_now()?).map_err(err)
+}
+
 #[tauri::command]
 async fn retry_gmail(app: tauri::AppHandle, id: i64) -> CmdResult<gmail::DeliveryResult> {
     let account_id = {
@@ -1204,11 +1291,7 @@ async fn retry_gmail(app: tauri::AppHandle, id: i64) -> CmdResult<gmail::Deliver
     };
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        if accounts::owns(&state.data_dir, account_id) {
-            accounts::retry(&state.data_dir, account_id, id)
-        } else {
-            gmail::retry(&state.data_dir, account_id, id)
-        }
+        retry_delivery(&state.data_dir, account_id, id)
     })
     .await
     .map_err(err)?
@@ -1824,6 +1907,15 @@ pub fn run() {
             mail_account_test,
             sync_all_accounts,
             create_backup,
+            autobackup::auto_backup_status,
+            autobackup::auto_backup_folder,
+            autobackup::auto_backup_save,
+            autobackup::auto_backup_run,
+            send_due,
+            reopen_queued,
+            list_reminders,
+            set_reminder,
+            reminders_notified,
             pick_backup,
             inspect_backup,
             restore_backup,

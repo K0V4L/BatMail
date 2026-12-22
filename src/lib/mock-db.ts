@@ -2,7 +2,7 @@
 // Same data as crates/batmail-core/src/demo.rs.
 import type { DraftPayload, EncodedFile, StoredDraft } from "./drafts";
 import { t } from "../i18n";
-import type { ListView, AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, DeliveryResult, LabelInfo, MessageRow, MessageSource, OutboxEntry, StoredMessage } from "./types";
+import type { ListView, AttachmentInfo, SavedContact, Contact, ContactGroup, ContactInput, DeliveryResult, DueReport, Reminder, SendDraft, LabelInfo, MessageRow, MessageSource, OutboxEntry, StoredMessage } from "./types";
 import { emptyDetails } from "./contacts";
 import type { Finder } from "./finder";
 import { html } from "./html";
@@ -81,6 +81,9 @@ const outboxRows: OutboxEntry[] = [
 ];
 const drafts = new Map<number, StoredDraft & { files: EncodedFile[] }>();
 let draftSeq = 0;
+/** Drafts of messages waiting to be sent, by outbox id. */
+const heldDrafts = new Map<number, number>();
+const reminders = new Map<number, { due_ts: number; note: string; notified: boolean }>();
 const contacts: SavedContact[] = [];
 let contactSeq = 0;
 const groups: ContactGroup[] = [];
@@ -96,6 +99,15 @@ const matches = (x: MockMessage, label: string, q: string) =>
 
 const snippet = (x: MockMessage) => x.body_text.split(/\s+/).join(" ").slice(0, 120);
 
+/** A message sent later only waits in the browser preview. */
+export async function scheduleMock(draft: SendDraft): Promise<DeliveryResult> {
+  const id = Math.max(0, ...outboxRows.map((r) => r.id)) + 1;
+  const d = drafts.get(draft.draft_id ?? -1);
+  if (d) heldDrafts.set(id, d.id);
+  outboxRows.push({ id, subject: draft.subject, to: [...draft.to, ...draft.cc, ...draft.bcc], status: "pending", error: "", send_at: draft.send_at, editable: !!d });
+  return { id, status: "scheduled", error: "" };
+}
+
 /** Search over fields, simplified from crates/batmail-core/src/finder.rs. */
 function found(x: MockMessage, f: Finder): boolean {
   const has = (text: string, words?: string) => !words || fold(words).split(/\s+/).every((w) => fold(text).includes(w));
@@ -104,7 +116,7 @@ function found(x: MockMessage, f: Finder): boolean {
     && has([...x.to, ...x.cc].join(" "), f.to) && has(x.subject, f.subject) && has(x.body_text, f.body)
     && (!f.label || x.labels.includes(f.label)) && (f.account === undefined || f.account === x.account_id)
     && x.date_ts >= (f.since ?? 0) && x.date_ts < (f.until ?? Infinity) && size >= (f.min_size ?? 0) && size <= (f.max_size ?? Infinity)
-    && (!f.attachments || x.has_attachments) && (!f.unread || !x.seen) && (!f.starred || x.starred);
+    && (!f.attachments || x.has_attachments) && (!f.unread || !x.seen) && (!f.starred || x.starred) && (!f.reminder || reminders.has(x.id));
 }
 
 export const mockBackend = {
@@ -243,7 +255,7 @@ export const mockBackend = {
   },
   async folderMode() { return "local" as const; },
   async listDrafts(): Promise<StoredDraft[]> {
-    return [...drafts.values()].map(({ files: _, ...d }) => structuredClone(d)).sort((a, b) => b.updated_ts - a.updated_ts || b.id - a.id);
+    return [...drafts.values()].filter((d) => ![...heldDrafts.values()].includes(d.id)).map(({ files: _, ...d }) => structuredClone(d)).sort((a, b) => b.updated_ts - a.updated_ts || b.id - a.id);
   },
   async saveDraft(id: number | null, payload: DraftPayload, files: EncodedFile[] | null): Promise<number> {
     const old = id === null ? undefined : drafts.get(id);
@@ -255,9 +267,30 @@ export const mockBackend = {
   async draftFiles(id: number): Promise<EncodedFile[]> { return drafts.get(id)?.files ?? []; },
   async deleteDraft(id: number): Promise<void> { drafts.delete(id); },
   async outbox(): Promise<OutboxEntry[]> { return structuredClone(outboxRows); },
+  async reopenQueued(id: number): Promise<number> {
+    const at = outboxRows.findIndex((r) => r.id === id);
+    const draft = [...drafts.values()].find((d) => d.id === heldDrafts.get(id));
+    if (at < 0 || !draft) throw new Error(t("dr.gone"));
+    outboxRows.splice(at, 1);
+    heldDrafts.delete(id);
+    return draft.id;
+  },
+  async sendDue(): Promise<DueReport> { return { sent: 0, failed: 0, errors: [] }; },
+  async listReminders(): Promise<Reminder[]> {
+    return [...reminders].flatMap(([id, r]) => {
+      const m = messages.find((x) => x.id === id);
+      return m ? [{ message_id: id, account_id: 1, from_name: m.from_name, from_email: m.from_email, subject: m.subject, ...r }] : [];
+    }).sort((a, b) => a.due_ts - b.due_ts);
+  },
+  async setReminder(id: number, due: number | null, note: string): Promise<void> {
+    if (due === null) reminders.delete(id); else reminders.set(id, { due_ts: due, note, notified: false });
+  },
+  async remindersNotified(): Promise<void> { for (const r of reminders.values()) if (r.due_ts <= Date.now() / 1000) r.notified = true; },
   async deleteQueued(id: number): Promise<void> {
     const at = outboxRows.findIndex((r) => r.id === id);
     if (at >= 0) outboxRows.splice(at, 1);
+    const held = heldDrafts.get(id);
+    if (held !== undefined) { drafts.delete(held); heldDrafts.delete(id); }
   },
   async redirect(): Promise<DeliveryResult> { throw new Error(t("be.onlyAppGmail")); },
   async answerReceipt(id: number, sender: { name: string; email: string } | null): Promise<DeliveryResult | null> {

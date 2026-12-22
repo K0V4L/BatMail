@@ -20,6 +20,8 @@ export interface Finder {
   attachments?: boolean;
   unread?: boolean;
   starred?: boolean;
+  /** With a reminder set. */
+  reminder?: boolean;
 }
 
 export interface VirtualFolder { id: string; name: string; finder: Finder }
@@ -27,6 +29,7 @@ export interface VirtualFolder { id: string; name: string; finder: Finder }
 /** Views over several accounts. No server folder can have such a name. */
 export const UNIFIED = "\\Inbox";
 export const RESULTS = "\\Find";
+export const REMINDERS = "\\Reminders";
 const SAVED = "\\Virtual:";
 export const savedLabel = (id: string): string => SAVED + id;
 export const savedId = (label: string): string | null => (label.startsWith(SAVED) ? label.slice(SAVED.length) : null);
@@ -60,7 +63,7 @@ export function finderFrom(v: Values): Finder {
   const kb = (s: unknown) => (String(s ?? "").trim() && Number(s) >= 0 ? Math.round(Number(s) * 1024) : undefined);
   out.min_size = kb(v.min);
   out.max_size = kb(v.max);
-  for (const k of ["attachments", "unread", "starred"] as const) if (v[k]) out[k] = true;
+  for (const k of ["attachments", "unread", "starred", "reminder"] as const) if (v[k]) out[k] = true;
   return JSON.parse(JSON.stringify(out)) as Finder;
 }
 
@@ -71,7 +74,7 @@ export const valuesOf = (f: Finder): Values => ({
   since: f.since === undefined ? "" : dayOf(f.since),
   until: f.until === undefined ? "" : dayOf(f.until - DAY / 2000),
   min: f.min_size === undefined ? "" : String(f.min_size / 1024), max: f.max_size === undefined ? "" : String(f.max_size / 1024),
-  attachments: !!f.attachments, unread: !!f.unread, starred: !!f.starred,
+  attachments: !!f.attachments, unread: !!f.unread, starred: !!f.starred, reminder: !!f.reminder,
 });
 
 const KEY = "batmail.virtualFolders";

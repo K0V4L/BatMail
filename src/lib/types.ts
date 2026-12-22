@@ -109,7 +109,14 @@ export interface StoredMessage {
   receipt_to?: string;
 }
 /** A message not (known to be) sent; `to` holds everyone who gets it. */
-export interface OutboxEntry { id: number; subject: string; to: string[]; status: "pending" | "sending" | "failed" | "uncertain"; error: string }
+export interface OutboxEntry { id: number; subject: string; to: string[]; status: "pending" | "sending" | "failed" | "uncertain"; error: string;
+  /** Goes out by itself at this time. */
+  send_at?: number | null;
+  /** Can be opened in the composer and changed. */
+  editable?: boolean }
+export interface Reminder { message_id: number; account_id: number; from_name: string; from_email: string; subject: string; due_ts: number; note: string; notified: boolean }
+export interface DueReport { sent: number; failed: number; errors: string[] }
+export interface AutoBackupStatus { folder: string | null; days: number; keep: number; last_ts: number; has_password: boolean; due: boolean }
 export interface MessageSource {
   text: string;
   /** False: rebuilt from the local copy, because the original could not be read. */
@@ -128,6 +135,10 @@ export interface SendDraft {
   /** 1 high, 0 normal, -1 low. */
   priority: number;
   request_receipt: boolean;
+  /** Unix time to send it at; none: now. */
+  send_at?: number | null;
+  /** Draft kept until a message sent later is gone. */
+  draft_id?: number | null;
   /** OpenPGP or S/MIME signing/encryption (done in Rust when sending). */
   security?: { scheme: "pgp" | "smime"; sign: boolean; encrypt: boolean } | null;
 }

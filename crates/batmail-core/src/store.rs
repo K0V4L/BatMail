@@ -180,7 +180,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 15;
+pub(crate) const SCHEMA_VERSION: i64 = 16;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -307,6 +307,10 @@ pub struct WaitingDelivery {
     pub to: Vec<String>,
     pub status: String,
     pub error: String,
+    /// Goes out by itself at this time.
+    pub send_at: Option<i64>,
+    /// Its draft is kept, so it can be opened and changed.
+    pub editable: bool,
 }
 
 pub struct OutboxRecord {
@@ -778,6 +782,19 @@ impl Store {
         }
         crate::sorting::init_schema(&conn)?;
         conn.execute_batch(crate::drafts::SCHEMA)?;
+        // v16: messages sent later, reminders.
+        let has_send_at = conn
+            .prepare("SELECT 1 FROM pragma_table_info('outbox_mutations') WHERE name = 'send_at'")?
+            .exists([])?;
+        if !has_send_at {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE outbox_mutations ADD COLUMN send_at INTEGER;
+                 ALTER TABLE drafts ADD COLUMN outbox_id INTEGER;
+                 COMMIT;",
+            )?;
+        }
+        conn.execute_batch(crate::schedule::SCHEMA)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn,
@@ -1625,6 +1642,10 @@ impl Store {
                 "nie znaleziono wysyłanej wiadomości".into(),
             ));
         }
+        if status == "sent" {
+            self.conn
+                .execute("DELETE FROM drafts WHERE outbox_id = ?1", [id])?;
+        }
         Ok(())
     }
 
@@ -1656,7 +1677,8 @@ impl Store {
     pub fn waiting_deliveries(&self, account_id: i64) -> Result<Vec<WaitingDelivery>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, payload_json ->> '$.subject', payload_json -> '$.to', payload_json -> '$.bcc',
-                    status, last_error
+                    status, last_error, send_at,
+                    EXISTS (SELECT 1 FROM drafts WHERE outbox_id = outbox_mutations.id)
              FROM outbox_mutations
              WHERE account_id = ?1 AND kind = 'smtp_send' AND status <> 'sent' ORDER BY id",
         )?;
@@ -1678,6 +1700,8 @@ impl Store {
                     to,
                     status: r.get(4)?,
                     error: r.get(5)?,
+                    send_at: r.get(6)?,
+                    editable: r.get(7)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1696,6 +1720,8 @@ impl Store {
                 "tej wiadomości nie można teraz usunąć z kolejki".into(),
             ));
         }
+        self.conn
+            .execute("DELETE FROM drafts WHERE outbox_id = ?1", [id])?;
         Ok(())
     }
 

@@ -1,7 +1,7 @@
 import "./styles.css";
 import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
-import { BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
+import { autoBackup, BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
 import { listen } from "@tauri-apps/api/event";
 import { cidOf, renderMessageHtml } from "./lib/html-message";
 import { domainOf as emailDomain, loadPolicy, savePolicy, trustFor, withDomain, withSender, type ImagePolicy } from "./lib/image-policy";
@@ -36,11 +36,14 @@ import { composerSecurity, decryptedBody, ensureSendReady, formDialog, importKey
 import { decodeFile, DraftKeeper, draftMatches, newSession, withoutSignature, type DraftPayload, type StoredDraft } from "./lib/drafts";
 import { splitRecipients } from "./lib/signatures";
 import { layOut, imagesReady, type PrintedMessage } from "./lib/print-message";
-import { finderFrom, loadVirtual, RESULTS, savedId, savedLabel, saveVirtual, UNIFIED, valuesOf, type Finder, type VirtualFolder } from "./lib/finder";
+import { finderFrom, loadVirtual, REMINDERS, RESULTS, savedId, savedLabel, saveVirtual, UNIFIED, valuesOf, type Finder, type VirtualFolder } from "./lib/finder";
+import { backupStamp, fromLocalInput, nextMorning, toLocalInput } from "./lib/when";
+import { beforeCaret, bodyHtml, bodyText, focusBody, initBodyEditor, insertText, richByDefault, setBody, setRichBody } from "./body-editor";
+import { withoutRichSignature } from "./lib/rich-text";
 import { listRows, threadsOf } from "./lib/threads";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
-  AccountInfo, Approved, AttachmentInfo, AttachmentList, DeliveryResult, OutboxEntry, EventReport, FilterCategory, QuickTemplate,
+  AccountInfo, Approved, AttachmentInfo, AttachmentList, DeliveryResult, OutboxEntry, Reminder, EventReport, FilterCategory, QuickTemplate,
   ComposeAction, Contact, ContactDetails, ContactFormat, ContactGroup, ContactInput, ExportScope, FilterDef, MessageFormat, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage,
 } from "./lib/types";
 
@@ -114,12 +117,13 @@ let lastSearch: Finder | null = null;
 /** The search behind a view over several accounts; null for a folder of the account shown. */
 function finderOf(label: string): Finder | null {
   if (label === UNIFIED) return { label: "INBOX" };
+  if (label === REMINDERS) return { reminder: true };
   if (label === RESULTS) return lastSearch;
   const id = savedId(label);
   return id === null ? null : virtualFolders.find((v) => v.id === id)?.finder ?? null;
 }
 
-const finderName = (l: string): string | null => (l === UNIFIED ? t("fd.unified") : l === RESULTS ? t("fd.results")
+const finderName = (l: string): string | null => (l === UNIFIED ? t("fd.unified") : l === RESULTS ? t("fd.results") : l === REMINDERS ? t("rm.folder")
   : virtualFolders.find((v) => v.id === savedId(l))?.name ?? null);
 
 const labelName = (l: string) => finderName(l) ?? (l === OUTBOX ? t("folder.OUTBOX") : SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
@@ -181,12 +185,7 @@ function openComposer(): void {
   switchTab("mail");
   $("composer-pane").classList.remove("hidden");
   renderDraftControls();
-  const body = $<HTMLTextAreaElement>("comp-body");
-  body.focus();
-  const at = state.pendingCursor ?? body.value.length;
-  // Offsets are in code points; textarea selection uses UTF-16 units.
-  const unit = [...body.value].slice(0, at).join("").length;
-  body.setSelectionRange(unit, unit);
+  focusBody(state.pendingCursor);
 }
 const composerOpen = () => !$("composer-pane").classList.contains("hidden");
 
@@ -223,7 +222,7 @@ function capturePayload(): DraftPayload {
   return {
     aliasId: input("comp-from").value, action: state.action,
     to: input("comp-to").value, cc: input("comp-cc").value, bcc: input("comp-bcc").value,
-    subject: input("comp-subject").value, body: input("comp-body").value,
+    subject: input("comp-subject").value, body: bodyText(), html: bodyHtml(),
     parent: p && { id: p.id, rfc_message_id: p.rfc_message_id, references: p.references },
     security: composerSecurity(), ...sendOptions(), files: state.composeAttachments.length,
   };
@@ -233,7 +232,18 @@ async function outboxChanged(): Promise<void> {
   await Promise.all([renderFolders(), state.activeLabel === OUTBOX ? refreshList() : undefined]);
 }
 
+/** Takes a message back from the outbox into the composer. */
+async function editQueued(id: number): Promise<void> {
+  if (!(await releaseComposer())) return;
+  try {
+    const draft = await backend.reopenQueued(id);
+    await Promise.all([outboxChanged(), draftsChanged()]);
+    await openDraft(draft);
+  } catch (e) { mailStatus(errorText(e), true); }
+}
+
 async function retryQueued(id: number, button: HTMLButtonElement): Promise<void> {
+  if (state.outbox.find((r) => r.id === id)?.send_at && !window.confirm(t("ob.scheduledConfirm"))) return;
   button.disabled = true;
   try {
     const r = await gmail.retry(id);
@@ -338,7 +348,7 @@ function fillComposer(p: Omit<DraftPayload, "parent" | "files">, parent: StoredM
   input("comp-cc").value = p.cc;
   input("comp-bcc").value = p.bcc;
   input("comp-subject").value = p.subject;
-  $<HTMLTextAreaElement>("comp-body").value = p.body;
+  if (p.html === undefined) setBody(p.body, false); else setRichBody(p.html);
   state.pendingCursor = null;
   setAction(p.action);
   openComposer();
@@ -397,6 +407,8 @@ async function editAsNew(m: StoredMessage): Promise<void> {
   fillComposer({
     aliasId: alias ?? input("comp-from").value, action: "compose", to: m.to.join(", "), cc: m.cc.join(", "), bcc: "",
     subject: m.subject, body: own ? withoutSignature(text) : text, security: null,
+    // Pictures shown in the text come along as attachments.
+    ...(richByDefault() && m.body_html && !secret ? { html: own ? withoutRichSignature(m.body_html) : m.body_html } : {}),
   }, null, files);
 }
 
@@ -460,8 +472,7 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
   });
   $("comp-template-source").textContent = t("comp.templateFrom", { source: templateSourceLabel(source) });
   const { text, cursor } = await expandTemplate(template, ctx);
-  const body = $<HTMLTextAreaElement>("comp-body");
-  body.value = text;
+  setBody(text, richByDefault(), cursor);
   state.pendingCursor = cursor;
   setAction(action);
   openComposer();
@@ -551,9 +562,11 @@ function renderComposeAttachments(): void {
 
 const composeSender = new ComposeSender({ resolve: resolveSignature, encode: encodeAttachment, send: gmail.send });
 
-async function sendMessage(): Promise<void> {
+/** Sends the message, or with `sendAt` leaves it in the outbox until then. */
+async function sendMessage(sendAt?: number): Promise<void> {
   const button = $<HTMLButtonElement>("btn-send-msg");
-  button.disabled = true;
+  const laterButton = $<HTMLButtonElement>("btn-send-later");
+  button.disabled = laterButton.disabled = true;
   const sending = session;
   try {
     const aliasId = input("comp-from").value;
@@ -568,14 +581,22 @@ async function sendMessage(): Promise<void> {
       // Encrypting needs a key for everyone who gets the message, Cc and Bcc included.
       await ensureSendReady(security, config.aliases[aliasId].email, [...recipients, ...cc, ...bcc]);
     }
+    // The draft stays until the message goes out, so it can still be changed; not in plain text for a secret one.
+    if (sendAt !== undefined && !confidential()) await keeper.save(sending, capturePayload(), state.composeAttachments);
+    const later = sendAt === undefined ? undefined : { sendAt, draftId: confidential() ? null : sending.id };
     const snapshot = captureSendSnapshot({
       config, aliasId, action: state.action,
       recipients, cc, bcc,
       subject: input("comp-subject").value.trim() || t("comp.noSubject"),
-      body: input("comp-body").value, parent, files: state.composeAttachments, security, ...sendOptions(),
+      body: bodyText(), html: bodyHtml(), parent, files: state.composeAttachments, security, later, ...sendOptions(),
     });
     const result = await composeSender.send(snapshot);
-    if (result.status === "sent") {
+    if (result.status === "scheduled") {
+      mailStatus(t("sl.scheduled", { id: result.id, when: whenText(sendAt!) }));
+      sending.closed = true;
+      if (sending === session) $("composer-pane").classList.add("hidden");
+      void draftsChanged();
+    } else if (result.status === "sent") {
       // Back to the message list; anything else stays open, so the text can be corrected or sent again.
       mailStatus(deliveryStatus(result));
       if (sending === session) $("composer-pane").classList.add("hidden");
@@ -588,9 +609,162 @@ async function sendMessage(): Promise<void> {
     const message = e instanceof DuplicateDeliveryError ? t("comp.duplicate") : String(e instanceof Error ? e.message : e);
     $("comp-status").textContent = t("comp.error", { e: message });
   } finally {
-    button.disabled = false;
+    button.disabled = laterButton.disabled = false;
     void outboxChanged();
   }
+}
+
+const whenText = (ts: number): string => new Date(ts * 1000).toLocaleString(locale(), { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+/** Asks for a time in the future, first showing `start` or the next morning. */
+async function askWhen(texts: { title: string; note?: string; submit: string; label: string }, start?: number, note?: { label: string; value: string }): Promise<{ at: number; note: string } | null> {
+  const v = await formDialog({
+    title: texts.title, note: texts.note, submit: texts.submit,
+    fields: [
+      { id: "when", label: texts.label, type: "datetime-local", value: toLocalInput(start ? new Date(start * 1000) : nextMorning(new Date())), autofocus: true },
+      ...(note ? [{ id: "note", label: note.label, type: "text" as const, value: note.value }] : []),
+    ],
+    check: (x) => ((fromLocalInput(String(x.when)) ?? 0) * 1000 > Date.now() ? null : t("sl.past")),
+  });
+  return v && { at: fromLocalInput(String(v.when))!, note: String(v.note ?? "").trim() };
+}
+
+$("btn-send-later").addEventListener("click", () => {
+  void askWhen({ title: t("sl.title"), note: t("sl.note"), submit: t("sl.set"), label: t("sl.when") }).then((w) => (w ? sendMessage(w.at) : undefined));
+});
+
+// ---------- reminders ----------
+
+let reminders: Reminder[] = [];
+
+async function loadReminders(): Promise<void> {
+  reminders = await backend.listReminders();
+  renderDueReminders();
+  if (state.current) renderReminderBar(state.current);
+}
+
+async function changeReminder(id: number, due: number | null, note = ""): Promise<void> {
+  try { await backend.setReminder(id, due, note); } catch (e) { mailStatus(errorText(e), true); }
+  await loadReminders();
+  await Promise.all([renderFolders(), state.activeLabel === REMINDERS ? refreshList() : undefined]);
+}
+
+async function askReminder(id: number): Promise<void> {
+  const old = reminders.find((r) => r.message_id === id);
+  const start = old && old.due_ts * 1000 > Date.now() ? old.due_ts : undefined;
+  const v = await askWhen({ title: t("rm.title"), submit: t("rm.set"), label: t("rm.when") }, start, { label: t("rm.note"), value: old?.note ?? "" });
+  if (v) await changeReminder(id, v.at, v.note);
+}
+
+/** Above the message: when its reminder comes. */
+function renderReminderBar(m: StoredMessage): void {
+  const bar = $("reader-reminder");
+  const r = reminders.find((x) => x.message_id === m.id);
+  bar.classList.toggle("hidden", !r);
+  bar.innerHTML = r ? html`<span aria-hidden="true">🔔</span><span>${t("rm.bar", { when: whenText(r.due_ts) })}${r.note ? ` · ${r.note}` : ""}</span>
+    <button data-reminder="change">${t("rm.change")}</button><button data-reminder="remove">${t("rm.remove")}</button>`.value : "";
+}
+$("reader-reminder").addEventListener("click", (e) => {
+  const what = (e.target as HTMLElement).closest<HTMLElement>("[data-reminder]")?.dataset.reminder;
+  if (!what || !state.current) return;
+  void (what === "change" ? askReminder(state.current.id) : changeReminder(state.current.id, null));
+});
+
+const dueReminders = () => reminders.filter((r) => r.due_ts * 1000 <= Date.now());
+
+/** Under the menu: reminders whose time has come, until each is put off or done. */
+function renderDueReminders(): void {
+  const due = dueReminders();
+  $("reminder-bar").classList.toggle("hidden", !due.length);
+  $("reminder-bar").innerHTML = due.map((r) => html`<div data-message="${r.message_id}"><span aria-hidden="true">🔔</span>
+    <b class="truncate max-w-md">${r.subject || t("comp.noSubject")}</b><span>${fromLabel(r)}${r.note ? ` · ${r.note}` : ""}</span>
+    <button data-due="open">${t("rm.open")}</button><button data-due="hour">${t("rm.hour")}</button><button data-due="tomorrow">${t("rm.tomorrow")}</button><button data-due="done">${t("rm.done")}</button></div>`.value).join("");
+}
+$("reminder-bar").addEventListener("click", (e) => {
+  const what = (e.target as HTMLElement).closest<HTMLElement>("[data-due]")?.dataset.due;
+  const id = Number((e.target as HTMLElement).closest<HTMLElement>("[data-message]")?.dataset.message);
+  const r = reminders.find((x) => x.message_id === id);
+  if (!what || !r) return;
+  void (async () => {
+    if (what === "open") {
+      if (!(await releaseComposer())) return;
+      $("composer-pane").classList.add("hidden");
+      switchTab("mail");
+      input("search-input").value = "";
+      await selectLabel(REMINDERS);
+      await selectMessage(id);
+    } else if (what === "done") await changeReminder(id, null);
+    else await changeReminder(id, what === "hour" ? Math.floor(Date.now() / 1000) + 3600 : nextMorning(new Date()).getTime() / 1000, r.note);
+  })();
+});
+
+// ---------- things done at their time ----------
+
+let backupRetryAt = 0;
+
+/** Every half a minute: messages to send, reminders to show, a backup to make. */
+const clockTick = singleFlight(async () => {
+  try {
+    const r = await backend.sendDue();
+    if (r.sent) mailStatus(t("sl.sent", { n: r.sent }));
+    if (r.failed) mailStatus(t("sl.failed", { e: [...new Set(r.errors)].join("; ") }), true);
+    if (r.sent || r.failed) await outboxChanged();
+  } catch (e) { mailStatus(errorText(e), true); }
+  try {
+    const before = dueReminders().length;
+    const fresh = dueReminders().filter((r) => !r.notified);
+    if (fresh.length) {
+      const text = fresh.length === 1 ? { title: fresh[0].subject || t("comp.noSubject"), body: fresh[0].note || fromLabel(fresh[0]) }
+        : { title: t("rm.many", { n: fresh.length }), body: fresh.map((r) => r.subject || t("comp.noSubject")).slice(0, 4).join("\n") };
+      // Without details, as set for new mail. Asked for by the user, a reminder shows even when those are off.
+      await notifier.show(notifySettings.mode === "count" ? { title: "BatMail", body: t("rm.many", { n: fresh.length }) } : text, notifySettings.sound);
+      await backend.remindersNotified();
+      await loadReminders();
+    } else if (before) renderDueReminders();
+  } catch (e) { console.warn("reminders", e); }
+  if (!autoBackup.available() || Date.now() < backupRetryAt) return;
+  try {
+    if (!(await autoBackup.status()).due) return;
+    const path = await autoBackup.run(backupStamp(new Date()), collectSettings(localStorage));
+    if (path) mailStatus(t("bp.done", { path }));
+  } catch (e) {
+    backupRetryAt = Date.now() + 3_600_000;
+    mailStatus(t("bp.failed", { e: errorText(e) }), true);
+  }
+});
+
+/** Tools > Automatic backup. */
+async function autoBackupSettings(): Promise<void> {
+  try {
+    const s = await autoBackup.status();
+    const v = await formDialog({
+      title: t("bp.title"), submit: t("bp.save"),
+      note: [s.folder ? t("bp.folder", { folder: s.folder }) : t("bp.noFolder"), s.last_ts ? t("bp.last", { when: whenText(s.last_ts) }) : t("bp.never"), "", t("bp.note")].join("\n"),
+      fields: [
+        { id: "days", label: t("bp.every"), type: "select", value: String(s.days || 0), options: [["0", t("bp.off")], ["1", t("bp.daily")], ["7", t("bp.weekly")], ["30", t("bp.monthly")]] },
+        { id: "keep", label: t("bp.keep"), type: "number", value: String(s.keep || 5) },
+        { id: "pass", label: t(s.has_password ? "bp.pass" : "bk.pass"), type: "password" },
+        { id: "again", label: t("bk.passAgain"), type: "password" },
+        ...(s.has_password ? [{ id: "none", label: t("bp.noPass"), type: "checkbox" as const, value: false }] : []),
+        ...(s.folder ? [{ id: "other", label: t("bp.newFolder"), type: "checkbox" as const, value: false }] : []),
+      ],
+      check: (x) => {
+        const keep = Number(x.keep);
+        if (!Number.isInteger(keep) || keep < 1 || keep > 365) return t("bp.keepBad");
+        if (x.pass !== x.again) return t("bk.passMismatch");
+        return x.pass && String(x.pass).length < MIN_BACKUP_PASSWORD ? t("bk.passShort", { n: MIN_BACKUP_PASSWORD }) : null;
+      },
+    });
+    if (!v) return;
+    const days = Number(v.days);
+    const password = v.none ? "" : String(v.pass) || null;
+    if (days && !password && (v.none || !s.has_password) && !window.confirm(t("bp.noPassConfirm"))) return;
+    if (days && (!s.folder || v.other) && !(await autoBackup.folder())) return;
+    await autoBackup.save(days, Number(v.keep), password);
+    backupRetryAt = 0;
+    mailStatus(t("bp.saved"));
+    await clockTick();
+  } catch (e) { alert(errorText(e)); }
 }
 
 // ---------- folder tree, message table, preview ----------
@@ -670,7 +844,7 @@ async function renderFolders(): Promise<void> {
     </button>`.value).join("");
   void notifier.badge(notifySettings.badge).catch(() => undefined);
   accountEmails = new Map(accounts.map((a) => [a.id, a.email]));
-  finderLabels = [...(accounts.length > 1 ? [UNIFIED] : []), ...virtualFolders.map((v) => savedLabel(v.id)), ...(lastSearch ? [RESULTS] : [])];
+  finderLabels = [...(accounts.length > 1 ? [UNIFIED] : []), ...(reminders.length || state.activeLabel === REMINDERS ? [REMINDERS] : []), ...virtualFolders.map((v) => savedLabel(v.id)), ...(lastSearch ? [RESULTS] : [])];
   const finderRow = (l: string) => html`
     <button data-label="${l}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l === state.activeLabel ? "folder-active" : "text-slate-700 hover:bg-slate-200/60"} ${foundCounts.get(l)?.unread ? "font-semibold" : ""}">
       <span class="flex-1 truncate text-left">${folderIcon(l)} ${labelName(l)}</span>
@@ -735,7 +909,7 @@ async function openFinder(edit?: VirtualFolder, asFolder = false): Promise<void>
       text("to", "fd.to"), text("subject", "fd.subject"), text("body", "fd.body"),
       { id: "name", label: t(edit || asFolder ? "fd.nameEdit" : "fd.name"), type: "text", value: edit?.name },
       text("since", "fd.since", "date"), text("until", "fd.until", "date"), text("min", "fd.min", "number"), text("max", "fd.max", "number"),
-      check("attachments", "fd.attachments"), check("unread", "fd.unread"), check("starred", "fd.starred"),
+      check("attachments", "fd.attachments"), check("unread", "fd.unread"), check("starred", "fd.starred"), check("reminder", "fd.reminder"),
     ],
     check: (x) => {
       if ((edit || asFolder) && !String(x.name).trim()) return t("fd.needName");
@@ -774,7 +948,7 @@ function finderItems(label: string): MenuItem[] {
   const saved = virtualFolders.find((v) => v.id === savedId(label));
   return [
     { label: t("fd.new"), run: () => void openFinder(undefined, true) },
-    { label: t("fd.change"), disabled: label === UNIFIED, run: () => void openFinder(saved) },
+    { label: t("fd.change"), disabled: label === UNIFIED || label === REMINDERS, run: () => void openFinder(saved) },
     { label: t("fd.delete"), disabled: !saved, run: () => { if (saved) void deleteVirtual(saved); } },
   ];
 }
@@ -852,7 +1026,7 @@ const draftCard = ({ id, payload: p, updated_ts }: StoredDraft): string => html`
     </div>
   </div>`.value;
 
-const outboxCard = ({ id, subject, to, status, error }: OutboxEntry): string => html`
+const outboxCard = ({ id, subject, to, status, error, send_at: at, editable }: OutboxEntry): string => html`
   <div data-outbox="${id}" class="mail-card border-l-4 ${status === "pending" ? "border-l-sky-500" : status === "sending" ? "border-l-transparent" : "border-l-red-500"} flex gap-2 px-2 py-2">
     <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
       ${status === "sending" ? "" : html`<button data-delete-queued="${id}" aria-label="${t("ob.delete")}" title="${t("ob.delete")}" class="row-trash leading-none">${TRASH_SVG}</button>`}
@@ -860,8 +1034,9 @@ const outboxCard = ({ id, subject, to, status, error }: OutboxEntry): string => 
     <div class="min-w-0 flex-1 text-xs">
       <div class="truncate text-slate-800">${to.join(", ")}</div>
       <div class="truncate text-slate-700">${subject || t("comp.noSubject")}</div>
-      <div class="text-slate-500">${t(`ob.${status}` as Key)}${error ? ` ${error}` : ""}</div>
-      ${status === "pending" || status === "failed" ? html`<button data-retry="${id}" class="mt-1 underline text-sky-500 disabled:opacity-40">${t("ob.retry")}</button>` : ""}
+      <div class="text-slate-500">${status === "pending" && at ? t("ob.scheduled", { when: whenText(at) }) : t(`ob.${status}` as Key)}${error ? ` ${error}` : ""}</div>
+      ${status === "pending" || status === "failed" ? html`<button data-retry="${id}" class="mt-1 underline text-sky-500 disabled:opacity-40">${t(at && status === "pending" ? "ob.sendNow" : "ob.retry")}</button>` : ""}
+      ${editable && status !== "sending" && status !== "uncertain" ? html`<button data-edit-queued="${id}" class="mt-1 ml-2 underline text-sky-500">${t("ob.edit")}</button>` : ""}
     </div>
   </div>`.value;
 
@@ -1005,6 +1180,7 @@ function renderReader(): void {
   $("reader-subject").textContent = `${m.priority === 1 ? "❗ " : ""}${m.subject}`;
   $("reader-subject").title = m.priority ? t(m.priority > 0 ? "pri.high" : "pri.low") : "";
   renderReceiptBar(m);
+  renderReminderBar(m);
   $("reader-headers").innerHTML = headerFields(m).map(([k, v]) => html`<dt class="text-slate-400">${k}:</dt><dd class="text-slate-800 break-words">${v}</dd>`.value).join("");
   renderReaderBody(m);
   const list = state.readerAttachments;
@@ -1850,8 +2026,7 @@ $("folder-tree").addEventListener("contextmenu", (e) => {
 
 const listStatus = (text: string) => { $("delete-message-status").textContent = text; };
 
-/** Folders a message can be moved to from the one shown now. */
-/** Folders of the account shown, so messages of other accounts have nowhere to go. */
+/** Folders a message can be moved to from the one shown now. Those of the account shown, so messages of other accounts have nowhere to go. */
 const moveTargets = (): string[] => (selectedRows().some((r) => r.account_id !== activeAccountId) ? [] : folderList).filter((l) => l !== state.activeLabel && !VIRTUAL.has(l) && !["SENT", "DRAFT", TRASH].includes(l));
 
 async function moveTo(ids: number[], to: string): Promise<void> {
@@ -1946,6 +2121,7 @@ $("msg-rows").addEventListener("contextmenu", (e) => {
     { label: t("dr.editAsNew"), disabled: ids.length > 1, run: () => void backend.getMessage(id).then((m) => (m ? editAsNew(m) : undefined)) },
     { label: `${t("m.moveTo")}…`, disabled: !targets.length || state.activeLabel === TRASH, run: () => showContextMenu(x, y, targets) },
     spamItem(ids),
+    { label: t("rm.menu"), disabled: ids.length !== 1, run: () => void askReminder(ids[0]) },
     { sep: true, label: "" },
     ...selectionItems(),
   ]);
@@ -1996,6 +2172,8 @@ $("msg-rows").addEventListener("click", (e) => {
     if (removed) { await deleteDraft(Number(removed.dataset.deleteDraft)); return; }
     const queued = target.closest<HTMLElement>("[data-delete-queued]");
     if (queued) { await deleteQueued(Number(queued.dataset.deleteQueued)); return; }
+    const edit = target.closest<HTMLElement>("[data-edit-queued]");
+    if (edit) { await editQueued(Number(edit.dataset.editQueued)); return; }
     const retry = target.closest<HTMLButtonElement>("[data-retry]");
     if (retry) { await retryQueued(Number(retry.dataset.retry), retry); return; }
     const draft = target.closest<HTMLElement>("[data-draft]");
@@ -2043,7 +2221,7 @@ document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.addEventListene
 
 /** Sends again what is waiting in the outbox (⇧F2 in The Bat!). Refused or uncertain messages are left for the user to decide. */
 async function sendQueued(): Promise<void> {
-  const waiting = (await backend.outbox()).filter((r) => r.status === "pending");
+  const waiting = (await backend.outbox()).filter((r) => r.status === "pending" && !r.send_at);
   if (!waiting.length) { mailStatus(t("q.none")); return; }
   let sent = 0;
   const errors: string[] = [];
@@ -2177,6 +2355,21 @@ $("table-pane").addEventListener("scroll", () => {
 });
 ["comp-from", "comp-to", "comp-cc", "comp-bcc", "comp-subject", "comp-body"].forEach((id) => $(id).addEventListener("input", () => { draftEdited(); void updateComposerPreview(); }));
 for (const id of ["comp-sec-box", "comp-priority", "comp-receipt"]) $(id).addEventListener("change", () => draftEdited());
+initBodyEditor({
+  edited: () => draftEdited(),
+  error: (message) => { $("comp-status").textContent = message; },
+  askLink: async (current) => {
+    const address = (v: unknown) => {
+      const s = String(v).trim();
+      return !s || /^(?:https?:\/\/|mailto:)\S+$/i.test(s) ? s : /^[^\s@]+@[^\s@]+$/.test(s) ? `mailto:${s}` : /^[\w-]+(?:\.[\w-]+)+(?:[/?#]\S*)?$/.test(s) ? `https://${s}` : null;
+    };
+    const v = await formDialog({
+      title: t("rt.link"), submit: t("rt.linkSet"), fields: [{ id: "url", label: t("rt.linkUrl"), type: "text", value: current, autofocus: true }],
+      check: (x) => (address(x.url) === null ? t("rt.linkBad") : null),
+    });
+    return v && address(v.url);
+  },
+});
 $("sidebar-alias").addEventListener("change", (e) => {
   input("comp-from").value = (e.target as HTMLSelectElement).value;
   void updateComposerPreview();
@@ -2662,36 +2855,29 @@ $("btn-quick-new").addEventListener("click", () => {
   quickChanged(true);
 });
 
-/** Replaces `[start, end)` of the body with the expanded Quick Template and puts the caret at its %Cursor. */
-async function insertQuickTemplate(q: QuickTemplate, start: number, end: number): Promise<void> {
-  const body = $<HTMLTextAreaElement>("comp-body");
+/** Puts in the expanded Quick Template with the caret at its %Cursor. `back`: characters before the caret that go away (the typed name). */
+async function insertQuickTemplate(q: QuickTemplate, back: number): Promise<void> {
   const { text, cursor } = await expandTemplate(q.text, composeContext(state.parent));
   const clean = text.split(SIGNATURE_MARKER).join("");
-  body.setRangeText(clean, start, end, "end");
-  if (cursor !== null) {
-    const at = start + [...clean].slice(0, cursor).join("").length;
-    body.setSelectionRange(at, at);
-  }
+  insertText(clean, back, cursor);
   draftEdited();
-  body.focus();
 }
 $<HTMLSelectElement>("comp-quick").addEventListener("change", (e) => {
   const sel = e.target as HTMLSelectElement;
   const q = (config.quick_templates ?? []).find((x) => x.name.trim() === sel.value);
   sel.value = "";
   if (!q) return;
-  const body = $<HTMLTextAreaElement>("comp-body");
-  void insertQuickTemplate(q, body.selectionStart, body.selectionEnd);
+  void insertQuickTemplate(q, 0);
 });
 // ⌃Space after a Quick Template's name expands it in place, as in The Bat!. macOS often takes ⌃Space
 // for switching input sources, so ⌥Space works too.
-$("comp-body").addEventListener("keydown", (e) => {
+for (const id of ["comp-body", "comp-rich"]) $(id).addEventListener("keydown", (e) => {
   if (!((e.ctrlKey || e.altKey) && !e.metaKey && e.code === "Space")) return;
-  const body = e.target as HTMLTextAreaElement;
-  const found = quickTemplateAt(body.value, body.selectionStart, config.quick_templates);
+  const before = beforeCaret();
+  const found = quickTemplateAt(before, before.length, config.quick_templates);
   if (!found) return;
   e.preventDefault();
-  void insertQuickTemplate(found.template, found.start, body.selectionStart);
+  void insertQuickTemplate(found.template, before.length - found.start);
 });
 $("btn-filter-new").addEventListener("click", () => {
   const list = (config.filters ??= []) as FilterDef[];
@@ -2875,6 +3061,7 @@ mountMenus($("menubar"), {
     { sep: true, label: "" },
     { label: t("m.moveTo"), disabled: !state.selection.size || state.activeLabel === TRASH || !moveTargets().length, items: () => moveItems(selectedIds()) },
     spamItem(selectedIds()),
+    { label: t("rm.menu"), disabled: !cur(), run: () => { const m = cur(); if (m) void askReminder(m.id); } },
     { sep: true, label: "" },
     ...exportMessageItems(),
     { sep: true, label: "" },
@@ -2922,6 +3109,7 @@ mountMenus($("menubar"), {
     { label: t("m.contactsExport"), run: () => { switchTab("contacts"); $("btn-contacts-export").click(); } },
     { sep: true, label: "" },
     { label: t("m.backup"), run: () => void makeBackup() },
+    { label: t("bp.menu"), run: () => void autoBackupSettings() },
     { label: t("m.restore"), run: () => void restoreBackup() },
   ],
   view: () => [
@@ -3231,6 +3419,8 @@ $<HTMLSelectElement>("gm-interval").addEventListener("change", (e) => {
 });
 renderIntervalSelect();
 mailTimer.restart(checkInterval());
+void loadReminders().then(renderFolders).then(clockTick);
+setInterval(() => void clockTick(), 30_000);
 // Like The Bat!'s "check mail at startup": a quiet check shortly after the window opens.
 setTimeout(() => void getNewMail(true), 3000);
 

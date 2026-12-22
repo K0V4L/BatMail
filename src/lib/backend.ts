@@ -1,6 +1,6 @@
 import type { Finder } from "./finder";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { mockBackend } from "./mock-db";
+import { mockBackend, scheduleMock } from "./mock-db";
 import { t } from "../i18n";
 import type { Arrivals } from "./notify";
 import { parseDraft, type DraftPayload, type EncodedFile, type StoredDraft } from "./drafts";
@@ -9,7 +9,7 @@ import { expandTemplateLocal, type Expanded, type MacroContext } from "./templat
 import type { AccountSync, MailAccount, MailAccountView, Preset, TestResult } from "./accounts";
 import type {
   ListView, Approved, EventReport, FilterCategory, FolderMode,
-  AccountInfo, AttachmentList, ServerDelete, ComposeContext, Contact, ContactFormat, ContactGroup, ContactImportReport, ContactInput, DeliveryResult, ExportScope, Exported, MessageFormat, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, MessageSource, ResolvedSignature, SignatureConfig, StoredMessage,
+  AccountInfo, AttachmentList, ServerDelete, ComposeContext, Contact, ContactFormat, ContactGroup, ContactImportReport, ContactInput, DeliveryResult, DueReport, Reminder, AutoBackupStatus, ExportScope, Exported, MessageFormat, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, MessageSource, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
 
 export interface Backend {
@@ -60,6 +60,15 @@ export interface Backend {
   outbox(): Promise<OutboxEntry[]>;
   /** Takes a message out of the outbox for good. */
   deleteQueued(id: number): Promise<void>;
+  /** Takes a message back from the outbox for changes; gives the id of its draft. */
+  reopenQueued(id: number): Promise<number>;
+  /** Sends the messages whose time has come. */
+  sendDue(): Promise<DueReport>;
+  listReminders(): Promise<Reminder[]>;
+  /** `due` null removes the reminder. */
+  setReminder(id: number, due: number | null, note: string): Promise<void>;
+  /** The system notification about the reminders due now was shown. */
+  remindersNotified(): Promise<void>;
   /** The message as it came (read from the server again when it is not stored here). */
   messageSource(id: number): Promise<MessageSource>;
   /** Passes a message on unchanged; replies go to its author. */
@@ -115,6 +124,11 @@ const tauriBackend: Backend = {
   deleteFolder: (label) => invoke("folder_delete", { label }),
   folderMode: () => invoke("folder_mode"),
   deleteQueued: (id) => invoke("delete_queued", { id }),
+  reopenQueued: (id) => invoke("reopen_queued", { id }),
+  sendDue: () => invoke("send_due"),
+  listReminders: () => invoke("list_reminders"),
+  setReminder: (id, due, note) => invoke("set_reminder", { id, due, note }),
+  remindersNotified: () => invoke("reminders_notified"),
   messageSource: (id) => invoke("message_source", { id }),
   redirect: (id, to, sender) => invoke("redirect_message", { id, to, sender }),
   answerReceipt: (id, sender, subject, text) => invoke("answer_receipt", { id, sender, subject, text }),
@@ -150,7 +164,7 @@ export const gmail = {
   connect: (): Promise<string> => (isTauri() ? invoke("gmail_connect") : noGmail()),
   disconnect: (): Promise<void> => (isTauri() ? invoke("gmail_disconnect") : noGmail()),
   sync: (): Promise<SyncSummary> => (isTauri() ? invoke("gmail_sync") : noGmail()),
-  send: (draft: SendDraft): Promise<DeliveryResult> => isTauri() ? invoke("send_gmail", { draft }) : noGmail(),
+  send: (draft: SendDraft): Promise<DeliveryResult> => isTauri() ? invoke("send_gmail", { draft }) : draft.send_at ? scheduleMock(draft) : noGmail(),
   retry: (id: number): Promise<DeliveryResult> => isTauri() ? invoke("retry_gmail", { id }) : noGmail(),
 };
 
@@ -195,6 +209,16 @@ export const backups = {
     isTauri() ? invoke("inspect_backup", { path, password }) : noBackup(),
   restore: (path: string, password: string): Promise<RestoredBackup> =>
     isTauri() ? invoke("restore_backup", { path, password: password || null }) : noBackup(),
+};
+
+/** Backups made by themselves; the folder is chosen in a system dialog. */
+export const autoBackup = {
+  available: isTauri,
+  status: (): Promise<AutoBackupStatus> => (isTauri() ? invoke("auto_backup_status") : noBackup()),
+  folder: (): Promise<string | null> => (isTauri() ? invoke("auto_backup_folder") : noBackup()),
+  /** `password` null keeps the stored one, "" removes it. */
+  save: (days: number, keep: number, password: string | null): Promise<void> => (isTauri() ? invoke("auto_backup_save", { days, keep, password }) : noBackup()),
+  run: (stamp: string, uiSettings: string): Promise<string | null> => (isTauri() ? invoke("auto_backup_run", { stamp, uiSettings }) : noBackup()),
 };
 
 /** Export and contact import write and read files through system dialogs, so they exist only in the app. */

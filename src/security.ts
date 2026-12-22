@@ -40,7 +40,7 @@ const schemeName = (s: string) => (s.startsWith("pgp") ? "OpenPGP" : "S/MIME");
 // ---------- dialogs ----------
 
 type Field =
-  | { id: string; label: string; type: "text" | "email" | "password" | "date" | "number"; value?: string; autofocus?: boolean }
+  | { id: string; label: string; type: "text" | "email" | "password" | "date" | "number" | "datetime-local"; value?: string; autofocus?: boolean }
   | { id: string; label: string; type: "select"; options: [string, string][]; value?: string }
   | { id: string; label: string; type: "checkbox"; value?: boolean };
 
