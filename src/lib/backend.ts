@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { mockBackend } from "./mock-db";
 import { t } from "../i18n";
+import { parseDraft, type DraftPayload, type EncodedFile, type StoredDraft } from "./drafts";
 import { resolveSignatureLocal } from "./signatures";
 import { expandTemplateLocal, type Expanded, type MacroContext } from "./templates";
 import type { AccountSync, MailAccount, MailAccountView, Preset, TestResult } from "./accounts";
@@ -45,6 +46,12 @@ export interface Backend {
   renameFolder(label: string, name: string): Promise<string>;
   deleteFolder(label: string): Promise<void>;
   folderMode(): Promise<FolderMode>;
+  /** Messages being written, kept on this computer only. */
+  listDrafts(): Promise<StoredDraft[]>;
+  /** `files` null keeps the attachments saved before. */
+  saveDraft(id: number | null, payload: DraftPayload, files: EncodedFile[] | null): Promise<number>;
+  draftFiles(id: number): Promise<EncodedFile[]>;
+  deleteDraft(id: number): Promise<void>;
   queueSend(payloadJson: string): Promise<number>;
   outbox(): Promise<OutboxEntry[]>;
   runFilters(filters: unknown[]): Promise<FilterReport>;
@@ -92,6 +99,10 @@ const tauriBackend: Backend = {
   deleteFolder: (label) => invoke("folder_delete", { label }),
   folderMode: () => invoke("folder_mode"),
   queueSend: (payloadJson) => invoke("queue_send", { payloadJson }),
+  listDrafts: async () => (await invoke<Parameters<typeof parseDraft>[0][]>("list_drafts")).map(parseDraft),
+  saveDraft: (id, payload, files) => invoke("save_draft", { id, payloadJson: JSON.stringify(payload), filesJson: files && JSON.stringify(files) }),
+  draftFiles: async (id) => JSON.parse(await invoke<string>("draft_files", { id })) as EncodedFile[],
+  deleteDraft: (id) => invoke("delete_draft", { id }),
   outbox: () => invoke("outbox"),
   runFilters: (filters) => invoke("run_filters", { filters }),
   // A raw body avoids JSON-encoding megabytes of mbox; the label travels in a header.

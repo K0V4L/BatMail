@@ -180,7 +180,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 13;
+pub(crate) const SCHEMA_VERSION: i64 = 14;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -668,6 +668,7 @@ impl Store {
             )?;
         }
         crate::sorting::init_schema(&conn)?;
+        conn.execute_batch(crate::drafts::SCHEMA)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn,

@@ -210,6 +210,9 @@ export function decryptedBody(id: number | null | undefined): string | null {
   return id == null ? null : openedCache.get(id)?.body_text ?? null;
 }
 
+/** Was this message sent encrypted? (Known once it has been opened.) */
+export const wasEncrypted = (id: number): boolean => openedCache.get(id)?.encrypted ?? false;
+
 /** Forgets decrypted content of other messages (it is never written to disk). */
 function forgetOthers(id: number): void {
   for (const k of [...openedCache.keys()]) if (k !== id) openedCache.delete(k);

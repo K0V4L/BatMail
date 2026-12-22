@@ -178,7 +178,10 @@
           </div>
 
           <div class="flex items-center justify-between mt-2.5">
-            <span id="comp-status" class="text-[11px] text-slate-500" data-i18n="comp.hint">Zmiana pola „Od”, „Do” lub akcji przelicza stopkę natychmiast.</span>
+            <div class="min-w-0 text-[11px] text-slate-500">
+              <span id="comp-status" data-i18n="comp.hint">Zmiana pola „Od”, „Do” lub akcji przelicza stopkę natychmiast.</span>
+              <span id="draft-status" class="block"></span>
+            </div>
             <div class="flex items-center gap-2">
               <div id="comp-sec-box" class="flex items-center gap-2 text-[11px] text-slate-700 border border-slate-300 rounded px-2 py-1 bg-white" data-i18n-title="sec.compTitle" title="Podpis i szyfrowanie (jak menu Prywatność w The Bat!)">
                 <span aria-hidden="true">🔐</span>
@@ -190,6 +193,7 @@
                 <label class="flex items-center gap-1"><input id="comp-sec-sign" type="checkbox" /><span data-i18n="sec.compSign">Podpisz</span></label>
                 <label class="flex items-center gap-1"><input id="comp-sec-encrypt" type="checkbox" /><span data-i18n="sec.compEncrypt">Szyfruj</span></label>
               </div>
+              <button id="btn-discard-draft" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium" data-i18n="dr.discard">Odrzuć</button>
               <button id="btn-inspect-mime" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium" data-i18n="comp.inspect">Podejrzyj MIME</button>
               <button id="btn-send-msg" class="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium shadow-sm" data-i18n="comp.send">Wyślij</button>
             </div>

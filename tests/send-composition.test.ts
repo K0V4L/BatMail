@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { beginForward, canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "../src/lib/send-composition";
+import { canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "../src/lib/send-composition";
 import type { ComposeContext, ResolvedSignature, SendDraft, SignatureConfig } from "../src/lib/types";
 
 const signature: ResolvedSignature = {
@@ -109,12 +109,9 @@ describe("sending a composed message", () => {
 describe("forwarding attachments", () => {
   it("requires explicit confirmation before omitting attachments", () => {
     const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
-    const open = vi.fn();
-    beginForward(true, confirm, open);
-    expect(open).not.toHaveBeenCalled();
-    beginForward(true, confirm, open);
-    expect(open).toHaveBeenCalledTimes(1);
-    expect(canForward(false, confirm)).toBe(true);
+    expect(canForward(["a.pdf"], confirm)).toBe(false);
+    expect(canForward(["a.pdf"], confirm)).toBe(true);
+    expect(canForward([], confirm)).toBe(true);
     expect(confirm).toHaveBeenCalledTimes(2);
   });
 });

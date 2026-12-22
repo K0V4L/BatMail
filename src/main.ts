@@ -28,9 +28,10 @@ import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./u
 import { buildMime, toBase64Url } from "./lib/mime";
 import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files";
 import { MAX_TEXT_PREVIEW_BYTES, attachmentIcon, blobType, blockedRemoteCount, decodeText, htmlPreviewDocument, previewKind } from "./lib/attachment-preview";
-import { beginForward, canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "./lib/send-composition";
+import { canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "./lib/send-composition";
 import { deleteLocalMessage } from "./lib/delete-message";
-import { composerSecurity, decryptedBody, ensureSendReady, formDialog, importKeyFromAttachment, initSecurity, prefillForReply, renderKeys, setComposerSecurity, showMessageSecurity } from "./security";
+import { composerSecurity, decryptedBody, ensureSendReady, formDialog, importKeyFromAttachment, initSecurity, prefillForReply, renderKeys, setComposerSecurity, showMessageSecurity, wasEncrypted } from "./security";
+import { decodeFile, DraftKeeper, draftMatches, newSession, withoutSignature, type DraftPayload, type StoredDraft } from "./lib/drafts";
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
@@ -71,7 +72,8 @@ const state = {
   /** Caret position (code points) requested by %Cursor for the next composer opening. */
   pendingCursor: null as number | null,
   composeAttachments: [] as File[],
-  forwardAttachmentsConfirmedFor: null as number | null,
+  /** Local drafts shown at the top of the Drafts folder. */
+  drafts: [] as StoredDraft[],
   readerAttachments: null as AttachmentList | null,
   readerAttachmentError: "",
   /** Attachment highlighted in the bar (and shown in the preview, if it can be). */
@@ -93,7 +95,7 @@ const allRecipients = () => ["comp-to", "comp-cc", "comp-bcc"].flatMap((id) => s
 const SYSTEM_LABELS = new Set(["ALL", "INBOX", "SENT", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "DRAFT", "SPAM", "TRASH"]);
 const labelName = (l: string) => (SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
 /** System folders first, user labels after, like the folder tree of The Bat!. */
-const LABEL_ORDER = ["INBOX", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "ALL", "SENT"];
+const LABEL_ORDER = ["INBOX", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "ALL", "DRAFT", "SENT"];
 /** Always shown, after every other folder: local Trash ("Delete locally") and the server's Trash. */
 const TRASH = "TRASH";
 const VIRTUAL = new Set(["ALL", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS"]);
@@ -150,6 +152,7 @@ function setAction(act: ComposeAction): void {
 function openComposer(): void {
   switchTab("mail");
   $("composer-pane").classList.remove("hidden");
+  renderDraftControls();
   const body = $<HTMLTextAreaElement>("comp-body");
   body.focus();
   const at = state.pendingCursor ?? body.value.length;
@@ -157,8 +160,190 @@ function openComposer(): void {
   const unit = [...body.value].slice(0, at).join("").length;
   body.setSelectionRange(unit, unit);
 }
-function closeComposer(): void {
+const composerOpen = () => !$("composer-pane").classList.contains("hidden");
+
+/** Esc and ✕: the composer goes away, its text stays in Drafts. */
+async function closeComposer(): Promise<void> {
+  if (!composerOpen()) return;
+  const wasDirty = session.dirty;
+  if (!(await releaseComposer())) return;
   $("composer-pane").classList.add("hidden");
+  if (wasDirty && session.id !== null) mailStatus(t("dr.kept"));
+}
+
+// ---------- drafts ----------
+
+const DRAFTS = "DRAFT";
+/** The message in the composer. A new one starts with every message opened there. */
+let session = newSession();
+const keeper = new DraftKeeper({
+  save: (id, payload, files) => backend.saveDraft(id, payload, files),
+  remove: (id) => backend.deleteDraft(id),
+}, encodeAttachment);
+
+/** Encrypted messages and quotes of decrypted ones are never written to disk in plain text. */
+const confidential = () => session.confidential || !!composerSecurity()?.encrypt;
+
+function capturePayload(): DraftPayload {
+  const p = state.parent;
+  return {
+    aliasId: input("comp-from").value, action: state.action,
+    to: input("comp-to").value, cc: input("comp-cc").value, bcc: input("comp-bcc").value,
+    subject: input("comp-subject").value, body: input("comp-body").value,
+    parent: p && { id: p.id, rfc_message_id: p.rfc_message_id, references: p.references },
+    security: composerSecurity(), files: state.composeAttachments.length,
+  };
+}
+
+async function draftsChanged(): Promise<void> {
+  await Promise.all([renderFolders(), state.activeLabel === DRAFTS ? refreshList() : undefined]);
+}
+
+const AUTOSAVE_MS = 2000;
+let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Called after every edit; the draft is written at most once per `AUTOSAVE_MS`. */
+function draftEdited(files = false): void {
+  session.dirty = true;
+  if (files) session.filesDirty = true;
+  renderDraftControls();
+  autosaveTimer ??= setTimeout(() => {
+    autosaveTimer = undefined;
+    void autosave();
+  }, AUTOSAVE_MS);
+}
+
+async function autosave(): Promise<void> {
+  const s = session;
+  if (!s.dirty || s.closed) return;
+  try {
+    if (confidential()) {
+      // Encryption was turned on after a plain draft had been saved.
+      if (s.id !== null) { s.filesDirty = true; await keeper.forget(s); await draftsChanged(); }
+      return;
+    }
+    const added = await keeper.save(s, capturePayload(), state.composeAttachments);
+    if (s === session && !s.closed) $("draft-status").textContent = t("dr.saved", { time: nowParts().time });
+    if (added) await draftsChanged();
+  } catch (e) {
+    if (s === session) $("draft-status").textContent = t("dr.saveFailed", { e: errorText(e) });
+  }
+}
+
+function renderDraftControls(): void {
+  if (confidential()) $("draft-status").textContent = t("dr.notSaved");
+  else if (session.id === null) $("draft-status").textContent = "";
+}
+
+/** Makes sure the text in the composer is safe before it is closed or replaced; false: stay with it. */
+async function releaseComposer(): Promise<boolean> {
+  const s = session;
+  if (!composerOpen() || !s.dirty || s.closed) return true;
+  if (confidential()) {
+    if (!window.confirm(t("dr.confirmConfidential"))) return false;
+    await keeper.close(s);
+    return true;
+  }
+  try {
+    await keeper.save(s, capturePayload(), state.composeAttachments);
+  } catch (e) {
+    return window.confirm(t("dr.confirmSaveFailed", { e: errorText(e) }));
+  }
+  await draftsChanged();
+  return true;
+}
+
+async function discardComposer(): Promise<void> {
+  if ((session.dirty || session.id !== null) && !window.confirm(t("dr.confirmDiscard"))) return;
+  $("composer-pane").classList.add("hidden");
+  await keeper.close(session);
+  await draftsChanged();
+}
+
+async function deleteDraft(id: number): Promise<void> {
+  const draft = state.drafts.find((d) => d.id === id);
+  if (!draft || !window.confirm(t("dr.confirmDelete", { subject: draft.payload.subject || t("comp.noSubject") }))) return;
+  if (session.id === id) {
+    $("composer-pane").classList.add("hidden");
+    await keeper.close(session);
+  } else await backend.deleteDraft(id);
+  mailStatus(t("dr.deleted"));
+  await draftsChanged();
+}
+
+/** Fills the composer with a ready message (a draft, or an old message edited as new). */
+function fillComposer(p: Omit<DraftPayload, "parent" | "files">, parent: StoredMessage | null, files: File[]): void {
+  $("comp-status").textContent = t("comp.hint");
+  $("comp-template-source").textContent = "";
+  state.parent = parent;
+  state.composeAttachments = files;
+  renderComposeAttachments();
+  setComposerSecurity(p.security ?? null);
+  if (config.aliases[p.aliasId]) input("comp-from").value = p.aliasId;
+  input("comp-to").value = p.to;
+  input("comp-cc").value = p.cc;
+  input("comp-bcc").value = p.bcc;
+  input("comp-subject").value = p.subject;
+  $<HTMLTextAreaElement>("comp-body").value = p.body;
+  state.pendingCursor = null;
+  setAction(p.action);
+  openComposer();
+}
+
+async function openDraft(id: number): Promise<void> {
+  if (session.id === id && !session.closed && composerOpen()) return;
+  if (!(await releaseComposer())) return;
+  try {
+    const draft = (await backend.listDrafts()).find((d) => d.id === id);
+    if (!draft) throw new Error(t("dr.gone"));
+    const files = (await backend.draftFiles(id)).map(decodeFile);
+    const ref = draft.payload.parent;
+    // The answered message may have been deleted since; its headers keep the thread together.
+    const parent: StoredMessage | null = ref && ((await backend.getMessage(ref.id)) ?? {
+      ...ref, gm_thrid: 0, subject: "", from_name: "", from_email: "", to: [], cc: [], date_ts: 0, body_text: "", has_attachments: false, seen: true, starred: false,
+    });
+    session = newSession({ id });
+    fillComposer(draft.payload, parent, files);
+  } catch (e) {
+    mailStatus(t("dr.openFailed", { e: errorText(e) }));
+  }
+}
+
+/** Attachments of a stored message as files for the composer, and the names of those that cannot be had. */
+async function messageFiles(m: StoredMessage): Promise<{ files: File[]; missing: string[] }> {
+  if (!m.has_attachments) return { files: [], missing: [] };
+  const list = await backend.listAttachments(m.id).catch(() => null);
+  if (!list || !list.items.length) return { files: [], missing: [m.subject || t("comp.noSubject")] };
+  // What is stored for an encrypted message is its ciphertext, useless to anyone else.
+  if (wasEncrypted(m.id)) return { files: [], missing: list.items.map((a) => a.filename) };
+  const files: File[] = [];
+  const missing: string[] = [];
+  for (const a of list.items) {
+    try {
+      const file = new File([(await backend.attachmentBytes(a.id)) as BlobPart], a.filename, { type: a.content_type.split(";")[0].trim() });
+      if (withinAttachmentLimit([...files, file])) files.push(file);
+      else missing.push(a.filename);
+    } catch { missing.push(a.filename); }
+  }
+  return { files, missing };
+}
+
+const confirmMissing = (missing: string[]) => canForward(missing, () => window.confirm(t("att.forwardMissing", { list: missing.join(", ") })));
+
+/** "Edit as new": a copy of any message, e.g. a draft started in Gmail, as a new message. */
+async function editAsNew(m: StoredMessage): Promise<void> {
+  const text = decryptedBody(m.id) ?? m.body_text;
+  const secret = wasEncrypted(m.id);
+  if (!(await releaseComposer())) return;
+  const { files, missing } = await messageFiles(m);
+  if (!confirmMissing(missing)) return;
+  const own = ownEmails().has(m.from_email.toLowerCase());
+  const alias = Object.entries(config.aliases).find(([, a]) => a.email.toLowerCase() === m.from_email.toLowerCase())?.[0];
+  session = newSession({ confidential: secret, filesDirty: files.length > 0 });
+  fillComposer({
+    aliasId: alias ?? input("comp-from").value, action: "compose", to: m.to.join(", "), cc: m.cc.join(", "), bcc: "",
+    subject: m.subject, body: own ? withoutSignature(text) : text, security: null,
+  }, null, files);
 }
 
 const withPrefix = (prefix: string, subject: string) =>
@@ -208,12 +393,8 @@ function templateSourceLabel(source: TemplateSource): string {
   }
 }
 
-/** Grows with every message started in the composer, so a finished send closes only its own message. */
-let composerDraft = 0;
-
 /** Fills the body from the template of `action`, puts the caret at %Cursor and refreshes the signature. */
 async function applyTemplate(action: ComposeAction, parent: StoredMessage | null): Promise<void> {
-  composerDraft++;
   $("comp-status").textContent = t("comp.hint"); // not the result of the previous message
   const ctx = composeContext(parent);
   // Like The Bat!: the contact's template, then the folder's, the account's and the global one.
@@ -232,8 +413,9 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
 }
 
 /** New message, optionally already addressed (set before the template, so %To macros see it). */
-function startNew(to = "", bcc = ""): void {
-  state.forwardAttachmentsConfirmedFor = null;
+async function startNew(to = "", bcc = ""): Promise<void> {
+  if (!(await releaseComposer())) return;
+  session = newSession();
   state.composeAttachments = [];
   renderComposeAttachments();
   state.parent = null;
@@ -242,13 +424,14 @@ function startNew(to = "", bcc = ""): void {
   input("comp-cc").value = "";
   input("comp-bcc").value = bcc;
   input("comp-subject").value = "";
-  void applyTemplate("compose", null);
+  await applyTemplate("compose", null);
 }
 
-function startReply(all: boolean): void {
+async function startReply(all: boolean): Promise<void> {
   const parent = state.current;
   if (!parent) return;
-  state.forwardAttachmentsConfirmedFor = null;
+  if (!(await releaseComposer())) return;
+  session = newSession({ confidential: wasEncrypted(parent.id) });
   state.composeAttachments = [];
   renderComposeAttachments();
   state.parent = parent;
@@ -265,24 +448,26 @@ function startReply(all: boolean): void {
   input("comp-cc").value = "";
   input("comp-bcc").value = "";
   input("comp-subject").value = withPrefix("Re", parent.subject);
-  void applyTemplate(all ? "reply_all" : "reply", parent);
+  await applyTemplate(all ? "reply_all" : "reply", parent);
 }
 
-function startForward(): void {
+/** Forwards the message with its attachments; asks only when some of them are not available. */
+async function startForward(): Promise<void> {
   const parent = state.current;
   if (!parent) return;
-  beginForward(parent.has_attachments, () => window.confirm(t("att.forwardWithout")), () => {
-    state.forwardAttachmentsConfirmedFor = parent.has_attachments ? parent.id : null;
-    state.composeAttachments = [];
-    renderComposeAttachments();
-    state.parent = parent;
-    prefillForReply(parent.id);
-    input("comp-to").value = "";
-    input("comp-cc").value = "";
-    input("comp-bcc").value = "";
-    input("comp-subject").value = withPrefix("Fwd", parent.subject);
-    void applyTemplate("forward", parent);
-  });
+  const secret = wasEncrypted(parent.id);
+  const { files, missing } = await messageFiles(parent);
+  if (!confirmMissing(missing) || !(await releaseComposer())) return;
+  session = newSession({ confidential: secret, filesDirty: files.length > 0 });
+  state.composeAttachments = files;
+  renderComposeAttachments();
+  state.parent = parent;
+  prefillForReply(parent.id);
+  input("comp-to").value = "";
+  input("comp-cc").value = "";
+  input("comp-bcc").value = "";
+  input("comp-subject").value = withPrefix("Fwd", parent.subject);
+  await applyTemplate("forward", parent);
 }
 
 /** Plain and HTML bodies of the message being composed, with the signature placed by rule or `%Signature`. */
@@ -333,12 +518,8 @@ const composeSender = new ComposeSender({ resolve: resolveSignature, encode: enc
 async function sendMessage(): Promise<void> {
   const button = $<HTMLButtonElement>("btn-send-msg");
   button.disabled = true;
-  const draft = composerDraft;
+  const sending = session;
   try {
-    if (state.action === "forward" && state.parent?.has_attachments && state.forwardAttachmentsConfirmedFor !== state.parent.id) {
-      if (!canForward(true, () => window.confirm(t("att.forwardWithout")))) return;
-      state.forwardAttachmentsConfirmedFor = state.parent.id;
-    }
     const aliasId = input("comp-from").value;
     if (!config.aliases[aliasId]) throw new Error(t("comp.signatureError"));
     const parent = state.action === "reply" || state.action === "reply_all" ? state.parent : null;
@@ -361,7 +542,8 @@ async function sendMessage(): Promise<void> {
     if (result.status === "sent") {
       // Back to the message list; anything else stays open, so the text can be corrected or sent again.
       mailStatus(deliveryStatus(result));
-      if (draft === composerDraft) closeComposer();
+      if (sending === session) $("composer-pane").classList.add("hidden");
+      void keeper.close(sending).then(draftsChanged).catch((e) => mailStatus(errorText(e)));
     } else {
       $("comp-status").textContent = deliveryStatus(result);
     }
@@ -422,6 +604,8 @@ async function renderFolders(): Promise<void> {
   const known = new Set(sorted.map((l) => l.label));
   const all: LabelInfo[] = [...LABEL_ORDER, TRASH].filter((l) => !known.has(l)).map((label) => ({ label, total: 0, unread: 0 })).concat(sorted)
     .sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, locale()));
+  const local = (await backend.listDrafts()).length;
+  for (const l of all) if (l.label === DRAFTS) l.total += local;
   folderList = all.map((l) => l.label);
   const sum = all.reduce((t, l) => ({ unread: t.unread + (l.label === "INBOX" ? l.unread : 0), total: t.total + (l.label === "INBOX" ? l.total : 0) }), { unread: 0, total: 0 });
   const accounts = await backend.listAccounts();
@@ -477,10 +661,28 @@ function visibleRows(): MessageRow[] {
 /** In Trash, "delete" removes the local copy for good. */
 const inTrash = (r: { id: number; trashed?: boolean }) => !!r.trashed || state.activeLabel === TRASH;
 
+/** Local drafts belong to the Drafts folder only, under its "All" tab. */
+const shownDrafts = (): StoredDraft[] => (state.activeLabel === DRAFTS && state.filter === "all"
+  ? state.drafts.filter((d) => draftMatches(d.payload, input("search-input").value.trim())) : []);
+
+const draftCard = ({ id, payload: p, updated_ts }: StoredDraft): string => html`
+  <div data-draft="${id}" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2">
+    <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
+      <button data-delete-draft="${id}" aria-label="${t("dr.delete")}" title="${t("dr.delete")}" class="row-trash leading-none">${TRASH_SVG}</button>
+    </div>
+    <div class="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-semibold bg-slate-500" aria-hidden="true">✎</div>
+    <div class="min-w-0 flex-1 text-xs">
+      <div class="flex justify-between gap-2"><span class="truncate text-slate-800">${p.to || p.cc || p.bcc || t("dr.noRecipient")}</span><span class="whitespace-nowrap text-slate-500">${formatDate(updated_ts)}</span></div>
+      <div class="flex justify-between gap-2 text-slate-700"><span class="truncate">${p.subject || t("comp.noSubject")}</span><span class="whitespace-nowrap text-slate-500">${p.files ? "📎 " : ""}${t("dr.local")}</span></div>
+      <div class="text-slate-500 line-clamp-2">${p.body.split(SIGNATURE_MARKER).join("").slice(0, 200)}</div>
+    </div>
+  </div>`.value;
+
 function renderTable(): void {
   const rows = visibleRows();
   document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.filter === state.filter)));
-  $("msg-rows").innerHTML = rows.length
+  const drafts = shownDrafts();
+  $("msg-rows").innerHTML = drafts.map(draftCard).join("") + (rows.length
     ? rows.map((r) => html`
       <div data-id="${r.id}" draggable="true" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${r.id === state.selectedId ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
         <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
@@ -496,13 +698,17 @@ function renderTable(): void {
           <div class="text-slate-500 line-clamp-2">${r.snippet}</div>
         </div>
       </div>`.value).join("")
-    : `<div class="p-6 text-center text-slate-400 text-xs">${t("list.empty")}</div>`;
+    : drafts.length ? "" : `<div class="p-6 text-center text-slate-400 text-xs">${t("list.empty")}</div>`);
   for (const id of ["btn-reply", "btn-reply-all", "btn-forward"]) $<HTMLButtonElement>(id).disabled = !state.current;
   $<HTMLButtonElement>("btn-delete-server").disabled = !state.current || state.current.id !== state.selectedId || deletingMessage;
 }
 
 async function refreshList(): Promise<void> {
-  state.rows = await backend.listMessages(state.activeLabel, input("search-input").value);
+  const label = state.activeLabel;
+  const [rows, drafts] = await Promise.all([backend.listMessages(label, input("search-input").value), label === DRAFTS ? backend.listDrafts() : []]);
+  if (label !== state.activeLabel) return; // another folder was opened meanwhile and lists itself
+  state.rows = rows;
+  state.drafts = drafts;
   if (state.selectedId !== null && !state.rows.some((r) => r.id === state.selectedId)) {
     state.selectedId = null;
     state.current = null;
@@ -735,17 +941,17 @@ window.addEventListener("resize", () => {
 });
 
 /** mailto: link clicked in a message (the app stops the navigation and sends it here). */
-function composeMailto(href: string): void {
+async function composeMailto(href: string): Promise<void> {
   const [addr, query] = href.replace(/^mailto:/i, "").split("?");
   const params = new URLSearchParams(query ?? "");
   switchTab("mail");
-  startNew();
+  await startNew();
   try { input("comp-to").value = decodeURIComponent(addr); } catch { input("comp-to").value = addr; }
   const subject = params.get("subject");
   if (subject) input("comp-subject").value = subject;
   void updateComposerPreview();
 }
-if (isTauri()) void listen<string>("mailto", (e) => composeMailto(e.payload));
+if (isTauri()) void listen<string>("mailto", (e) => void composeMailto(e.payload));
 
 $("reader-format").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-format]");
@@ -1320,9 +1526,16 @@ $("msg-rows").addEventListener("contextmenu", (e) => {
   if (state.selectedId !== id) void selectMessage(id);
   const targets = moveItems([id]);
   showContextMenu(x, y, [
+    { label: t("dr.editAsNew"), run: () => void backend.getMessage(id).then((m) => (m ? editAsNew(m) : undefined)) },
     { label: `${t("m.moveTo")}…`, disabled: !targets.length || state.activeLabel === TRASH, run: () => showContextMenu(x, y, targets) },
     spamItem([id]),
   ]);
+});
+
+/** A draft started elsewhere (e.g. in Gmail) opens for editing, like a local one. */
+$("msg-rows").addEventListener("dblclick", (e) => {
+  const id = Number((e.target as HTMLElement).closest<HTMLElement>("[data-id]")?.dataset.id);
+  if (id && state.activeLabel === DRAFTS && !(e.target as HTMLElement).closest("button")) void backend.getMessage(id).then((m) => (m ? editAsNew(m) : undefined));
 });
 
 /** Dragging a message onto a folder moves it there. */
@@ -1360,6 +1573,10 @@ for (const type of ["dragover", "drop"] as const) window.addEventListener(type, 
 $("msg-rows").addEventListener("click", (e) => {
   void (async () => {
     const target = e.target as HTMLElement;
+    const removed = target.closest<HTMLElement>("[data-delete-draft]");
+    if (removed) { await deleteDraft(Number(removed.dataset.deleteDraft)); return; }
+    const draft = target.closest<HTMLElement>("[data-draft]");
+    if (draft) { await openDraft(Number(draft.dataset.draft)); return; }
     const star = target.closest<HTMLElement>("[data-star]");
     if (star) {
       const id = Number(star.dataset.star);
@@ -1404,11 +1621,11 @@ document.addEventListener("keydown", (e) => {
   const mod = e.metaKey || e.ctrlKey;
   const typing = (e.target as HTMLElement).closest("input, textarea, select") !== null;
   if (e.key === "F2" || (mod && e.shiftKey && e.key.toLowerCase() === "n")) { e.preventDefault(); void getNewMail(); return; }
-  if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); startNew(); return; }
-  if (mod && e.key.toLowerCase() === "r") { e.preventDefault(); startReply(e.shiftKey); return; }
-  if (mod && e.key.toLowerCase() === "j") { e.preventDefault(); startForward(); return; }
+  if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); void startNew(); return; }
+  if (mod && e.key.toLowerCase() === "r") { e.preventDefault(); void startReply(e.shiftKey); return; }
+  if (mod && e.key.toLowerCase() === "j") { e.preventDefault(); void startForward(); return; }
   if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); input("search-input").focus(); return; }
-  if (e.key === "Escape" && !$("composer-pane").classList.contains("hidden")) { closeComposer(); return; }
+  if (e.key === "Escape" && composerOpen()) { void closeComposer(); return; }
   if (typing || state.activeTab !== "mail" || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
   e.preventDefault();
   const rows = visibleRows();
@@ -1418,19 +1635,23 @@ document.addEventListener("keydown", (e) => {
   void selectMessage(rows[next].id);
 });
 
-document.querySelectorAll<HTMLElement>(".action-pill").forEach((p) => p.addEventListener("click", () => setAction(p.dataset.action as ComposeAction)));
+document.querySelectorAll<HTMLElement>(".action-pill").forEach((p) => p.addEventListener("click", () => { setAction(p.dataset.action as ComposeAction); draftEdited(); }));
 input("search-input").addEventListener("input", () => void refreshList());
-["comp-from", "comp-to", "comp-cc", "comp-bcc", "comp-subject", "comp-body"].forEach((id) => $(id).addEventListener("input", () => void updateComposerPreview()));
+["comp-from", "comp-to", "comp-cc", "comp-bcc", "comp-subject", "comp-body"].forEach((id) => $(id).addEventListener("input", () => { draftEdited(); void updateComposerPreview(); }));
+$("comp-sec-box").addEventListener("change", () => draftEdited());
 $("sidebar-alias").addEventListener("change", (e) => {
   input("comp-from").value = (e.target as HTMLSelectElement).value;
   void updateComposerPreview();
 });
 
-$("btn-compose-new").addEventListener("click", () => startNew());
-$("btn-close-composer").addEventListener("click", closeComposer);
-$("btn-reply").addEventListener("click", () => startReply(false));
-$("btn-reply-all").addEventListener("click", () => startReply(true));
-$("btn-forward").addEventListener("click", startForward);
+$("btn-compose-new").addEventListener("click", () => void startNew());
+$("btn-close-composer").addEventListener("click", () => void closeComposer());
+$("btn-discard-draft").addEventListener("click", () => void discardComposer());
+// Quitting or hiding the window: do not wait for the timer.
+for (const type of ["pagehide", "blur"] as const) window.addEventListener(type, () => void autosave());
+$("btn-reply").addEventListener("click", () => void startReply(false));
+$("btn-reply-all").addEventListener("click", () => void startReply(true));
+$("btn-forward").addEventListener("click", () => void startForward());
 $("btn-delete-server").addEventListener("click", () => void removeCurrentMessage(true));
 
 $("btn-inspect-mime").addEventListener("click", () => switchTab("mime"));
@@ -1444,12 +1665,14 @@ $<HTMLInputElement>("comp-files").addEventListener("change", (event) => {
   }
   state.composeAttachments = files;
   renderComposeAttachments();
+  draftEdited(true);
 });
 $("comp-attachments").addEventListener("click", (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-remove-attachment]");
   if (!button) return;
   state.composeAttachments.splice(Number(button.dataset.removeAttachment), 1);
   renderComposeAttachments();
+  draftEdited(true);
 });
 $("reader-attachments").addEventListener("click", (event) => {
   const recover = (event.target as HTMLElement).closest<HTMLButtonElement>("#recover-attachments");
@@ -1651,7 +1874,7 @@ async function saveContactFromForm(): Promise<void> {
 /** Opens the composer to the given addresses (a hidden group goes to Bcc). */
 function composeTo(to: string[], bcc: string[] = []): void {
   switchTab("mail");
-  startNew(to.join(", "), bcc.join(", "));
+  void startNew(to.join(", "), bcc.join(", "));
 }
 
 /** Scales a picked picture down to 128 px (JPEG), so it fits the address book and vCard export. */
@@ -1915,6 +2138,7 @@ async function insertQuickTemplate(q: QuickTemplate, start: number, end: number)
     const at = start + [...clean].slice(0, cursor).join("").length;
     body.setSelectionRange(at, at);
   }
+  draftEdited();
   body.focus();
 }
 $<HTMLSelectElement>("comp-quick").addEventListener("change", (e) => {
@@ -2006,6 +2230,7 @@ $("to-suggestions").addEventListener("mousedown", (e) => {
       input("comp-to").value = r.to;
       input("comp-bcc").value = r.bcc;
       $("comp-status").textContent = t(g.hidden ? "gr.addedHidden" : "gr.addedOpen", { name: g.name, count: g.members.length });
+      draftEdited();
       void updateComposerPreview();
     })();
     return;
@@ -2018,6 +2243,7 @@ $("to-suggestions").addEventListener("mousedown", (e) => {
   parts[parts.length - 1] = ` ${email}`;
   field.value = parts.join("").replace(/^\s+/, "") + ", ";
   hideSuggestions();
+  draftEdited();
   void updateComposerPreview();
 });
 
@@ -2096,11 +2322,12 @@ $("btn-export").addEventListener("click", () => {
 });
 mountMenus($("menubar"), {
   message: () => [
-    { label: t("m.newMessage"), hint: "⌘N", run: () => startNew() },
+    { label: t("m.newMessage"), hint: "⌘N", run: () => void startNew() },
     { sep: true, label: "" },
-    { label: t("m.reply"), hint: "⌘R", run: () => startReply(false), disabled: !cur() },
-    { label: t("m.replyAll"), hint: "⇧⌘R", run: () => startReply(true), disabled: !cur() },
-    { label: t("m.forward"), hint: "⌘J", run: startForward, disabled: !cur() },
+    { label: t("m.reply"), hint: "⌘R", run: () => void startReply(false), disabled: !cur() },
+    { label: t("m.replyAll"), hint: "⇧⌘R", run: () => void startReply(true), disabled: !cur() },
+    { label: t("m.forward"), hint: "⌘J", run: () => void startForward(), disabled: !cur() },
+    { label: t("dr.editAsNew"), disabled: !cur(), run: () => { const m = cur(); if (m) void editAsNew(m); } },
     { label: t("msg.deleteServer"), run: () => void removeCurrentMessage(true), disabled: !cur() || deletingMessage },
     { sep: true, label: "" },
     { label: t("m.moveTo"), disabled: !cur() || state.activeLabel === TRASH || !moveTargets().length, items: () => { const m = cur(); return m ? moveItems([m.id]) : []; } },

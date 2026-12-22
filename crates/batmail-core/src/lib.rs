@@ -7,6 +7,7 @@ pub mod changes;
 pub mod crypto;
 pub mod dbcrypt;
 pub mod demo;
+pub mod drafts;
 pub mod export;
 pub mod filters;
 pub mod images;

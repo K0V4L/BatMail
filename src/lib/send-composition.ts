@@ -77,10 +77,7 @@ export class ComposeSender {
   }
 }
 
-export function canForward(hasAttachments: boolean, confirmOmission: () => boolean): boolean {
-  return !hasAttachments || confirmOmission();
-}
-
-export function beginForward(hasAttachments: boolean, confirmOmission: () => boolean, proceed: () => void): void {
-  if (canForward(hasAttachments, confirmOmission)) proceed();
+/** Attachments may be left out of a forwarded message only after the user agreed. */
+export function canForward(missing: readonly string[], confirmOmission: () => boolean): boolean {
+  return missing.length === 0 || confirmOmission();
 }
