@@ -179,6 +179,8 @@ export const mailAccounts = {
     isTauri() ? invoke("mail_account_save", { account, password }) : noGmail(),
   test: (account: MailAccount, password: string): Promise<TestResult> =>
     isTauri() ? invoke("mail_account_test", { account, password }) : noGmail(),
+  /** Waiting for new mail with IMAP IDLE; the app then sends the "mail-arrived" event. */
+  setInstant: (on: boolean): Promise<void> => (isTauri() ? invoke("set_instant_mail", { on }) : Promise.resolve()),
   /** Gmail (when connected) and every other account; one result per account. */
   syncAll: (): Promise<AccountSync[]> => (isTauri() ? invoke("sync_all_accounts") : Promise.resolve([])),
 };

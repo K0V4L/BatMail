@@ -580,6 +580,16 @@ pub fn sync(dir: &Path) -> Result<SyncSummary, String> {
     })
 }
 
+/// A signed-in connection, for waiting for new mail. Does not take the sync lock.
+pub fn open(dir: &Path) -> Result<imap::ImapClient<imap::TlsStream>, String> {
+    let s = load(dir);
+    let refresh =
+        secret::load(dir, &s.email).ok_or("Brak tokenu w Pęku kluczy; połącz konto ponownie")?;
+    let tokens =
+        oauth::refresh(&UreqHttp, &client_config(&s), &refresh).map_err(|e| e.to_string())?;
+    imap::connect_gmail(&s.email, &tokens.access_token).map_err(|e| e.to_string())
+}
+
 /// Connects and runs one folder operation (create, rename, delete) for the Gmail account.
 pub fn with_client<T>(
     dir: &Path,

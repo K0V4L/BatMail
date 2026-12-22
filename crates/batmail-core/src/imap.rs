@@ -366,6 +366,14 @@ pub struct ImapClient<S: Read + Write> {
     delimiter: String,
 }
 
+/// How a wait with IDLE ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Idle {
+    NewMail,
+    /// `go_on` said to stop.
+    Stopped,
+}
+
 struct Reply {
     untagged: Vec<Vec<u8>>,
     completion: String,
@@ -798,6 +806,80 @@ impl<S: Read + Write> ImapClient<S> {
             return Err(err("server did not report IMAP capabilities"));
         }
         Ok(capabilities)
+    }
+
+    /// Waits with IDLE (RFC 2177) in the selected folder. The stream's read timeout sets how often
+    /// `go_on` is asked; false ends the waiting. `known` is the number of messages in the folder.
+    pub fn idle(&mut self, known: &mut u32, mut go_on: impl FnMut() -> bool) -> Result<Idle> {
+        self.tag += 1;
+        let tag = format!("A{}", self.tag);
+        let send = |stream: &mut S, line: &str| {
+            stream
+                .write_all(line.as_bytes())
+                .and_then(|_| stream.flush())
+                .map_err(|e| err(format!("write: {e}")))
+        };
+        send(&mut self.stream, &format!("{tag} IDLE\r\n"))?;
+        let mut line = Vec::new();
+        let (mut accepted, mut leaving, mut arrived) = (false, false, false);
+        // Quiet reads since DONE: a server that does not answer is gone.
+        let mut unanswered = 0;
+        loop {
+            let mut b = [0u8; 1];
+            match self.stream.read(&mut b) {
+                Ok(0) => return Err(err("connection closed")),
+                Ok(_) => line.push(b[0]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if leaving || !accepted {
+                        unanswered += 1;
+                        if unanswered > 3 {
+                            return Err(err("no answer to IDLE"));
+                        }
+                    } else if !go_on() {
+                        send(&mut self.stream, "DONE\r\n")?;
+                        leaving = true;
+                    }
+                    continue;
+                }
+                Err(e) => return Err(err(format!("read: {e}"))),
+            }
+            if line.len() > 65536 {
+                return Err(err("line too long"));
+            }
+            if !line.ends_with(b"\r\n") {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&line).trim().to_string();
+            line.clear();
+            if text.starts_with('+') {
+                accepted = true;
+            } else if let Some(rest) = text.strip_prefix(&format!("{tag} ")) {
+                return if rest.to_ascii_uppercase().starts_with("OK") {
+                    Ok(if arrived {
+                        Idle::NewMail
+                    } else {
+                        Idle::Stopped
+                    })
+                } else {
+                    Err(err(format!("IDLE: {rest}")))
+                };
+            } else if let Some(n) = exists_of(&[text.clone().into_bytes()]) {
+                arrived |= n > *known;
+                *known = n;
+            } else if text.to_ascii_uppercase().ends_with(" EXPUNGE") {
+                *known = known.saturating_sub(1);
+            }
+            if arrived && accepted && !leaving {
+                send(&mut self.stream, "DONE\r\n")?;
+                leaving = true;
+            }
+        }
     }
 
     pub fn standard_folders(&mut self) -> Result<Vec<StandardFolder>> {
@@ -1329,6 +1411,16 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
 
 pub type TlsStream = rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>;
 
+impl ImapClient<TlsStream> {
+    /// How long one read waits; for `idle`, which must look around between reads.
+    pub fn set_read_timeout(&self, timeout: std::time::Duration) -> Result<()> {
+        self.stream
+            .sock
+            .set_read_timeout(Some(timeout))
+            .map_err(|e| err(format!("timeout: {e}")))
+    }
+}
+
 pub const GMAIL_HOST: &str = "imap.gmail.com";
 pub const GMAIL_PORT: u16 = 993;
 
@@ -1514,6 +1606,52 @@ mod tests {
             t = 500 + uid,
             n = raw.len()
         )
+    }
+
+    /// A server that says nothing (a read timeout) at every `~`.
+    struct Quiet(Scripted);
+    impl Read for Quiet {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(buf)?;
+            if n == 1 && buf[0] == b'~' {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            Ok(n)
+        }
+    }
+    impl Write for Quiet {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn idle_notices_new_mail_only() {
+        let idle = |script: &str, known: u32, ticks: u32| {
+            let mut c = ImapClient::new(Quiet(scripted(&format!("* OK hi\r\n{script}")))).unwrap();
+            let (mut known, mut left) = (known, ticks);
+            let r = c.idle(&mut known, || {
+                left = left.saturating_sub(1);
+                left > 0
+            });
+            let sent = String::from_utf8(c.stream.0.output).unwrap();
+            (r.map_err(|e| e.to_string()), known, sent)
+        };
+        // A line cut by a timeout is still read whole.
+        let (r, known, sent) = idle("+ idling\r\n~* 4 EX~ISTS\r\nA1 OK done\r\n", 3, 9);
+        assert_eq!((r, known), (Ok(Idle::NewMail), 4));
+        assert_eq!(sent, "A1 IDLE\r\nDONE\r\n");
+        // A deleted message and a changed flag are no new mail; the next arrival is.
+        let quiet = "+ idling\r\n* 2 EXPUNGE\r\n* 2 EXISTS\r\n* 1 FETCH (FLAGS (\\Seen))\r\n";
+        let (r, known, _) = idle(&format!("{quiet}~~A1 OK done\r\n"), 3, 2);
+        assert_eq!((r, known), (Ok(Idle::Stopped), 2));
+        let (r, known, _) = idle(&format!("{quiet}* 3 EXISTS\r\nA1 OK done\r\n"), 3, 9);
+        assert_eq!((r, known), (Ok(Idle::NewMail), 3));
+        assert!(idle("A1 BAD unknown command\r\n", 3, 9).0.is_err());
+        assert!(idle("+ idling\r\n~~~~~~", 3, 1).0.is_err());
     }
 
     #[test]

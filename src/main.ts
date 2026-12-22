@@ -40,6 +40,7 @@ import { layOut, imagesReady, type PrintedMessage } from "./lib/print-message";
 import { finderFrom, loadVirtual, REMINDERS, RESULTS, savedId, savedLabel, saveVirtual, UNIFIED, valuesOf, type Finder, type VirtualFolder } from "./lib/finder";
 import { backupStamp, fromLocalInput, nextMorning, toLocalInput } from "./lib/when";
 import { beforeCaret, bodyHtml, bodyText, focusBody, initBodyEditor, insertText, richByDefault, setBody, setRichBody } from "./body-editor";
+import { composerWindows, composeTarget, ownWindow, setOwnWindow } from "./lib/compose-window";
 import { withoutRichSignature } from "./lib/rich-text";
 import { listRows, threadsOf } from "./lib/threads";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
@@ -63,7 +64,10 @@ let config: SignatureConfig = (() => {
   } catch { /* fall back to the defaults */ }
   return structuredClone(defaultConfig) as SignatureConfig;
 })();
-const saveConfig = () => { try { localStorage.setItem(CONFIG_KEY, JSON.stringify(config)); } catch { /* storage unavailable */ } };
+/** Set in a window that holds only the composer (see lib/compose-window.ts). */
+const alone = isTauri() ? composeTarget(location.search) : null;
+/** Only the main window writes the configuration; a composer window would bring back an old one. */
+const saveConfig = () => { if (alone) return; try { localStorage.setItem(CONFIG_KEY, JSON.stringify(config)); } catch { /* storage unavailable */ } };
 const state = {
   activeTab: "mail" as Tab,
   activeLabel: "INBOX",
@@ -196,7 +200,73 @@ async function closeComposer(): Promise<void> {
   const wasDirty = session.dirty;
   if (!(await releaseComposer())) return;
   $("composer-pane").classList.add("hidden");
-  if (wasDirty && session.id !== null) mailStatus(t("dr.kept"));
+  // A window opened for a new message in which nothing was written.
+  if (alone?.fresh && !wasEdited) await keeper.close(session);
+  else if ((wasDirty || alone) && session.id !== null) mailStatus(t("dr.kept"));
+  await leaveWindow();
+}
+
+// ---------- composer in its own window ----------
+
+/** Something was written in this composer window. */
+let wasEdited = false;
+/** The last thing `mailStatus` said here; the main window shows it when this one goes. */
+let lastNews = { text: "", bad: false };
+
+/** Closes this window if it is a composer window, once everything it started is done. */
+async function leaveWindow(...after: Promise<unknown>[]): Promise<void> {
+  if (!alone) return;
+  await Promise.allSettled(after);
+  await composerWindows.tell(lastNews).catch(() => undefined);
+  await composerWindows.leave();
+}
+
+/** Moves the message from the pane to a window of its own; the pane is free for another one. */
+async function popOut(): Promise<void> {
+  if (!composerWindows.available() || alone || !composerOpen()) return;
+  if (confidential()) { $("comp-status").textContent = t("cw.confidential"); return; }
+  const s = session;
+  const fresh = !s.dirty && s.id === null;
+  try {
+    await keeper.save(s, capturePayload(), state.composeAttachments);
+    if (s.id === null || s !== session) return;
+    await composerWindows.open({ draft: s.id, fresh, caret: state.pendingCursor });
+  } catch (e) {
+    // The message stays here.
+    s.dirty = true;
+    $("comp-status").textContent = t("cw.failed", { e: errorText(e) });
+    return;
+  }
+  s.closed = true; // the window looks after the draft now
+  $("composer-pane").classList.add("hidden");
+  await draftsChanged();
+}
+$("btn-pop-out").classList.toggle("hidden", !composerWindows.available() || !!alone);
+$("btn-pop-out").addEventListener("click", () => { state.pendingCursor = null; void popOut(); });
+
+async function startAlone(): Promise<void> {
+  if (!alone) return;
+  document.documentElement.classList.add("compose-window");
+  // What is under the composer must not take the keyboard.
+  for (let el: Element = $("composer-pane"); el.parentElement && el !== document.body; el = el.parentElement) {
+    for (const other of el.parentElement.children) if (other !== el) (other as HTMLElement).inert = true;
+  }
+  const title = () => composerWindows.setTitle(input("comp-subject").value.trim() || t("comp.title"));
+  input("comp-subject").addEventListener("input", title);
+  composerWindows.onClose(closeOrLeave);
+  window.addEventListener("storage", (e) => {
+    if (e.key !== CONFIG_KEY || !e.newValue) return;
+    try { config = JSON.parse(e.newValue) as SignatureConfig; } catch { return; }
+    void updateComposerPreview();
+  });
+  await openDraft(alone.draft);
+  if (!composerOpen()) { await leaveWindow(); return; }
+  title();
+  if (alone.caret !== null) focusBody(alone.caret);
+  await updateComposerPreview();
+}
+async function closeOrLeave(): Promise<void> {
+  if (composerOpen()) await closeComposer(); else await leaveWindow();
 }
 
 // ---------- drafts ----------
@@ -230,6 +300,7 @@ function capturePayload(): DraftPayload {
 }
 
 async function outboxChanged(): Promise<void> {
+  if (alone) return composerWindows.tell({ text: "", bad: false });
   await Promise.all([renderFolders(), state.activeLabel === OUTBOX ? refreshList() : undefined]);
 }
 
@@ -260,6 +331,7 @@ async function deleteQueued(id: number): Promise<void> {
 }
 
 async function draftsChanged(): Promise<void> {
+  if (alone) return composerWindows.tell({ text: "", bad: false });
   await Promise.all([renderFolders(), state.activeLabel === DRAFTS ? refreshList() : undefined]);
 }
 
@@ -268,7 +340,7 @@ let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** Called after every edit; the draft is written at most once per `AUTOSAVE_MS`. */
 function draftEdited(files = false): void {
-  session.dirty = true;
+  session.dirty = wasEdited = true;
   if (files) session.filesDirty = true;
   renderDraftControls();
   autosaveTimer ??= setTimeout(() => {
@@ -322,10 +394,12 @@ async function discardComposer(): Promise<void> {
   $("composer-pane").classList.add("hidden");
   await keeper.close(session);
   await draftsChanged();
+  await leaveWindow();
 }
 
 async function deleteDraft(id: number): Promise<void> {
   const draft = state.drafts.find((d) => d.id === id);
+  if (await composerWindows.focus(id)) return;
   if (!draft || !window.confirm(t("dr.confirmDelete", { subject: draft.payload.subject || t("comp.noSubject") }))) return;
   if (session.id === id) {
     $("composer-pane").classList.add("hidden");
@@ -357,6 +431,12 @@ function fillComposer(p: Omit<DraftPayload, "parent" | "files">, parent: StoredM
 
 async function openDraft(id: number): Promise<void> {
   if (session.id === id && !session.closed && composerOpen()) return;
+  if (!alone) {
+    if (await composerWindows.focus(id)) return;
+    if (ownWindow()) {
+      try { await composerWindows.open({ draft: id, fresh: false, caret: null }); return; } catch (e) { mailStatus(t("cw.failed", { e: errorText(e) }), true); }
+    }
+  }
   if (!(await releaseComposer())) return;
   try {
     const draft = (await backend.listDrafts()).find((d) => d.id === id);
@@ -411,6 +491,7 @@ async function editAsNew(m: StoredMessage): Promise<void> {
     // Pictures shown in the text come along as attachments.
     ...(richByDefault() && m.body_html && !secret ? { html: own ? withoutRichSignature(m.body_html) : m.body_html } : {}),
   }, null, files);
+  if (ownWindow()) await popOut();
 }
 
 const withPrefix = (prefix: string, subject: string) =>
@@ -487,6 +568,7 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
   setAction(action);
   openComposer();
   await attachFromTemplate(attach);
+  if (ownWindow()) await popOut();
 }
 
 /** Adds the files a template asks for with %AttachFile; says which ones it could not. */
@@ -507,7 +589,7 @@ async function attachFromTemplate(paths: string[]): Promise<void> {
 }
 
 /** New message, optionally already addressed (set before the template, so %To macros see it). */
-async function startNew(to = "", bcc = ""): Promise<void> {
+async function startNew(to = "", bcc = "", subject = ""): Promise<void> {
   if (!(await releaseComposer())) return;
   session = newSession();
   state.composeAttachments = [];
@@ -518,7 +600,7 @@ async function startNew(to = "", bcc = ""): Promise<void> {
   input("comp-to").value = to;
   input("comp-cc").value = "";
   input("comp-bcc").value = bcc;
-  input("comp-subject").value = "";
+  input("comp-subject").value = subject;
   await applyTemplate("compose", null);
 }
 
@@ -623,16 +705,16 @@ async function sendMessage(sendAt?: number): Promise<void> {
       mailStatus(t("sl.scheduled", { id: result.id, when: whenText(sendAt!) }));
       sending.closed = true;
       if (sending === session) $("composer-pane").classList.add("hidden");
-      void draftsChanged();
+      void leaveWindow(draftsChanged());
     } else if (result.status === "sent") {
       // Back to the message list; anything else stays open, so the text can be corrected or sent again.
       mailStatus(deliveryStatus(result));
       if (sending === session) $("composer-pane").classList.add("hidden");
-      void keeper.close(sending).then(draftsChanged).catch((e) => mailStatus(errorText(e)));
+      const cleared = keeper.close(sending).then(draftsChanged).catch((e) => mailStatus(errorText(e)));
+      void leaveWindow(cleared, parent ? sortingEvent("replied", [parent.id]) : Promise.resolve());
     } else {
       $("comp-status").textContent = deliveryStatus(result);
     }
-    if (result.status === "sent" && parent) void sortingEvent("replied", [parent.id]);
   } catch (e) {
     const message = e instanceof DuplicateDeliveryError ? t("comp.duplicate") : String(e instanceof Error ? e.message : e);
     $("comp-status").textContent = t("comp.error", { e: message });
@@ -1474,13 +1556,12 @@ async function composeMailto(href: string): Promise<void> {
   const [addr, query] = href.replace(/^mailto:/i, "").split("?");
   const params = new URLSearchParams(query ?? "");
   switchTab("mail");
-  await startNew();
-  try { input("comp-to").value = decodeURIComponent(addr); } catch { input("comp-to").value = addr; }
-  const subject = params.get("subject");
-  if (subject) input("comp-subject").value = subject;
+  let to = addr;
+  try { to = decodeURIComponent(addr); } catch { /* as written */ }
+  await startNew(to, "", params.get("subject") ?? "");
   void updateComposerPreview();
 }
-if (isTauri()) void listen<string>("mailto", (e) => void composeMailto(e.payload));
+if (isTauri() && !alone) void listen<string>("mailto", (e) => void composeMailto(e.payload));
 
 $("reader-format").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-format]");
@@ -2362,6 +2443,7 @@ document.addEventListener("keydown", (e) => {
   const target = e.target as HTMLElement;
   const inDialog = target.closest('dialog, [role="dialog"]:not(#composer-pane), .menu-pop') !== null;
   if (inDialog) return;
+  if (alone && !["send", "saveDraft", "close"].includes(command)) return;
   if (LIST_COMMANDS.has(command)) {
     if (state.activeTab !== "mail" || composerOpen() || target.closest("input, textarea, select")) return;
     // Holding the key down must not empty the folder.
@@ -3045,7 +3127,9 @@ $("btn-run-filters").addEventListener("click", () => {
 $("btn-send-msg").addEventListener("click", () => void sendMessage());
 $("comp-status").title = t("comp.engine", { name: runtimeName() });
 renderIdentities();
-void dropDemoIdentitiesWithoutDemo()
+renderQuickSelect();
+if (alone) void startAlone();
+else void dropDemoIdentitiesWithoutDemo()
   .then(() => Promise.all([renderFolders(), refreshList()]))
   .then(async () => { await followAccount(await backend.activeAccount()); await updateComposerPreview(); await firstStart(); });
 
@@ -3209,6 +3293,7 @@ mountMenus($("menubar"), {
   ],
   help: () => [
     { label: t("m.checkUpdates"), run: () => void checkForUpdates() },
+    ...(composerWindows.available() ? [{ label: t("cw.always"), hint: ownWindow() ? "✓" : "", run: () => setOwnWindow(!ownWindow()) }] : []),
     { label: t("m.autoUpdates"), hint: autoCheckEnabled() ? "✓" : "", run: () => setAutoCheck(!autoCheckEnabled()) },
     { sep: true, label: "" },
     { label: t("m.about"), run: () => showAbout(version, runtimeName()) },
@@ -3218,7 +3303,7 @@ mountMenus($("menubar"), {
 let version = "";
 void appVersion().then((v) => { version = v; });
 // A quiet check a few seconds after start: the window opens only when a newer version exists.
-if (autoCheckEnabled()) setTimeout(() => void checkForUpdates(true), 5000);
+if (autoCheckEnabled() && !alone) setTimeout(() => void checkForUpdates(true), 5000);
 
 // ---------- backup and restore (Tools menu, as in The Bat!) ----------
 
@@ -3265,6 +3350,7 @@ async function makeBackup(): Promise<void> {
 }
 
 async function restoreBackup(): Promise<void> {
+  if (await composerWindows.count()) { alert(t("cw.closeFirst")); return; }
   try {
     const picked = await backups.pick();
     if (!picked) return;
@@ -3403,6 +3489,8 @@ const syncMail = singleFlight(async () => {
 const clock = () => new Date().toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
 function mailStatus(text: string, bad = false): void {
   const el = $("mailcheck-status");
+  lastNews = { text, bad };
+  if (alone) $("comp-status").textContent = text;
   el.textContent = text;
   el.className = `text-[11px] truncate ml-2 ${bad ? "text-red-400" : "text-slate-500"}`;
 }
@@ -3476,13 +3564,48 @@ function renderIntervalSelect(): void {
 $<HTMLSelectElement>("gm-interval").addEventListener("change", (e) => {
   setCheckInterval(Number((e.target as HTMLSelectElement).value));
   mailTimer.restart(checkInterval());
+  input("gm-instant").checked = instantMail();
+  void mailAccounts.setInstant(instantMail());
 });
 renderIntervalSelect();
-mailTimer.restart(checkInterval());
-void loadReminders().then(renderFolders).then(clockTick);
-setInterval(() => void clockTick(), 30_000);
+if (!alone) mailTimer.restart(checkInterval());
+
+// ----- new mail at once (IMAP IDLE) -----
+
+const INSTANT_KEY = "batmail.instantMail";
+/** On, unless the user turned it off or checks mail only by hand. */
+const instantMail = (): boolean => { const v = localStorage.getItem(INSTANT_KEY); return v === null ? checkInterval() > 0 : v === "1"; };
+input("gm-instant").checked = instantMail();
+input("gm-instant").addEventListener("change", () => {
+  localStorage.setItem(INSTANT_KEY, input("gm-instant").checked ? "1" : "0");
+  void mailAccounts.setInstant(instantMail());
+});
+if (!alone) void mailAccounts.setInstant(instantMail());
+
+let arrivals = 0;
+/** Mail that comes during a check is fetched by one more check after it. */
+async function mailArrived(): Promise<void> {
+  if (++arrivals > 1) return;
+  try {
+    for (let seen = 0; seen < arrivals;) {
+      seen = arrivals;
+      await getNewMail(true);
+    }
+  } finally { arrivals = 0; }
+}
+if (isTauri() && !alone) void listen("mail-arrived", () => void mailArrived());
+
+if (!alone) {
+  void loadReminders().then(renderFolders).then(clockTick);
+  setInterval(() => void clockTick(), 30_000);
+  // Sent, saved or discarded in a composer window.
+  composerWindows.onNews((news) => {
+    if (news.text) mailStatus(news.text, news.bad);
+    void Promise.all([renderFolders(), refreshList()]);
+  });
+}
 // Like The Bat!'s "check mail at startup": a quiet check shortly after the window opens.
-setTimeout(() => void getNewMail(true), 3000);
+if (!alone) setTimeout(() => void getNewMail(true), 3000);
 
 // ---------- Account > New… (IMAP/SMTP accounts with a password) ----------
 
