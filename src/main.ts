@@ -37,6 +37,8 @@ import { decodeFile, DraftKeeper, draftMatches, newSession, withoutSignature, ty
 import { splitRecipients } from "./lib/signatures";
 import { layOut, imagesReady, type PrintedMessage } from "./lib/print-message";
 import { finderFrom, loadVirtual, RESULTS, savedId, savedLabel, saveVirtual, UNIFIED, valuesOf, type Finder, type VirtualFolder } from "./lib/finder";
+import { beforeCaret, bodyHtml, bodyText, focusBody, initBodyEditor, insertText, richByDefault, setBody, setRichBody } from "./body-editor";
+import { withoutRichSignature } from "./lib/rich-text";
 import { listRows, threadsOf } from "./lib/threads";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
@@ -181,12 +183,7 @@ function openComposer(): void {
   switchTab("mail");
   $("composer-pane").classList.remove("hidden");
   renderDraftControls();
-  const body = $<HTMLTextAreaElement>("comp-body");
-  body.focus();
-  const at = state.pendingCursor ?? body.value.length;
-  // Offsets are in code points; textarea selection uses UTF-16 units.
-  const unit = [...body.value].slice(0, at).join("").length;
-  body.setSelectionRange(unit, unit);
+  focusBody(state.pendingCursor);
 }
 const composerOpen = () => !$("composer-pane").classList.contains("hidden");
 
@@ -223,7 +220,7 @@ function capturePayload(): DraftPayload {
   return {
     aliasId: input("comp-from").value, action: state.action,
     to: input("comp-to").value, cc: input("comp-cc").value, bcc: input("comp-bcc").value,
-    subject: input("comp-subject").value, body: input("comp-body").value,
+    subject: input("comp-subject").value, body: bodyText(), html: bodyHtml(),
     parent: p && { id: p.id, rfc_message_id: p.rfc_message_id, references: p.references },
     security: composerSecurity(), ...sendOptions(), files: state.composeAttachments.length,
   };
@@ -338,7 +335,7 @@ function fillComposer(p: Omit<DraftPayload, "parent" | "files">, parent: StoredM
   input("comp-cc").value = p.cc;
   input("comp-bcc").value = p.bcc;
   input("comp-subject").value = p.subject;
-  $<HTMLTextAreaElement>("comp-body").value = p.body;
+  if (p.html === undefined) setBody(p.body, false); else setRichBody(p.html);
   state.pendingCursor = null;
   setAction(p.action);
   openComposer();
@@ -397,6 +394,8 @@ async function editAsNew(m: StoredMessage): Promise<void> {
   fillComposer({
     aliasId: alias ?? input("comp-from").value, action: "compose", to: m.to.join(", "), cc: m.cc.join(", "), bcc: "",
     subject: m.subject, body: own ? withoutSignature(text) : text, security: null,
+    // Pictures shown in the text come along as attachments.
+    ...(richByDefault() && m.body_html && !secret ? { html: own ? withoutRichSignature(m.body_html) : m.body_html } : {}),
   }, null, files);
 }
 
@@ -460,8 +459,7 @@ async function applyTemplate(action: ComposeAction, parent: StoredMessage | null
   });
   $("comp-template-source").textContent = t("comp.templateFrom", { source: templateSourceLabel(source) });
   const { text, cursor } = await expandTemplate(template, ctx);
-  const body = $<HTMLTextAreaElement>("comp-body");
-  body.value = text;
+  setBody(text, richByDefault(), cursor);
   state.pendingCursor = cursor;
   setAction(action);
   openComposer();
@@ -572,7 +570,7 @@ async function sendMessage(): Promise<void> {
       config, aliasId, action: state.action,
       recipients, cc, bcc,
       subject: input("comp-subject").value.trim() || t("comp.noSubject"),
-      body: input("comp-body").value, parent, files: state.composeAttachments, security, ...sendOptions(),
+      body: bodyText(), html: bodyHtml(), parent, files: state.composeAttachments, security, ...sendOptions(),
     });
     const result = await composeSender.send(snapshot);
     if (result.status === "sent") {
@@ -2177,6 +2175,21 @@ $("table-pane").addEventListener("scroll", () => {
 });
 ["comp-from", "comp-to", "comp-cc", "comp-bcc", "comp-subject", "comp-body"].forEach((id) => $(id).addEventListener("input", () => { draftEdited(); void updateComposerPreview(); }));
 for (const id of ["comp-sec-box", "comp-priority", "comp-receipt"]) $(id).addEventListener("change", () => draftEdited());
+initBodyEditor({
+  edited: () => draftEdited(),
+  error: (message) => { $("comp-status").textContent = message; },
+  askLink: async (current) => {
+    const address = (v: unknown) => {
+      const s = String(v).trim();
+      return !s || /^(?:https?:\/\/|mailto:)\S+$/i.test(s) ? s : /^[^\s@]+@[^\s@]+$/.test(s) ? `mailto:${s}` : /^[\w-]+(?:\.[\w-]+)+(?:[/?#]\S*)?$/.test(s) ? `https://${s}` : null;
+    };
+    const v = await formDialog({
+      title: t("rt.link"), submit: t("rt.linkSet"), fields: [{ id: "url", label: t("rt.linkUrl"), type: "text", value: current, autofocus: true }],
+      check: (x) => (address(x.url) === null ? t("rt.linkBad") : null),
+    });
+    return v && address(v.url);
+  },
+});
 $("sidebar-alias").addEventListener("change", (e) => {
   input("comp-from").value = (e.target as HTMLSelectElement).value;
   void updateComposerPreview();
@@ -2662,36 +2675,29 @@ $("btn-quick-new").addEventListener("click", () => {
   quickChanged(true);
 });
 
-/** Replaces `[start, end)` of the body with the expanded Quick Template and puts the caret at its %Cursor. */
-async function insertQuickTemplate(q: QuickTemplate, start: number, end: number): Promise<void> {
-  const body = $<HTMLTextAreaElement>("comp-body");
+/** Puts in the expanded Quick Template with the caret at its %Cursor. `back`: characters before the caret that go away (the typed name). */
+async function insertQuickTemplate(q: QuickTemplate, back: number): Promise<void> {
   const { text, cursor } = await expandTemplate(q.text, composeContext(state.parent));
   const clean = text.split(SIGNATURE_MARKER).join("");
-  body.setRangeText(clean, start, end, "end");
-  if (cursor !== null) {
-    const at = start + [...clean].slice(0, cursor).join("").length;
-    body.setSelectionRange(at, at);
-  }
+  insertText(clean, back, cursor);
   draftEdited();
-  body.focus();
 }
 $<HTMLSelectElement>("comp-quick").addEventListener("change", (e) => {
   const sel = e.target as HTMLSelectElement;
   const q = (config.quick_templates ?? []).find((x) => x.name.trim() === sel.value);
   sel.value = "";
   if (!q) return;
-  const body = $<HTMLTextAreaElement>("comp-body");
-  void insertQuickTemplate(q, body.selectionStart, body.selectionEnd);
+  void insertQuickTemplate(q, 0);
 });
 // ⌃Space after a Quick Template's name expands it in place, as in The Bat!. macOS often takes ⌃Space
 // for switching input sources, so ⌥Space works too.
-$("comp-body").addEventListener("keydown", (e) => {
+for (const id of ["comp-body", "comp-rich"]) $(id).addEventListener("keydown", (e) => {
   if (!((e.ctrlKey || e.altKey) && !e.metaKey && e.code === "Space")) return;
-  const body = e.target as HTMLTextAreaElement;
-  const found = quickTemplateAt(body.value, body.selectionStart, config.quick_templates);
+  const before = beforeCaret();
+  const found = quickTemplateAt(before, before.length, config.quick_templates);
   if (!found) return;
   e.preventDefault();
-  void insertQuickTemplate(found.template, found.start, body.selectionStart);
+  void insertQuickTemplate(found.template, before.length - found.start);
 });
 $("btn-filter-new").addEventListener("click", () => {
   const list = (config.filters ??= []) as FilterDef[];

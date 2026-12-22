@@ -15,6 +15,7 @@ use lettre::{
     Message, Transport,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 #[derive(Debug, Default, Deserialize)]
@@ -229,15 +230,29 @@ pub fn prepare_with(
     if draft.attachments.len() > MAX_ATTACHMENTS {
         return Err(invalid("zbyt wiele załączników"));
     }
-    let alternative = MultiPart::alternative()
-        .singlepart(SinglePart::plain(draft.body_text))
-        .singlepart(SinglePart::html(draft.body_html));
+    let (body_html, pictures) = inline_pictures(&draft.body_html, from.domain())?;
+    let mut total: usize = pictures.iter().map(|p| p.bytes.len()).sum();
+    if total > MAX_ATTACHMENT_BYTES {
+        return Err(invalid("obrazki w treści przekraczają łącznie 15 MiB"));
+    }
+    let alternative = MultiPart::alternative().singlepart(SinglePart::plain(draft.body_text));
+    let html = SinglePart::html(body_html);
+    let alternative = if pictures.is_empty() {
+        alternative.singlepart(html)
+    } else {
+        let mut related = MultiPart::related().singlepart(html);
+        for p in pictures {
+            let content_type = ContentType::parse(&p.mime).map_err(invalid)?;
+            related = related
+                .singlepart(Attachment::new_inline(p.content_id).body(p.bytes, content_type));
+        }
+        alternative.multipart(related)
+    };
     let security = draft.security.filter(|s| s.active());
     let body = if draft.attachments.is_empty() {
         alternative
     } else {
         let mut mixed = MultiPart::mixed().multipart(alternative);
-        let mut total = 0usize;
         for attachment in draft.attachments {
             if attachment.content_base64.len() > MAX_ATTACHMENT_BYTES.div_ceil(3) * 4 {
                 return Err(invalid("załączniki przekraczają łącznie 15 MiB"));
@@ -286,6 +301,57 @@ pub fn prepare_with(
         mime_base64: STANDARD.encode(formatted),
         bcc,
     })
+}
+
+struct Picture {
+    content_id: String,
+    mime: String,
+    bytes: Vec<u8>,
+}
+
+/// Pictures put into the text by the HTML editor are `data:` URLs, which most mail programs do
+/// not show. Each goes out as a part of its own that the text points to with `cid:`.
+fn inline_pictures(html: &str, domain: &str) -> Result<(String, Vec<Picture>)> {
+    const START: &str = "src=\"data:image/";
+    let mut out = String::with_capacity(html.len().min(1 << 20));
+    let mut pictures: Vec<Picture> = Vec::new();
+    let mut rest = html;
+    while let Some(at) = rest.find(START) {
+        let url_at = at + "src=\"".len();
+        let Some(len) = rest[url_at..].find('"') else {
+            break;
+        };
+        let url = &rest[url_at + "data:".len()..url_at + len];
+        out.push_str(&rest[..url_at]);
+        rest = &rest[url_at + len..];
+        let Some((mime, data)) = url.split_once(";base64,") else {
+            // Not written by the editor: left as it was.
+            out.push_str("data:");
+            out.push_str(url);
+            continue;
+        };
+        let bytes = STANDARD.decode(data.trim()).map_err(invalid)?;
+        let content_id = match pictures.iter().find(|p| p.mime == mime && p.bytes == bytes) {
+            Some(same) => same.content_id.clone(),
+            None => {
+                let digest: String = Sha256::digest(&bytes)[..12]
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let content_id = format!("{}.{digest}@{domain}", pictures.len() + 1);
+                pictures.push(Picture {
+                    content_id: content_id.clone(),
+                    mime: mime.to_string(),
+                    bytes,
+                });
+                content_id
+            }
+        };
+        out.push_str("cid:");
+        out.push_str(&content_id);
+    }
+    out.push_str(rest);
+    Ok((out, pictures))
 }
 
 /// A read receipt the user agreed to send.
@@ -491,6 +557,25 @@ mod tests {
             security: None,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn pictures_in_the_text_become_related_parts() {
+        let mut d = draft();
+        d.body_html = "<p>A <img src=\"data:image/png;base64,iVBORw0K\"> B \
+            <img src=\"data:image/png;base64,iVBORw0K\"> <img src=\"data:image/gif;base64,R0lGODlh\"></p>"
+            .into();
+        let raw = raw_message(&prepare(d).unwrap()).unwrap();
+        let m = crate::parse::parse_message(&raw).unwrap();
+        let html = m.body_html.unwrap();
+        assert!(!html.contains("data:"), "{html}");
+        assert_eq!(html.matches("cid:1.").count(), 2);
+        let text = String::from_utf8(raw).unwrap();
+        assert!(text.contains("multipart/related"));
+        assert_eq!(text.matches("Content-ID: <").count(), 2);
+        let mut broken = draft();
+        broken.body_html = "<img src=\"data:image/png;base64,***\">".into();
+        assert!(prepare(broken).is_err());
     }
 
     #[test]

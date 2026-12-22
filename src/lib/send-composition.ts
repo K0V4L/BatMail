@@ -1,4 +1,5 @@
 import { withSignature } from "./compose";
+import { withSignatureRich } from "./rich-text";
 import type { ComposeAction, ComposeContext, DeliveryResult, ResolvedSignature, SendDraft, SignatureConfig } from "./types";
 
 type Parent = { rfc_message_id: string; references: string[] };
@@ -12,6 +13,8 @@ type SnapshotInput = {
   bcc?: string[];
   subject: string;
   body: string;
+  /** Formatted version from the HTML editor. */
+  html?: string;
   parent: Parent | null;
   files: File[];
   security?: SendDraft["security"];
@@ -55,7 +58,7 @@ export class ComposeSender {
       // Every recipient counts for signature rules (an internal-only signature must not reach Bcc outsiders).
       alias_id: snapshot.aliasId, action: snapshot.action, recipients: [...snapshot.recipients, ...(snapshot.cc ?? []), ...(snapshot.bcc ?? [])],
     });
-    const body = withSignature(snapshot.body, signature.text, signature.html, signature.signature_id, signature.placement);
+    const body = (snapshot.html === undefined ? withSignature : withSignatureRich)(snapshot.html ?? snapshot.body, signature.text, signature.html, signature.signature_id, signature.placement);
     const attachments = await Promise.all(snapshot.files.map((file) => this.dependencies.encode(file)));
     const draft: SendDraft = {
       from_name: snapshot.alias.name,

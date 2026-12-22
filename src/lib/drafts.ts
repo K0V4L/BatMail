@@ -11,6 +11,8 @@ export interface DraftPayload {
   bcc: string;
   subject: string;
   body: string;
+  /** Formatted version; none for plain text. */
+  html?: string;
   /** The message being answered; its headers are enough to keep the thread if it is gone later. */
   parent: { id: number; rfc_message_id: string; references: string[] } | null;
   security: SendDraft["security"];
@@ -32,7 +34,7 @@ export function parseDraft(row: { id: number; payload_json: string; updated_ts: 
     updated_ts: row.updated_ts,
     payload: {
       aliasId: text(raw.aliasId), action: raw.action ?? "compose", to: text(raw.to), cc: text(raw.cc), bcc: text(raw.bcc),
-      subject: text(raw.subject), body: text(raw.body), parent: raw.parent ?? null, security: raw.security ?? null, files: raw.files ?? 0,
+      subject: text(raw.subject), body: text(raw.body), ...(typeof raw.html === "string" ? { html: raw.html } : {}), parent: raw.parent ?? null, security: raw.security ?? null, files: raw.files ?? 0,
       priority: typeof raw.priority === "number" ? raw.priority : 0, receipt: raw.receipt === true,
     },
   };

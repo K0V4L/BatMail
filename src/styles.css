@@ -205,3 +205,18 @@ body {
   #print-area dd { margin: 0; overflow-wrap: anywhere; }
   #print-area pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
 }
+
+/* Edytor z formatowaniem: biała kartka, jak wiadomość u odbiorcy. */
+#comp-rich { min-height: 11.5rem; max-height: 38vh; overflow-y: auto; padding: 10px; background: #fff; color: #111; color-scheme: light; border: 1px solid var(--color-slate-300); border-radius: 0 0 6px 6px; font: 13px/1.45 -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; overflow-wrap: anywhere; }
+#comp-rich:focus { outline: 2px solid var(--color-blue-500); outline-offset: -1px; }
+#comp-rich ul { list-style: disc; padding-left: 24px; }
+#comp-rich ol { list-style: decimal; padding-left: 24px; }
+#comp-rich a { color: #0b57d0; text-decoration: underline; }
+#comp-rich img { display: inline-block; max-width: 100%; }
+#comp-rich h1 { font-size: 1.6em; font-weight: 600; } #comp-rich h2 { font-size: 1.35em; font-weight: 600; } #comp-rich h3 { font-size: 1.15em; font-weight: 600; }
+#comp-rich table { border-collapse: collapse; } #comp-rich td, #comp-rich th { border: 1px solid #ccc; padding: 2px 6px; }
+#rich-tools:not(.hidden) { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--color-slate-300); border-bottom: 0; border-radius: 6px 6px 0 0; background: var(--color-slate-100); font-size: 12px; }
+#rich-tools button { min-width: 24px; padding: 2px 5px; border-radius: 4px; color: var(--color-slate-700); }
+#rich-tools button:hover, #rich-tools button[aria-pressed="true"] { background: var(--color-slate-300); }
+#rich-tools select { font-size: 11px; background: transparent; color: var(--color-slate-700); }
+#rich-tools input[type="color"] { width: 22px; height: 20px; padding: 1px; background: transparent; }

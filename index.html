@@ -124,6 +124,7 @@
               <span id="matched-rule-badge" class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-medium text-[11px]" data-i18n="comp.ruleNone">Reguła: brak</span>
               <span id="comp-template-source" class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[11px]"></span>
               <select id="comp-quick" class="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px]" data-i18n-aria="qt.insertAria" aria-label="Wstaw szybki szablon"></select>
+              <label class="flex items-center gap-1 text-[11px] text-slate-700" data-i18n-title="rt.modeTitle"><input id="comp-html" type="checkbox" /><span data-i18n="rt.mode">Formatowanie</span></label>
             </div>
             <div class="flex items-center gap-1.5 text-[11px]">
               <button data-action="compose" class="action-pill px-2 py-0.5 rounded bg-slate-800 text-white" data-i18n="comp.new">Nowa</button>
@@ -163,8 +164,36 @@
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="min-w-0">
+              <div id="rich-tools" class="hidden" role="toolbar" data-i18n-aria="rt.tools">
+                <button type="button" data-rich="bold" data-state data-i18n-title="rt.bold" data-i18n-aria="rt.bold"><b>B</b></button>
+                <button type="button" data-rich="italic" data-state data-i18n-title="rt.italic" data-i18n-aria="rt.italic"><i>I</i></button>
+                <button type="button" data-rich="underline" data-state data-i18n-title="rt.underline" data-i18n-aria="rt.underline"><u>U</u></button>
+                <button type="button" data-rich="strikeThrough" data-state data-i18n-title="rt.strike" data-i18n-aria="rt.strike"><s>S</s></button>
+                <select data-rich="fontSize" data-i18n-title="rt.size" data-i18n-aria="rt.size">
+                  <option value="" data-i18n="rt.size">Rozmiar</option>
+                  <option value="2" data-i18n="rt.small">Mały</option>
+                  <option value="3" data-i18n="rt.normal">Zwykły</option>
+                  <option value="4" data-i18n="rt.large">Duży</option>
+                  <option value="6" data-i18n="rt.huge">Bardzo duży</option>
+                </select>
+                <input type="color" value="#cc0000" data-rich="foreColor" data-i18n-title="rt.color" data-i18n-aria="rt.color" />
+                <input type="color" value="#fff176" data-rich="hiliteColor" data-i18n-title="rt.mark" data-i18n-aria="rt.mark" />
+                <button type="button" data-rich="insertUnorderedList" data-state data-i18n-title="rt.bullets" data-i18n-aria="rt.bullets">•≡</button>
+                <button type="button" data-rich="insertOrderedList" data-state data-i18n-title="rt.numbers" data-i18n-aria="rt.numbers">1.≡</button>
+                <button type="button" data-rich="formatBlock" data-value="blockquote" data-i18n-title="rt.quote" data-i18n-aria="rt.quote">❝</button>
+                <button type="button" data-rich="justifyLeft" data-i18n-title="rt.left" data-i18n-aria="rt.left">⇤</button>
+                <button type="button" data-rich="justifyCenter" data-i18n-title="rt.center" data-i18n-aria="rt.center">↔</button>
+                <button type="button" data-rich="justifyRight" data-i18n-title="rt.right" data-i18n-aria="rt.right">⇥</button>
+                <button type="button" data-rich="createLink" data-i18n-title="rt.link" data-i18n-aria="rt.link">🔗</button>
+                <button type="button" data-rich="picture" data-i18n-title="rt.picture" data-i18n-aria="rt.picture">🖼</button>
+                <button type="button" data-rich="removeFormat" data-i18n-title="rt.clear" data-i18n-aria="rt.clear">⌫</button>
+                <input id="rich-picture" type="file" accept="image/*" multiple class="hidden" />
+              </div>
+              <div id="comp-rich" class="hidden" contenteditable="true" role="textbox" aria-multiline="true" data-i18n-aria="comp.body.aria"></div>
             <textarea id="comp-body" rows="10" data-i18n-placeholder="comp.body.placeholder" placeholder="Treść wiadomości..." data-i18n-aria="comp.body.aria" aria-label="Treść"
               class="w-full text-xs bg-white border border-slate-300 rounded-md p-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"></textarea>
+            </div>
             <div class="bg-white border border-slate-300 rounded-md p-2.5 text-xs overflow-y-auto max-h-60">
               <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-1" data-i18n="comp.sigPreview">Podgląd stopki (auto-dopasowanie)</div>
               <div id="comp-sig-preview" class="sig-paper"></div>
