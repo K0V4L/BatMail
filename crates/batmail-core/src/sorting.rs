@@ -748,6 +748,27 @@ pub fn effect_draft(
     Ok(draft)
 }
 
+/// The original bytes, kept only for signed or encrypted mail: rebuilding it would break the
+/// signature.
+fn stored_raw(store: &Store, id: i64) -> Result<Option<Vec<u8>>> {
+    Ok(store
+        .conn
+        .query_row(
+            "SELECT raw FROM message_security WHERE message_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// The original bytes of a message, when they are stored here.
+pub fn original_source(store: &Store, account_id: i64, id: i64) -> Result<Option<Vec<u8>>> {
+    match load_message(store, account_id, id)? {
+        Some(_) => stored_raw(store, id),
+        None => Err(crate::Error::Invalid("wiadomość nie istnieje".into())),
+    }
+}
+
 /// The stored message as an RFC 5322 `.eml` file (headers, text and HTML, stored attachments).
 pub fn message_eml(store: &Store, account_id: i64, id: i64) -> Result<Vec<u8>> {
     use lettre::message::{
@@ -755,16 +776,7 @@ pub fn message_eml(store: &Store, account_id: i64, id: i64) -> Result<Vec<u8>> {
     };
     let msg = load_message(store, account_id, id)?
         .ok_or_else(|| crate::Error::Invalid("wiadomość nie istnieje".into()))?;
-    // Signed or encrypted mail keeps its original bytes: rebuilding it would break the signature.
-    let raw: Option<Vec<u8>> = store
-        .conn
-        .query_row(
-            "SELECT raw FROM message_security WHERE message_id = ?1",
-            [id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(raw) = raw {
+    if let Some(raw) = stored_raw(store, id)? {
         return Ok(raw);
     }
     let invalid = |e: &dyn std::fmt::Display| crate::Error::Invalid(e.to_string());

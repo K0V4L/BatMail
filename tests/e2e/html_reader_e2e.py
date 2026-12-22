@@ -55,6 +55,10 @@ try:
             time.sleep(0.3)
         raise AssertionError("timeout: " + script)
 
+    def open_security():
+        js("document.querySelector('[data-menu=\"options\"]').click()")
+        js("[...document.querySelectorAll('.menu-pop [role=\"menuitem\"]')].find(b => b.textContent.includes('Bezpieczeństwo')).click()")
+
     js("localStorage.removeItem('batmail.images'); localStorage.removeItem('batmail.reader.format')")
     js("[...document.querySelectorAll('#msg-rows [data-id]')].find(r => r.textContent.includes('Nowości grudnia')).click()")
     wait("return document.querySelector('#reader-html iframe')?.contentDocument?.body?.textContent.includes('Rabat')")
@@ -117,7 +121,7 @@ try:
     # Encryption on: the file no longer starts with the SQLite header; mail still opens.
     assert header() == b"SQLite format 3\x00"
     js("window.confirm = () => true")
-    js("document.querySelector('[data-tab=\"sqlite\"]').click()")
+    open_security()
     wait("return document.querySelector('#enc-toggle').textContent.includes('Zaszyfruj')")
     assert "newsletter@sklep.example" in js("return document.querySelector('#img-trusted').textContent")
     js("document.querySelector('#enc-toggle').click()")
@@ -137,7 +141,7 @@ try:
     print("reopened encrypted database")
 
     # And off again.
-    js("document.querySelector('[data-tab=\"sqlite\"]').click()")
+    open_security()
     wait("return document.querySelector('#enc-toggle').textContent.includes('Wyłącz')")
     js("document.querySelector('#enc-toggle').click()")
     wait("return document.querySelector('#enc-state').textContent.includes('nie jest szyfrowana')", 30)

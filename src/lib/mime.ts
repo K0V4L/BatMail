@@ -1,4 +1,4 @@
-// Illustrative MIME preview. Actual outgoing MIME is built by the Rust SMTP backend.
+// Message source for the browser preview. Outgoing mail is built by the Rust SMTP backend.
 
 /** RFC 2047 encoded-word for non-ASCII header text. */
 export function encodeHeaderWord(value: string): string {
@@ -13,13 +13,6 @@ export function formatAddress(name: string, email: string): string {
   if (!name) return `<${email}>`;
   const display = /^[\x20-\x7e]*$/.test(name) ? `"${name.replace(/(["\\])/g, "\\$1")}"` : encodeHeaderWord(name);
   return `${display} <${email}>`;
-}
-
-export function toBase64Url(str: string): string {
-  const bytes = new TextEncoder().encode(str);
-  let bin = "";
-  bytes.forEach((b) => (bin += String.fromCharCode(b)));
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 function randomToken(len = 16): string {

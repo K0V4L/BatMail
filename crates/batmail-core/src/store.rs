@@ -284,6 +284,16 @@ pub struct AttachmentSource {
     pub gm_msgid: u64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct WaitingDelivery {
+    pub id: i64,
+    pub subject: String,
+    /// Everyone who gets it, Bcc included.
+    pub to: Vec<String>,
+    pub status: String,
+    pub error: String,
+}
+
 pub struct OutboxRecord {
     pub id: i64,
     pub kind: String,
@@ -358,6 +368,35 @@ mod outbox_delivery_tests {
         assert!(store.claim_delivery(a, rejected).unwrap());
         store.finish_delivery(a, rejected, "sent", "").unwrap();
         assert!(store.retry_rejected_delivery(a, rejected).is_err());
+    }
+
+    #[test]
+    fn the_outbox_lists_what_was_not_sent_and_lets_it_be_removed() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.ensure_account("a@example.org", "").unwrap();
+        let b = store.ensure_account("b@example.org", "").unwrap();
+        let payload = r#"{"from":"a@example.org","to":["x@y.pl","z@y.pl"],"bcc":["z@y.pl","u@y.pl"],"subject":"Oferta","mime_base64":"QQ=="}"#;
+        let id = store.queue_delivery(a, payload).unwrap();
+        let sent = store.queue_delivery(a, "{}").unwrap();
+        assert!(store.claim_delivery(a, sent).unwrap());
+        store.finish_delivery(a, sent, "sent", "").unwrap();
+        store.queue_outbox(a, "send_message", "{}").unwrap();
+
+        let waiting = store.waiting_deliveries(a).unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].subject, "Oferta");
+        assert_eq!(waiting[0].to, ["x@y.pl", "z@y.pl", "u@y.pl"]);
+        assert!(store.waiting_deliveries(b).unwrap().is_empty());
+
+        // While it is being sent it cannot be removed; after a crash the result is unknown.
+        assert!(store.claim_delivery(a, id).unwrap());
+        assert!(store.delete_delivery(a, id).is_err());
+        assert_eq!(store.settle_interrupted_deliveries().unwrap(), 1);
+        assert_eq!(store.waiting_deliveries(a).unwrap()[0].status, "uncertain");
+        assert!(store.delete_delivery(b, id).is_err());
+        assert!(store.delete_delivery(a, sent).is_err());
+        store.delete_delivery(a, id).unwrap();
+        assert!(store.waiting_deliveries(a).unwrap().is_empty());
     }
 
     #[test]
@@ -1515,6 +1554,64 @@ impl Store {
             ));
         }
         Ok(())
+    }
+
+    /// Messages in the outbox: everything not known to be sent, oldest first. The message itself
+    /// stays in the database, so the list is cheap however big the attachments are.
+    pub fn waiting_deliveries(&self, account_id: i64) -> Result<Vec<WaitingDelivery>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, payload_json ->> '$.subject', payload_json -> '$.to', payload_json -> '$.bcc',
+                    status, last_error
+             FROM outbox_mutations
+             WHERE account_id = ?1 AND kind = 'smtp_send' AND status <> 'sent' ORDER BY id",
+        )?;
+        let list = |json: Option<String>| -> Vec<String> {
+            json.and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_default()
+        };
+        let rows = stmt
+            .query_map([account_id], |r| {
+                let mut to = list(r.get(2)?);
+                for bcc in list(r.get(3)?) {
+                    if !to.contains(&bcc) {
+                        to.push(bcc);
+                    }
+                }
+                Ok(WaitingDelivery {
+                    id: r.get(0)?,
+                    subject: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    to,
+                    status: r.get(4)?,
+                    error: r.get(5)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Takes a message out of the outbox for good. One being sent right now has to finish first.
+    pub fn delete_delivery(&self, account_id: i64, id: i64) -> Result<()> {
+        if self.conn.execute(
+            "DELETE FROM outbox_mutations WHERE id = ?1 AND account_id = ?2 AND kind = 'smtp_send'
+             AND status IN ('pending', 'failed', 'uncertain')",
+            params![id, account_id],
+        )? != 1
+        {
+            return Err(crate::Error::Invalid(
+                "tej wiadomości nie można teraz usunąć z kolejki".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// At start nothing can be in the middle of sending: what the app left that way when it was
+    /// closed has an unknown result.
+    pub fn settle_interrupted_deliveries(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE outbox_mutations SET status = 'uncertain'
+             WHERE kind = 'smtp_send' AND status = 'sending'",
+            [],
+        )?)
     }
 
     pub fn delivery_states(&self, account_id: i64) -> Result<Vec<OutboxRecord>> {

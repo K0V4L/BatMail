@@ -98,7 +98,17 @@ export interface StoredMessage {
   seen: boolean;
   starred: boolean;
 }
-export interface OutboxEntry { id: number; kind: string; payload: unknown; status: string; error: string }
+/** A message not (known to be) sent; `to` holds everyone who gets it. */
+export interface OutboxEntry { id: number; subject: string; to: string[]; status: "pending" | "sending" | "failed" | "uncertain"; error: string }
+export interface MessageSource {
+  text: string;
+  /** False: rebuilt from the local copy, because the original could not be read. */
+  original: boolean;
+  /** Why the server did not give the original. */
+  reason: string;
+  size: number;
+  truncated: boolean;
+}
 export interface SendDraft {
   from_name: string; from_email: string; to: string[]; cc: string[];
   /** Hidden recipients: on the envelope only, never in the headers. */

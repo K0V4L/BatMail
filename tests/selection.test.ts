@@ -35,6 +35,7 @@ describe("selecting messages", () => {
 describe("shortcuts", () => {
   it("takes the keys of The Bat! and of macOS", () => {
     expect(shortcutFor(key("F2"))).toBe("getMail");
+    expect(shortcutFor(key("F9"))).toBe("source");
     expect(shortcutFor(key("F2", { shiftKey: true }))).toBe("sendQueued");
     expect(shortcutFor(key("F5", { ctrlKey: true, shiftKey: true }))).toBe("replyAll");
     expect(shortcutFor(key("R", { metaKey: true, shiftKey: true }))).toBe("replyAll");

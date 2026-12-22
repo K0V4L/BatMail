@@ -10,3 +10,16 @@ it("sorts, filters and limits the list before returning it", async () => {
   const subjects = (await list({ sort: "subject", desc: false, only: "all", limit: 100 })).map((r) => r.subject.toLowerCase());
   expect(subjects).toEqual([...subjects].sort());
 });
+
+it("keeps unsent messages in the outbox until they are removed", async () => {
+  const [first, ...rest] = await mockBackend.outbox();
+  await mockBackend.deleteQueued(first.id);
+  expect(await mockBackend.outbox()).toEqual(rest);
+});
+
+it("shows the source of a message", async () => {
+  const [row] = await mockBackend.listMessages("INBOX", "", { sort: "date", desc: true, only: "all", limit: 1 });
+  const source = await mockBackend.messageSource(row.id);
+  expect(source.text).toMatch(/^From: /m);
+  expect(source.original).toBe(false);
+});

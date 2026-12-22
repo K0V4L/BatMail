@@ -1,7 +1,6 @@
 import "./styles.css";
 import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
-import { withSignature } from "./lib/compose";
 import { BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
 import { listen } from "@tauri-apps/api/event";
 import { cidOf, renderMessageHtml } from "./lib/html-message";
@@ -29,7 +28,6 @@ import { renamedLabel, renameInConfig } from "./lib/folders";
 import { INTERVALS, Scheduler, checkInterval, setCheckInterval, singleFlight } from "./mailcheck";
 import { showAbout } from "./about";
 import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./updates";
-import { buildMime, toBase64Url } from "./lib/mime";
 import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files";
 import { MAX_TEXT_PREVIEW_BYTES, attachmentIcon, blobType, blockedRemoteCount, decodeText, htmlPreviewDocument, previewKind } from "./lib/attachment-preview";
 import { canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "./lib/send-composition";
@@ -39,11 +37,11 @@ import { decodeFile, DraftKeeper, draftMatches, newSession, withoutSignature, ty
 import { splitRecipients } from "./lib/signatures";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
-  AccountInfo, Approved, AttachmentInfo, AttachmentList, DeliveryResult, EventReport, FilterCategory, QuickTemplate,
+  AccountInfo, Approved, AttachmentInfo, AttachmentList, DeliveryResult, OutboxEntry, EventReport, FilterCategory, QuickTemplate,
   ComposeAction, Contact, ContactDetails, ContactFormat, ContactGroup, ContactInput, ExportScope, FilterDef, MessageFormat, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage,
 } from "./lib/types";
 
-type Tab = "mail" | "contacts" | "keys" | "rules" | "mime" | "sqlite" | "accounts";
+type Tab = "mail" | "contacts" | "keys" | "rules" | "accounts" | "security";
 type SortKey = "from" | "subject" | "date";
 
 initTheme();
@@ -77,13 +75,14 @@ const state = {
   action: "compose" as ComposeAction,
   /** Message the composer replies to / forwards. */
   parent: null as StoredMessage | null,
-  mimeMode: "raw" as "raw" | "b64",
   resolved: null as ResolvedSignature | null,
   /** Caret position (code points) requested by %Cursor for the next composer opening. */
   pendingCursor: null as number | null,
   composeAttachments: [] as File[],
   /** Local drafts shown at the top of the Drafts folder. */
   drafts: [] as StoredDraft[],
+  /** Messages waiting in the outbox, shown in its folder. */
+  outbox: [] as OutboxEntry[],
   readerAttachments: null as AttachmentList | null,
   readerAttachmentError: "",
   /** Attachment highlighted in the bar (and shown in the preview, if it can be). */
@@ -103,12 +102,14 @@ const emailOnly = (addr: string) => (addr.match(/<([^>]+)>/)?.[1] ?? addr).trim(
 const allRecipients = () => ["comp-to", "comp-cc", "comp-bcc"].flatMap((id) => splitRecipients(input(id).value));
 
 const SYSTEM_LABELS = new Set(["ALL", "INBOX", "SENT", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "DRAFT", "SPAM", "TRASH"]);
-const labelName = (l: string) => (SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
+/** Messages not sent yet; no server folder can have this name. */
+const OUTBOX = "\\Outbox";
+const labelName = (l: string) => (l === OUTBOX ? t("folder.OUTBOX") : SYSTEM_LABELS.has(l) ? t(`folder.${l}` as Key) : l);
 /** System folders first, user labels after, like the folder tree of The Bat!. */
-const LABEL_ORDER = ["INBOX", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "ALL", "DRAFT", "SENT"];
+const LABEL_ORDER = ["INBOX", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", "ALL", "DRAFT", OUTBOX, "SENT"];
 /** Always shown, after every other folder: local Trash ("Delete locally") and the server's Trash. */
 const TRASH = "TRASH";
-const VIRTUAL = new Set(["ALL", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS"]);
+const VIRTUAL = new Set(["ALL", "STARRED", "UNREAD", "PARKED", "ATTACHMENTS", OUTBOX]);
 
 /** Time today, otherwise the date. */
 function formatDate(ts: number): string {
@@ -146,7 +147,6 @@ async function updateComposerPreview(): Promise<void> {
     badge.textContent = t("comp.error", { e: String(e) });
     $("comp-sig-preview").textContent = "";
   }
-  if (state.activeTab === "mime") renderMimeInspector();
 }
 
 function setAction(act: ComposeAction): void {
@@ -203,6 +203,25 @@ function capturePayload(): DraftPayload {
     parent: p && { id: p.id, rfc_message_id: p.rfc_message_id, references: p.references },
     security: composerSecurity(), files: state.composeAttachments.length,
   };
+}
+
+async function outboxChanged(): Promise<void> {
+  await Promise.all([renderFolders(), state.activeLabel === OUTBOX ? refreshList() : undefined]);
+}
+
+async function retryQueued(id: number, button: HTMLButtonElement): Promise<void> {
+  button.disabled = true;
+  try {
+    const r = await gmail.retry(id);
+    mailStatus(deliveryStatus(r), r.status !== "sent");
+  } catch (e) { mailStatus(errorText(e), true); }
+  await outboxChanged();
+}
+
+async function deleteQueued(id: number): Promise<void> {
+  if (!window.confirm(t("ob.deleteConfirm"))) return;
+  try { await backend.deleteQueued(id); } catch (e) { mailStatus(errorText(e), true); }
+  await outboxChanged();
 }
 
 async function draftsChanged(): Promise<void> {
@@ -488,37 +507,6 @@ async function startForward(): Promise<void> {
   await applyTemplate("forward", parent);
 }
 
-/** Plain and HTML bodies of the message being composed, with the signature placed by rule or `%Signature`. */
-function composedBodies(usePlaceholder = true): { text: string; html: string } {
-  const res = state.resolved;
-  const body = usePlaceholder ? input("comp-body").value.trim() || t("comp.body.placeholder") : input("comp-body").value;
-  if (!res) return { text: body.split(SIGNATURE_MARKER).join(""), html: html`<div>${body}</div>`.value.replace(/\n/g, "<br>") };
-  return withSignature(body, res.text, res.html, res.signature_id, res.placement);
-}
-
-function currentMime(): string {
-  const alias = config.aliases[input("comp-from").value];
-  const isReply = state.action === "reply" || state.action === "reply_all";
-  const parent = isReply ? state.parent : null;
-  const { text, html: bodyHtml } = composedBodies();
-  return buildMime({
-    fromName: alias?.name ?? "",
-    fromEmail: alias?.email ?? "nieznany@localhost",
-    to: input("comp-to").value.trim() || (input("comp-bcc").value.trim() ? alias?.email ?? "" : "odbiorca@example.com"),
-    cc: input("comp-cc").value.trim() || undefined,
-    subject: input("comp-subject").value.trim() || t("comp.noSubject"),
-    bodyText: text,
-    bodyHtml,
-    inReplyTo: parent?.rfc_message_id,
-    references: parent ? [...parent.references, parent.rfc_message_id] : undefined,
-  });
-}
-
-function renderMimeInspector(): void {
-  const raw = currentMime();
-  $("mime-output").textContent = state.mimeMode === "raw" ? raw : toBase64Url(raw);
-}
-
 function deliveryStatus(result: DeliveryResult): string {
   const key = result.status === "sent" ? "comp.sent" : result.status === "pending" ? "comp.pending"
     : result.status === "failed" ? "comp.failed" : "comp.uncertain";
@@ -571,6 +559,7 @@ async function sendMessage(): Promise<void> {
     $("comp-status").textContent = t("comp.error", { e: message });
   } finally {
     button.disabled = false;
+    void outboxChanged();
   }
 }
 
@@ -625,7 +614,11 @@ async function renderFolders(): Promise<void> {
   const all: LabelInfo[] = [...LABEL_ORDER, TRASH].filter((l) => !known.has(l)).map((label) => ({ label, total: 0, unread: 0 })).concat(sorted)
     .sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, locale()));
   const local = (await backend.listDrafts()).length;
-  for (const l of all) if (l.label === DRAFTS) l.total += local;
+  const queued = (await backend.outbox()).length;
+  for (const l of all) {
+    if (l.label === DRAFTS) l.total += local;
+    if (l.label === OUTBOX) l.total = queued;
+  }
   folderList = all.map((l) => l.label);
   const sum = all.reduce((t, l) => ({ unread: t.unread + (l.label === "INBOX" ? l.unread : 0), total: t.total + (l.label === "INBOX" ? l.total : 0) }), { unread: 0, total: 0 });
   const accounts = await backend.listAccounts();
@@ -687,11 +680,26 @@ const draftCard = ({ id, payload: p, updated_ts }: StoredDraft): string => html`
     </div>
   </div>`.value;
 
+const outboxCard = ({ id, subject, to, status, error }: OutboxEntry): string => html`
+  <div data-outbox="${id}" class="mail-card border-l-4 ${status === "pending" ? "border-l-sky-500" : status === "sending" ? "border-l-transparent" : "border-l-red-500"} flex gap-2 px-2 py-2">
+    <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
+      ${status === "sending" ? "" : html`<button data-delete-queued="${id}" aria-label="${t("ob.delete")}" title="${t("ob.delete")}" class="row-trash leading-none">${TRASH_SVG}</button>`}
+    </div>
+    <div class="min-w-0 flex-1 text-xs">
+      <div class="truncate text-slate-800">${to.join(", ")}</div>
+      <div class="truncate text-slate-700">${subject || t("comp.noSubject")}</div>
+      <div class="text-slate-500">${t(`ob.${status}` as Key)}${error ? ` ${error}` : ""}</div>
+      ${status === "pending" || status === "failed" ? html`<button data-retry="${id}" class="mt-1 underline text-sky-500 disabled:opacity-40">${t("ob.retry")}</button>` : ""}
+    </div>
+  </div>`.value;
+
 function renderTable(): void {
   const rows = visibleRows();
   document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.filter === state.filter)));
   const drafts = shownDrafts();
-  $("msg-rows").innerHTML = drafts.map(draftCard).join("") + (rows.length
+  if (state.activeLabel === OUTBOX) {
+    $("msg-rows").innerHTML = state.outbox.map(outboxCard).join("") || html`<div class="p-6 text-center text-slate-400 text-xs">${t("ob.empty")}</div>`.value;
+  } else $("msg-rows").innerHTML = drafts.map(draftCard).join("") + (rows.length
     ? rows.map((r) => html`
       <div data-id="${r.id}" draggable="true" class="mail-card border-l-4 border-l-transparent cursor-pointer flex gap-2 px-2 py-2 ${state.selection.has(r.id) ? "selected " : ""}${COLOR_ROW[r.color ?? ""] ?? ""}">
         <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
@@ -734,7 +742,11 @@ async function refreshList(): Promise<void> {
   const limit = listLimit;
   // One more than shown tells whether there is anything further.
   const view = { sort: state.sort.key, desc: state.sort.dir === "desc", only, limit: limit + 1 };
-  const [rows, drafts] = await Promise.all([backend.listMessages(label, input("search-input").value, view), label === DRAFTS ? backend.listDrafts() : []]);
+  const [rows, drafts, outbox] = await Promise.all([
+    label === OUTBOX ? [] : backend.listMessages(label, input("search-input").value, view),
+    label === DRAFTS ? backend.listDrafts() : [],
+    label === OUTBOX ? backend.outbox() : [],
+  ]);
   if (seq !== listSeq) return; // a newer request shows its own answer
   listMore = rows.length > limit;
   rows.splice(limit);
@@ -745,6 +757,7 @@ async function refreshList(): Promise<void> {
   }
   state.rows = rows;
   state.drafts = drafts;
+  state.outbox = outbox;
   const shown = new Set(rows.map((r) => r.id));
   if (state.selectedId !== null && !shown.has(state.selectedId)) clearSelection();
   for (const id of state.selection) if (!shown.has(id)) state.selection.delete(id);
@@ -824,7 +837,7 @@ function setImagePolicy(next: ImagePolicy): void {
   imagePolicy = next;
   savePolicy(localStorage, next);
   if (state.current) renderReaderBody(state.current);
-  if (state.activeTab === "sqlite") renderSecurity();
+  if (state.activeTab === "security") renderSecurity();
 }
 
 const imagesAllowed = (m: StoredMessage) => !!trustFor(imagePolicy, m.from_email) || allowedMessages.has(m.id);
@@ -1418,16 +1431,15 @@ async function selectLabel(label: string): Promise<void> {
 
 function switchTab(tab: Tab): void {
   state.activeTab = tab;
-  (["mail", "contacts", "keys", "rules", "mime", "sqlite", "accounts"] as Tab[]).forEach((id) => $(`view-${id}`).classList.toggle("hidden", id !== tab));
+  (["mail", "contacts", "keys", "rules", "accounts", "security"] as Tab[]).forEach((id) => $(`view-${id}`).classList.toggle("hidden", id !== tab));
   document.querySelectorAll<HTMLElement>(".tab-btn").forEach((btn) => {
     btn.className = btn.dataset.tab === tab
       ? "tab-btn px-3 py-1 rounded-md bg-slate-300 text-slate-900"
       : "tab-btn px-3 py-1 rounded-md text-slate-600 hover:text-slate-900";
   });
-  if (tab === "mime") renderMimeInspector();
   if (tab === "contacts") void renderContacts();
   if (tab === "keys") void renderKeys();
-  if (tab === "sqlite") void renderSqlite();
+  if (tab === "security") renderSecurity();
   if (tab === "accounts") void renderAccounts();
   if (tab === "rules") {
     $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
@@ -1435,7 +1447,7 @@ function switchTab(tab: Tab): void {
   }
 }
 
-/** Security section of the database tab: encryption on disk and trusted image senders. */
+/** Options > Security: encryption on disk and trusted image senders. */
 function renderSecurity(): void {
   input("img-always").checked = imagePolicy.always;
   const entries = [...imagePolicy.senders.map((v) => ["sender", v] as const), ...imagePolicy.domains.map((v) => ["domain", v] as const)];
@@ -1479,32 +1491,6 @@ $("enc-toggle").addEventListener("click", async () => {
     btn.disabled = false;
   }
 });
-
-async function renderSqlite(): Promise<void> {
-  renderSecurity();
-  const rows = await backend.outbox();
-  const describe = (payload: unknown): string => {
-    if (typeof payload !== "object" || payload === null) return "";
-    const subject = "subject" in payload && typeof payload.subject === "string" ? payload.subject : "";
-    const to = "to" in payload && Array.isArray(payload.to) && payload.to.every((x: unknown) => typeof x === "string")
-      ? payload.to.join(", ") : "";
-    return [subject, to].filter(Boolean).join(" · ");
-  };
-  $("sqlite-tables").innerHTML = html`
-    <div class="bg-white border border-slate-200 rounded-lg overflow-hidden">
-      <div class="px-3 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
-        <span class="mono text-xs font-semibold text-slate-800">outbox_mutations</span>
-        <span class="text-[11px] text-slate-500">${t("sql.records", { n: rows.length })}</span>
-      </div>
-      <div class="p-3 text-xs">
-        ${rows.map((row) => html`<div class="mb-2">#${row.id} · ${describe(row.payload)} · ${row.status} ${row.error}
-          ${row.kind === "smtp_send" && ["pending", "failed"].includes(row.status)
-            ? html`<button data-retry="${row.id}" class="underline">${t("sql.retry")}</button>` : ""}
-        </div>`)}
-        <p>${t("sql.uncertain")}</p>
-      </div>
-    </div>`.value;
-}
 
 /** Points the sidebar identity and the composer's From at the account now shown. */
 async function followAccount(id: number): Promise<void> {
@@ -1721,6 +1707,10 @@ $("msg-rows").addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
     const removed = target.closest<HTMLElement>("[data-delete-draft]");
     if (removed) { await deleteDraft(Number(removed.dataset.deleteDraft)); return; }
+    const queued = target.closest<HTMLElement>("[data-delete-queued]");
+    if (queued) { await deleteQueued(Number(queued.dataset.deleteQueued)); return; }
+    const retry = target.closest<HTMLButtonElement>("[data-retry]");
+    if (retry) { await retryQueued(Number(retry.dataset.retry), retry); return; }
     const draft = target.closest<HTMLElement>("[data-draft]");
     if (draft) { await openDraft(Number(draft.dataset.draft)); return; }
     const star = target.closest<HTMLElement>("[data-star]");
@@ -1764,7 +1754,7 @@ document.querySelectorAll<HTMLElement>(".ftab").forEach((t) => t.addEventListene
 
 /** Sends again what is waiting in the outbox (⇧F2 in The Bat!). Refused or uncertain messages are left for the user to decide. */
 async function sendQueued(): Promise<void> {
-  const waiting = (await backend.outbox()).filter((r) => r.kind === "smtp_send" && r.status === "pending");
+  const waiting = (await backend.outbox()).filter((r) => r.status === "pending");
   if (!waiting.length) { mailStatus(t("q.none")); return; }
   let sent = 0;
   const errors: string[] = [];
@@ -1776,7 +1766,60 @@ async function sendQueued(): Promise<void> {
     } catch (e) { errors.push(errorText(e)); }
   }
   mailStatus([sent ? t("q.sent", { n: sent }) : "", errors.length ? t("q.failed", { e: [...new Set(errors)].join("; ") }) : ""].filter(Boolean).join(" "), errors.length > 0);
+  await outboxChanged();
 }
+
+/** Options > Advanced: signatures, rules, templates and filters as JSON. */
+function openAdvanced(): void {
+  switchTab("rules");
+  $<HTMLDetailsElement>("rules-advanced").open = true;
+  $("rules-advanced").scrollIntoView();
+  const editor = $<HTMLTextAreaElement>("rules-editor");
+  editor.focus();
+  editor.setSelectionRange(0, 0);
+  editor.scrollTop = 0;
+}
+
+// ---------- message source (F9) ----------
+
+let sourceSeq = 0;
+async function showSource(m: StoredMessage): Promise<void> {
+  const seq = ++sourceSeq;
+  const copy = $<HTMLButtonElement>("src-copy");
+  copy.disabled = true;
+  $("src-title").textContent = `${t("src.title")}: ${m.subject}`;
+  $("src-status").textContent = t("src.loading");
+  $("src-text").textContent = "";
+  $("src-dialog").classList.remove("hidden");
+  $("src-close").focus();
+  try {
+    const s = await backend.messageSource(m.id);
+    if (seq !== sourceSeq) return;
+    $("src-text").textContent = s.text;
+    $("src-status").textContent = [
+      t(s.original ? "src.original" : "src.rebuilt", { size: formatSize(s.size) }) + (s.reason ? ` ${s.reason}` : ""),
+      s.truncated ? t("src.truncated") : "",
+    ].filter(Boolean).join("\n");
+    copy.disabled = false;
+    $("src-text").focus();
+  } catch (e) {
+    if (seq === sourceSeq) $("src-status").textContent = errorText(e);
+  }
+}
+
+function closeSource(): void {
+  sourceSeq++;
+  $("src-dialog").classList.add("hidden");
+  $("src-text").textContent = "";
+}
+$("src-close").addEventListener("click", closeSource);
+$("src-copy").addEventListener("click", () => void navigator.clipboard.writeText($("src-text").textContent ?? ""));
+$("src-dialog").addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" && e.key !== "F9") return;
+  e.preventDefault();
+  e.stopPropagation();
+  closeSource();
+});
 
 async function runCommand(command: Command, shift: boolean): Promise<void> {
   switch (command) {
@@ -1789,6 +1832,7 @@ async function runCommand(command: Command, shift: boolean): Promise<void> {
     case "replyNoQuote": return startReply(false, "none");
     case "forward": return startForward();
     case "editAsNew": return state.current ? editAsNew(state.current) : undefined;
+    case "source": return state.current ? showSource(state.current) : undefined;
     case "search": switchTab("mail"); input("search-input").focus(); return;
     case "contacts": switchTab("contacts"); return;
     case "rules": switchTab("rules"); return;
@@ -1854,7 +1898,6 @@ $("btn-reply-all").addEventListener("click", () => void startReply(true));
 $("btn-forward").addEventListener("click", () => void startForward());
 $("btn-delete-server").addEventListener("click", () => void removeSelected(true));
 
-$("btn-inspect-mime").addEventListener("click", () => switchTab("mime"));
 $<HTMLInputElement>("comp-files").addEventListener("change", (event) => {
   const control = event.target as HTMLInputElement;
   const files = [...state.composeAttachments, ...Array.from(control.files ?? [])];
@@ -1936,9 +1979,6 @@ $("reader-attachments").addEventListener("contextmenu", (event) => {
 $("viewer-close").addEventListener("click", () => { closeAttachmentPreview(); renderReader(); });
 $("viewer-open").addEventListener("click", () => { if (state.selectedAttachment !== null) void openAttachment(state.selectedAttachment); });
 $("viewer-save").addEventListener("click", () => { if (state.selectedAttachment !== null) void saveAttachment(state.selectedAttachment); });
-$("btn-mime-raw").addEventListener("click", () => { state.mimeMode = "raw"; renderMimeInspector(); });
-$("btn-mime-b64").addEventListener("click", () => { state.mimeMode = "b64"; renderMimeInspector(); });
-$("btn-copy-mime").addEventListener("click", () => void navigator.clipboard.writeText($("mime-output").textContent ?? ""));
 
 $("btn-apply-rules").addEventListener("click", () => {
   const err = $("rules-error");
@@ -2463,22 +2503,26 @@ $("btn-run-filters").addEventListener("click", () => {
   })();
 });
 $("btn-send-msg").addEventListener("click", () => void sendMessage());
-$("sqlite-tables").addEventListener("click", (event) => {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-retry]");
-  if (!button) return;
-  button.disabled = true;
-  void (async () => {
-    try { alert(deliveryStatus(await gmail.retry(Number(button.dataset.retry)))); }
-    catch (e) { alert(String(e instanceof Error ? e.message : e)); }
-    finally { await renderSqlite(); }
-  })();
-});
-
 $("comp-status").title = t("comp.engine", { name: runtimeName() });
 renderIdentities();
 void dropDemoIdentitiesWithoutDemo()
   .then(() => Promise.all([renderFolders(), refreshList()]))
-  .then(async () => { await followAccount(await backend.activeAccount()); await updateComposerPreview(); });
+  .then(async () => { await followAccount(await backend.activeAccount()); await updateComposerPreview(); await firstStart(); });
+
+/** Without any account the app has nothing to show, so it starts with adding one. */
+async function firstStart(): Promise<void> {
+  if ((await backend.listAccounts()).length) return;
+  const v = await formDialog({
+    title: t("fs.title"),
+    note: t("fs.note"),
+    fields: [{ id: "kind", label: t("fs.kind"), type: "select", options: [["gmail", t("fs.gmail")], ["other", t("fs.other")]] }],
+    submit: t("fs.next"),
+  });
+  if (!v) return;
+  switchTab("accounts");
+  if (v.kind === "gmail") input("gm-client-id").focus();
+  else await openAccountWizard();
+}
 
 
 // ---------- menu bar ----------
@@ -2530,6 +2574,7 @@ mountMenus($("menubar"), {
     { label: t("dr.editAsNew"), disabled: !cur(), run: () => { const m = cur(); if (m) void editAsNew(m); } },
     { label: t("m.replySelection"), hint: "F4", disabled: !cur() || !readerSelection(), run: () => void startReply(false, "selection") },
     { label: t("m.replyNoQuote"), hint: "⇧F4", disabled: !cur(), run: () => void startReply(false, "none") },
+    { label: t("m.source"), hint: "F9", disabled: !cur(), run: () => { const m = cur(); if (m) void showSource(m); } },
     { sep: true, label: "" },
     { label: t("m.moveTo"), disabled: !state.selection.size || state.activeLabel === TRASH || !moveTargets().length, items: () => moveItems(selectedIds()) },
     spamItem(selectedIds()),
@@ -2571,8 +2616,6 @@ mountMenus($("menubar"), {
   tools: () => [
     { label: t("tab.contacts"), run: () => switchTab("contacts") },
     { label: t("tab.rules"), run: () => switchTab("rules") },
-    { label: t("tab.mime"), run: () => switchTab("mime") },
-    { label: t("m.sqlite"), run: () => switchTab("sqlite") },
     { sep: true, label: "" },
     ...exportAllItems(),
     { label: t("m.contactsImport"), run: () => { switchTab("contacts"); $("btn-contacts-import").click(); } },
@@ -2607,6 +2650,9 @@ mountMenus($("menubar"), {
     { label: t("tab.mail"), run: () => switchTab("mail") },
   ],
   options: () => [
+    { label: t("m.security"), run: () => switchTab("security") },
+    { label: t("m.advanced"), run: () => openAdvanced() },
+    { sep: true, label: "" },
     ...LANGS.map((l): MenuItem => ({ label: t("m.language", { name: LANG_NAMES[l] }), hint: lang() === l ? "✓" : "", run: () => setLang(l) })),
   ],
   help: () => [
@@ -3061,7 +3107,7 @@ onLangChange(() => {
   renderReader();
   renderFilterList();
   if (state.activeTab === "contacts") void renderContacts();
-  if (state.activeTab === "sqlite") void renderSqlite();
+  if (state.activeTab === "security") renderSecurity();
   if (state.activeTab === "accounts") void renderAccounts();
   renderIntervalSelect();
   if (editingContact !== null) $("contact-form-title").textContent = t("ct.formEdit");

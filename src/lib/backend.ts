@@ -8,7 +8,7 @@ import { expandTemplateLocal, type Expanded, type MacroContext } from "./templat
 import type { AccountSync, MailAccount, MailAccountView, Preset, TestResult } from "./accounts";
 import type {
   ListView, Approved, EventReport, FilterCategory, FolderMode,
-  AccountInfo, AttachmentList, ServerDelete, ComposeContext, Contact, ContactFormat, ContactGroup, ContactImportReport, ContactInput, DeliveryResult, ExportScope, Exported, MessageFormat, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, ResolvedSignature, SignatureConfig, StoredMessage,
+  AccountInfo, AttachmentList, ServerDelete, ComposeContext, Contact, ContactFormat, ContactGroup, ContactImportReport, ContactInput, DeliveryResult, ExportScope, Exported, MessageFormat, SendDraft, GmailStatus, SyncSummary, FilterReport, ImportReport, LabelInfo, SavedContact, MessageRow, OutboxEntry, MessageSource, ResolvedSignature, SignatureConfig, StoredMessage,
 } from "./types";
 
 export interface Backend {
@@ -53,8 +53,11 @@ export interface Backend {
   saveDraft(id: number | null, payload: DraftPayload, files: EncodedFile[] | null): Promise<number>;
   draftFiles(id: number): Promise<EncodedFile[]>;
   deleteDraft(id: number): Promise<void>;
-  queueSend(payloadJson: string): Promise<number>;
   outbox(): Promise<OutboxEntry[]>;
+  /** Takes a message out of the outbox for good. */
+  deleteQueued(id: number): Promise<void>;
+  /** The message as it came (read from the server again when it is not stored here). */
+  messageSource(id: number): Promise<MessageSource>;
   runFilters(filters: unknown[]): Promise<FilterReport>;
   importMail(data: Uint8Array, label: string): Promise<ImportReport>;
   suggestContacts(prefix: string, exclude: string[]): Promise<Contact[]>;
@@ -99,7 +102,8 @@ const tauriBackend: Backend = {
   renameFolder: (label, name) => invoke("folder_rename", { label, name }),
   deleteFolder: (label) => invoke("folder_delete", { label }),
   folderMode: () => invoke("folder_mode"),
-  queueSend: (payloadJson) => invoke("queue_send", { payloadJson }),
+  deleteQueued: (id) => invoke("delete_queued", { id }),
+  messageSource: (id) => invoke("message_source", { id }),
   listDrafts: async () => (await invoke<Parameters<typeof parseDraft>[0][]>("list_drafts")).map(parseDraft),
   saveDraft: (id, payload, files) => invoke("save_draft", { id, payloadJson: JSON.stringify(payload), filesJson: files && JSON.stringify(files) }),
   draftFiles: async (id) => JSON.parse(await invoke<string>("draft_files", { id })) as EncodedFile[],

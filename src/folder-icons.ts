@@ -4,6 +4,7 @@ import { SafeHtml } from "./lib/html";
 const SHAPES: Record<string, string> = {
   INBOX: '<path d="M3 13l3-8h12l3 8v6H3z"/><path d="M3 13h5l1.5 3h5L16 13h5"/>',
   SENT: '<path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4z"/>',
+  "\\Outbox": '<path d="M3 13l3-8h12l3 8v6H3z"/><path d="M12 17V9"/><path d="M8.5 12L12 8.5l3.5 3.5"/>',
   STARRED: '<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/>',
   UNREAD: '<path d="M3 5h18v14H3z"/><path d="M3 6l9 7 9-7"/>',
   ALL: '<path d="M4 4h16v5H4z"/><path d="M5 9v11h14V9"/><path d="M10 13h4"/>',
