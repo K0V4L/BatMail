@@ -28,6 +28,15 @@ impl Secrets {
             .unwrap_or_default()
     }
 
+    pub fn forget_all(&self) {
+        if let Ok(mut m) = self.passphrases.lock() {
+            m.clear();
+        }
+        if let Ok(mut p) = self.pending_import.lock() {
+            *p = None;
+        }
+    }
+
     /// Forgets the passphrases entered for one operation only.
     pub fn used(&self) {
         if let Ok(mut m) = self.passphrases.lock() {

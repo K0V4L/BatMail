@@ -20,6 +20,8 @@ export interface MailAccount {
   username: string;
   /** Protocol of the incoming server (`imap_host`/`imap_port` hold its address). */
   incoming: Incoming;
+  /** POP3: larger messages (MB) wait on the server for the dispatcher; 0 is no limit. */
+  max_mb: number;
 }
 export interface MailAccountView extends MailAccount { has_password: boolean }
 export interface Preset {
@@ -36,6 +38,8 @@ export interface AccountSync {
   pushed: number;
   /** Local copies removed because the message was deleted on the server. */
   removed: number;
+  /** New messages over the size limit, left on the server. */
+  too_big?: number;
   error: string;
 }
 

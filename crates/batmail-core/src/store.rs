@@ -180,7 +180,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 18;
+pub(crate) const SCHEMA_VERSION: i64 = 19;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -848,6 +848,8 @@ impl Store {
             )?;
         }
         conn.execute_batch(crate::schedule::SCHEMA)?;
+        // v19: SmartBat notes.
+        conn.execute_batch(crate::notes::SCHEMA)?;
         // v17: headers for filters. Mail stored earlier has none.
         let has_headers = conn
             .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'headers'")?

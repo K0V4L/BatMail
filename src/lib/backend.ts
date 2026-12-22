@@ -1,3 +1,5 @@
+import type { DispatcherApi } from "../dispatcher";
+import type { Note, NotesApi } from "../notes";
 import type { Finder } from "./finder";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { mockBackend, scheduleMock } from "./mock-db";
@@ -231,6 +233,41 @@ export const maintenance = {
   duplicates: (): Promise<number> => invoke("maintenance_duplicates"),
   /** Local copies of attachments from before `before`; without `run` only counts them. */
   attachments: (before: number, minBytes: number, run: boolean): Promise<Freed> => invoke("maintenance_attachments", { before, minBytes, run }),
+};
+
+/** Application password (app only); see src-tauri/src/applock.rs. */
+export const appLock = {
+  available: isTauri,
+  status: (): Promise<{ locked: boolean; has_password: boolean }> => invoke("app_lock_status"),
+  unlock: (password: string): Promise<void> => invoke("app_unlock", { password }),
+  /** Forgotten password: the locked database is put aside; resolves to its new path. */
+  startOver: (): Promise<string> => invoke("app_start_over"),
+  lock: (): Promise<void> => invoke("app_lock"),
+  set: (current: string, password: string): Promise<void> => invoke("app_password_set", { current, password }),
+  remove: (password: string): Promise<void> => invoke("app_password_remove", { password }),
+};
+
+export const dispatcher: DispatcherApi = {
+  list: (email) => invoke("pop3_list", { email }),
+  peek: (email, uidl) => invoke("pop3_peek", { email, uidl }),
+  dispatch: (email, orders) => invoke("pop3_dispatch", { email, orders }),
+};
+
+const mockNotes: Note[] = [];
+export const notes: NotesApi = isTauri() ? {
+  list: () => invoke("list_notes"),
+  save: (id, body) => invoke("save_note", { id, body }),
+  remove: (id) => invoke("delete_note", { id }),
+} : {
+  list: async () => structuredClone(mockNotes),
+  save: async (id, body) => {
+    const updated_ts = Math.floor(Date.now() / 1000), old = mockNotes.find((n) => n.id === id);
+    if (old) return Object.assign(old, { body, updated_ts }).id;
+    const fresh = Math.max(0, ...mockNotes.map((n) => n.id)) + 1;
+    mockNotes.unshift({ id: fresh, body, updated_ts });
+    return fresh;
+  },
+  remove: async (id) => { const i = mockNotes.findIndex((n) => n.id === id); if (i >= 0) mockNotes.splice(i, 1); },
 };
 
 export const autoBackup = {

@@ -10,7 +10,12 @@ use crate::{
     sync::header_thread_id,
     Error, Result,
 };
-use std::io::{Read, Write};
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+};
 
 fn err(msg: impl Into<String>) -> Error {
     Error::Server(msg.into())
@@ -38,6 +43,15 @@ fn read_line_from<S: Read>(stream: &mut S) -> Result<Vec<u8>> {
     }
     line.truncate(line.len() - 2);
     Ok(line)
+}
+
+fn joined(lines: Vec<Vec<u8>>) -> Vec<u8> {
+    let mut raw = Vec::new();
+    for line in lines {
+        raw.extend_from_slice(&line);
+        raw.extend_from_slice(b"\r\n");
+    }
+    raw
 }
 
 fn status(line: &[u8], what: &str) -> Result<String> {
@@ -78,6 +92,10 @@ impl<S: Read + Write> Pop3Client<S> {
     /// Multi-line command: lines up to the lone `.`, with dot-stuffing removed.
     fn multi(&mut self, cmd: &str) -> Result<Vec<Vec<u8>>> {
         self.simple(cmd)?;
+        self.body()
+    }
+
+    fn body(&mut self) -> Result<Vec<Vec<u8>>> {
         let mut lines = Vec::new();
         let mut size = 0usize;
         loop {
@@ -124,12 +142,33 @@ impl<S: Read + Write> Pop3Client<S> {
 
     /// Whole message. RETR does not change anything on the server.
     pub fn retr(&mut self, n: u32) -> Result<Vec<u8>> {
-        let mut raw = Vec::new();
-        for line in self.multi(&format!("RETR {n}"))? {
-            raw.extend_from_slice(&line);
-            raw.extend_from_slice(b"\r\n");
+        Ok(joined(self.multi(&format!("RETR {n}"))?))
+    }
+
+    /// `(message number, size in bytes)` of every message.
+    pub fn list(&mut self) -> Result<Vec<(u32, u64)>> {
+        self.multi("LIST")?
+            .iter()
+            .map(|line| {
+                let text = String::from_utf8_lossy(line);
+                let mut w = text.split_ascii_whitespace().map(str::parse::<u64>);
+                match (w.next(), w.next()) {
+                    (Some(Ok(n)), Some(Ok(size))) if n <= u32::MAX as u64 => Ok((n as u32, size)),
+                    _ => Err(err("malformed LIST response")),
+                }
+            })
+            .collect()
+    }
+
+    /// The header and the first `lines` lines of the body. `None` when the server lacks `TOP`
+    /// (it is optional in RFC 1939).
+    pub fn top(&mut self, n: u32, lines: u32) -> Result<Option<Vec<u8>>> {
+        self.send(&format!("TOP {n} {lines}"))?;
+        let first = read_line_from(&mut self.stream)?;
+        if status(&first, "TOP").is_err() {
+            return Ok(None);
         }
-        Ok(raw)
+        Ok(Some(joined(self.body()?)))
     }
 
     /// Marks a message for deletion; the server deletes it at `QUIT`.
@@ -189,14 +228,43 @@ pub struct Pop3Report {
     pub skipped_unparsable: u32,
     /// Messages deleted from the server at the user's request.
     pub deleted: u32,
+    /// New messages over the size limit, left for the dispatcher.
+    pub too_big: u32,
+}
+
+/// Stores one downloaded message: `Some(true)` when it is new here, `None` when it cannot be
+/// read as mail.
+fn store_message(
+    store: &mut Store,
+    account_id: i64,
+    folder_id: i64,
+    uidl: &str,
+    raw: &[u8],
+) -> Result<Option<bool>> {
+    let gm_msgid = pop3_msgid(uidl);
+    let Ok(parsed) = parse_message(raw) else {
+        return Ok(None);
+    };
+    let meta = GmailMeta {
+        uid: 0,
+        gm_msgid,
+        gm_thrid: header_thread_id(&parsed, gm_msgid),
+        labels: vec!["INBOX".into()],
+        seen: false,
+        starred: false,
+    };
+    let done = store.upsert_message(account_id, folder_id, &meta, &parsed)?;
+    Ok(Some(matches!(done, Upserted::Inserted(_))))
 }
 
 /// One POP3 session: carries out deletions the user asked for, downloads new messages (left on
-/// the server) and quits. Deletions count only after the server accepted `QUIT`.
+/// the server) and quits. Deletions count only after the server accepted `QUIT`. New messages
+/// over `max_bytes` stay on the server only, for the dispatcher.
 pub fn sync_pop3<S: Read + Write>(
     store: &mut Store,
     client: &mut Pop3Client<S>,
     account_id: i64,
+    max_bytes: Option<u64>,
 ) -> Result<Pop3Report> {
     let folder_id = store.ensure_folder(account_id, POP3_FOLDER)?;
     let mut report = Pop3Report::default();
@@ -224,6 +292,11 @@ pub fn sync_pop3<S: Read + Write>(
     }
 
     let known = store.pop3_known_uidls(account_id)?;
+    let any_new = list.iter().any(|(_, u)| !known.contains(u));
+    let sizes: HashMap<u32, u64> = match max_bytes {
+        Some(_) if any_new => client.list()?.into_iter().collect(),
+        _ => HashMap::new(),
+    };
     for (n, uidl) in &list {
         if known.contains(uidl) || deleting.contains(uidl) {
             continue;
@@ -233,24 +306,15 @@ pub fn sync_pop3<S: Read + Write>(
             store.pop3_remember(account_id, uidl, gm_msgid)?;
             continue;
         }
+        if max_bytes.is_some_and(|max| sizes.get(n).is_some_and(|size| *size > max)) {
+            report.too_big += 1;
+            continue;
+        }
         let raw = client.retr(*n)?;
-        match parse_message(&raw) {
-            Ok(parsed) => {
-                let meta = GmailMeta {
-                    uid: 0,
-                    gm_msgid,
-                    gm_thrid: header_thread_id(&parsed, gm_msgid),
-                    labels: vec!["INBOX".into()],
-                    seen: false,
-                    starred: false,
-                };
-                if let Upserted::Inserted(_) =
-                    store.upsert_message(account_id, folder_id, &meta, &parsed)?
-                {
-                    report.added += 1;
-                }
-            }
-            Err(_) => report.skipped_unparsable += 1,
+        match store_message(store, account_id, folder_id, uidl, &raw)? {
+            Some(true) => report.added += 1,
+            Some(false) => {}
+            None => report.skipped_unparsable += 1,
         }
         store.pop3_remember(account_id, uidl, gm_msgid)?;
     }
@@ -269,6 +333,190 @@ pub fn sync_pop3<S: Read + Write>(
             store.fail_server_changes(&ids, &e.to_string())?;
             Err(e)
         }
+    }
+}
+
+// ---------- the dispatcher: choosing message by message what happens on the server ----------
+
+/// What this computer knows about a message on the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Here {
+    /// Not downloaded yet; the next mail check takes it (unless it is over the size limit).
+    New,
+    Downloaded,
+    /// Deleted here or marked not to be downloaded.
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RemoteMessage {
+    pub uidl: String,
+    pub size: u64,
+    pub from_name: String,
+    pub from_email: String,
+    /// Empty together with the sender when the header was not read.
+    pub subject: String,
+    pub date_ts: i64,
+    pub here: Here,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wish {
+    Download,
+    Delete,
+    /// Deleted from the server only after it was stored here.
+    DownloadDelete,
+    /// Leave it on the server and never download it by itself.
+    Skip,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Order {
+    pub uidl: String,
+    pub wish: Wish,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Dispatched {
+    pub downloaded: u32,
+    pub deleted: u32,
+    pub skipped: u32,
+    /// Gone from the server in the meantime.
+    pub missing: u32,
+    /// Could not be read as mail; such a message is never deleted.
+    pub unreadable: u32,
+}
+
+/// Each header is a separate question to the server, so a full mailbox shows only the newest.
+const MAX_HEADERS: usize = 500;
+
+/// Everything on the server, newest first. Nothing is downloaded, marked or deleted.
+pub fn list_remote<S: Read + Write>(
+    store: &Store,
+    client: &mut Pop3Client<S>,
+    account_id: i64,
+) -> Result<Vec<RemoteMessage>> {
+    let sizes: HashMap<u32, u64> = client.list()?.into_iter().collect();
+    let known = store.pop3_known_uidls(account_id)?;
+    let (mut headers, mut has_top) = (0, true);
+    let mut out = Vec::new();
+    for (n, uidl) in client.uidl()?.into_iter().rev() {
+        let mut m = RemoteMessage {
+            size: sizes.get(&n).copied().unwrap_or(0),
+            from_name: String::new(),
+            from_email: String::new(),
+            subject: String::new(),
+            date_ts: 0,
+            here: if known.contains(&uidl) {
+                Here::Skipped
+            } else {
+                Here::New
+            },
+            uidl,
+        };
+        let local = store.pop3_local(account_id, pop3_msgid(&m.uidl))?;
+        if let Some((from_name, from_email, subject, date_ts)) = local {
+            m.here = Here::Downloaded;
+            (m.from_name, m.from_email, m.subject, m.date_ts) =
+                (from_name, from_email, subject, date_ts);
+        } else if has_top && headers < MAX_HEADERS {
+            headers += 1;
+            match client.top(n, 0)? {
+                None => has_top = false,
+                Some(raw) => {
+                    if let Ok(p) = parse_message(&raw) {
+                        (m.from_name, m.from_email, m.subject, m.date_ts) =
+                            (p.from_name, p.from_email, p.subject, p.date_ts);
+                    }
+                }
+            }
+        }
+        out.push(m);
+    }
+    client.quit()?;
+    Ok(out)
+}
+
+/// Header and the beginning of one message as readable text; `None` when it is gone or the
+/// server cannot show a part of a message.
+pub fn peek<S: Read + Write>(client: &mut Pop3Client<S>, uidl: &str) -> Result<Option<String>> {
+    let number = client.uidl()?.into_iter().find(|(_, u)| u == uidl);
+    let raw = match number {
+        Some((n, _)) => client.top(n, 60)?,
+        None => None,
+    };
+    client.quit()?;
+    Ok(raw
+        .and_then(|r| parse_message(&r).ok())
+        .map(|p| p.body_text))
+}
+
+/// Carries out the user's choices in one session. Deletions happen only when the server accepts
+/// `QUIT`; local copies always stay.
+pub fn dispatch<S: Read + Write>(
+    store: &mut Store,
+    client: &mut Pop3Client<S>,
+    account_id: i64,
+    orders: &[Order],
+) -> Result<Dispatched> {
+    let folder_id = store.ensure_folder(account_id, POP3_FOLDER)?;
+    let numbers: HashMap<String, u32> = client.uidl()?.into_iter().map(|(n, u)| (u, n)).collect();
+    let mut report = Dispatched::default();
+    let mut deleting = 0;
+    for o in orders {
+        let Some(&n) = numbers.get(&o.uidl) else {
+            report.missing += 1;
+            continue;
+        };
+        let gm_msgid = pop3_msgid(&o.uidl);
+        if matches!(o.wish, Wish::Download | Wish::DownloadDelete)
+            && store.pop3_local(account_id, gm_msgid)?.is_none()
+        {
+            let raw = client.retr(n)?;
+            if store_message(store, account_id, folder_id, &o.uidl, &raw)?.is_none() {
+                report.unreadable += 1;
+                continue;
+            }
+            store.pop3_wanted_again(account_id, gm_msgid)?;
+            report.downloaded += 1;
+        }
+        if matches!(o.wish, Wish::Delete | Wish::DownloadDelete) {
+            client.dele(n)?;
+            deleting += 1;
+        }
+        report.skipped += u32::from(o.wish == Wish::Skip);
+        store.pop3_remember(account_id, &o.uidl, gm_msgid)?;
+    }
+    client.quit()?;
+    report.deleted = deleting;
+    Ok(report)
+}
+
+type LocalHeader = (String, String, String, i64);
+
+impl Store {
+    /// Sender, subject and date of a downloaded POP3 message.
+    fn pop3_local(&self, account_id: i64, gm_msgid: u64) -> Result<Option<LocalHeader>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT from_name, from_email, subject, date_ts FROM messages
+                 WHERE account_id = ?1 AND gm_msgid = ?2",
+                params![account_id, gm_msgid as i64],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?)
+    }
+
+    /// A message deleted here was downloaded again on purpose.
+    fn pop3_wanted_again(&self, account_id: i64, gm_msgid: u64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM deleted_messages WHERE account_id = ?1 AND gm_msgid = ?2",
+            params![account_id, gm_msgid as i64],
+        )?;
+        Ok(())
     }
 }
 
@@ -320,7 +568,7 @@ mod tests {
             stuffed(&b)
         )))
         .unwrap();
-        let r = sync_pop3(&mut store, &mut c, acc).unwrap();
+        let r = sync_pop3(&mut store, &mut c, acc, None).unwrap();
         assert_eq!(r.added, 2);
         let out = String::from_utf8(c.stream.output.clone()).unwrap();
         assert_eq!(out, "UIDL\r\nRETR 1\r\nRETR 2\r\nQUIT\r\n");
@@ -334,7 +582,7 @@ mod tests {
             "+OK\r\n+OK\r\n1 uid-a\r\n2 uid-b\r\n.\r\n+OK bye\r\n",
         ))
         .unwrap();
-        assert_eq!(sync_pop3(&mut store, &mut c, acc).unwrap().added, 0);
+        assert_eq!(sync_pop3(&mut store, &mut c, acc, None).unwrap().added, 0);
         assert_eq!(
             String::from_utf8(c.stream.output.clone()).unwrap(),
             "UIDL\r\nQUIT\r\n"
@@ -353,7 +601,7 @@ mod tests {
             stuffed(&b)
         )))
         .unwrap();
-        sync_pop3(&mut store, &mut c, acc).unwrap();
+        sync_pop3(&mut store, &mut c, acc, None).unwrap();
         let id = store
             .list_messages(acc, "INBOX", None, 10)
             .unwrap()
@@ -370,14 +618,14 @@ mod tests {
             "+OK\r\n+OK\r\n1 uid-a\r\n2 uid-b\r\n.\r\n+OK\r\n-ERR busy\r\n",
         ))
         .unwrap();
-        assert!(sync_pop3(&mut store, &mut c, acc).is_err());
+        assert!(sync_pop3(&mut store, &mut c, acc, None).is_err());
         assert_eq!(store.pending_server_changes(acc, None).unwrap().len(), 1);
 
         let mut c = Pop3Client::new(scripted(
             "+OK\r\n+OK\r\n1 uid-a\r\n2 uid-b\r\n.\r\n+OK marked\r\n+OK bye\r\n",
         ))
         .unwrap();
-        let r = sync_pop3(&mut store, &mut c, acc).unwrap();
+        let r = sync_pop3(&mut store, &mut c, acc, None).unwrap();
         assert_eq!(r.deleted, 1);
         assert_eq!(
             String::from_utf8(c.stream.output.clone()).unwrap(),
@@ -390,6 +638,98 @@ mod tests {
     }
 
     #[test]
+    fn big_messages_wait_for_the_dispatcher() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account("jan@wp.pl", "").unwrap();
+        let a = stuffed(&mail("a@x", "Mała"));
+        let mut c = Pop3Client::new(scripted(&format!(
+            "+OK\r\n+OK\r\n1 uid-a\r\n2 uid-b\r\n.\r\n+OK\r\n1 200\r\n2 9000000\r\n.\r\n+OK\r\n{a}.\r\n+OK\r\n"
+        )))
+        .unwrap();
+        let r = sync_pop3(&mut store, &mut c, acc, Some(1_000_000)).unwrap();
+        assert_eq!((r.added, r.too_big), (1, 1));
+
+        // The list: what is here comes from the database, the rest from TOP.
+        let head = "From: Ola <ola@x.pl>\r\nSubject: Du=?utf-8?q?=C5=BC?=a\r\n\r\n";
+        let mut c = Pop3Client::new(scripted(&format!(
+            "+OK\r\n+OK\r\n1 200\r\n2 9000000\r\n.\r\n+OK\r\n1 uid-a\r\n2 uid-b\r\n.\r\n+OK\r\n{head}.\r\n+OK\r\n"
+        )))
+        .unwrap();
+        let l = list_remote(&store, &mut c, acc).unwrap();
+        assert_eq!(
+            String::from_utf8(c.stream.output.clone()).unwrap(),
+            "LIST\r\nUIDL\r\nTOP 2 0\r\nQUIT\r\n"
+        );
+        assert_eq!(l[0].from_email, "ola@x.pl");
+        assert_eq!((l[0].here, l[0].size), (Here::New, 9_000_000));
+        assert_eq!(l[1].here, Here::Downloaded);
+        assert_eq!(l[1].subject, "Mała");
+    }
+
+    #[test]
+    fn the_dispatcher_does_only_what_was_chosen() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account("jan@wp.pl", "").unwrap();
+        let order = |uidl: &str, wish| Order {
+            uidl: uidl.into(),
+            wish,
+        };
+        let a = stuffed(&mail("a@x", "Pobierz i usuń"));
+        let mut c = Pop3Client::new(scripted(&format!(
+            "+OK\r\n+OK\r\n1 a\r\n2 b\r\n3 c\r\n4 d\r\n.\r\n+OK\r\n{a}.\r\n+OK\r\n+OK\r\n+OK bye\r\n"
+        )))
+        .unwrap();
+        let orders = [
+            order("a", Wish::DownloadDelete),
+            order("b", Wish::Delete),
+            order("c", Wish::Skip),
+            order("gone", Wish::Delete),
+        ];
+        let r = dispatch(&mut store, &mut c, acc, &orders).unwrap();
+        assert_eq!(
+            String::from_utf8(c.stream.output.clone()).unwrap(),
+            "UIDL\r\nRETR 1\r\nDELE 1\r\nDELE 2\r\nQUIT\r\n"
+        );
+        assert_eq!(
+            (r.downloaded, r.deleted, r.skipped, r.missing),
+            (1, 2, 1, 1)
+        );
+        assert_eq!(store.message_count().unwrap(), 1);
+
+        // "c" is not taken by an ordinary check; chosen by hand it is, also after a local delete.
+        let mut c = Pop3Client::new(scripted("+OK\r\n+OK\r\n3 c\r\n.\r\n+OK\r\n")).unwrap();
+        assert_eq!(sync_pop3(&mut store, &mut c, acc, None).unwrap().added, 0);
+        for _ in 0..2 {
+            let m = stuffed(&mail("c@x", "Jednak"));
+            let mut c = Pop3Client::new(scripted(&format!(
+                "+OK\r\n+OK\r\n3 c\r\n.\r\n+OK\r\n{m}.\r\n+OK\r\n"
+            )))
+            .unwrap();
+            let r = dispatch(&mut store, &mut c, acc, &[order("c", Wish::Download)]).unwrap();
+            assert_eq!(r.downloaded, 1);
+            let l = store.list_messages(acc, "INBOX", None, 10).unwrap();
+            let id = l.iter().find(|m| m.subject == "Jednak").unwrap().id;
+            store.delete_local_message(acc, id).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_message_that_was_not_stored_is_never_deleted() {
+        let mut store = Store::open_in_memory().unwrap();
+        let acc = store.ensure_account("jan@wp.pl", "").unwrap();
+        // The connection breaks while the message is being downloaded.
+        let mut c = Pop3Client::new(scripted("+OK\r\n+OK\r\n1 a\r\n.\r\n+OK\r\nFrom: x")).unwrap();
+        let orders = [Order {
+            uidl: "a".into(),
+            wish: Wish::DownloadDelete,
+        }];
+        assert!(dispatch(&mut store, &mut c, acc, &orders).is_err());
+        let sent = String::from_utf8(c.stream.output.clone()).unwrap();
+        assert!(!sent.contains("DELE") && !sent.contains("QUIT"));
+        assert!(!store.pop3_known_uidls(acc).unwrap().contains("a"));
+    }
+
+    #[test]
     fn local_delete_is_not_downloaded_again_and_flags_stay_local() {
         let mut store = Store::open_in_memory().unwrap();
         let acc = store.ensure_account("jan@wp.pl", "").unwrap();
@@ -399,13 +739,13 @@ mod tests {
             stuffed(&a)
         )))
         .unwrap();
-        sync_pop3(&mut store, &mut c, acc).unwrap();
+        sync_pop3(&mut store, &mut c, acc, None).unwrap();
         let id = store.list_messages(acc, "INBOX", None, 10).unwrap()[0].id;
         let loc = store.message_location(acc, id).unwrap().unwrap();
         assert!(crate::changes::check_action(&loc, ChangeAction::Seen).is_err());
         store.delete_local_message(acc, id).unwrap();
         let mut c = Pop3Client::new(scripted("+OK\r\n+OK\r\n1 uid-a\r\n.\r\n+OK\r\n")).unwrap();
-        assert_eq!(sync_pop3(&mut store, &mut c, acc).unwrap().added, 0);
+        assert_eq!(sync_pop3(&mut store, &mut c, acc, None).unwrap().added, 0);
         assert_eq!(store.message_count().unwrap(), 0);
     }
 

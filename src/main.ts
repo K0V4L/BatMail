@@ -1,7 +1,7 @@
 import "./styles.css";
 import { isTauri } from "@tauri-apps/api/core";
 import defaultConfig from "./lib/default-config.json";
-import { autoBackup, maintenance, BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
+import { appLock, autoBackup, dispatcher, maintenance, notes, BACKUP_WRONG_PASSWORD, backend, backups, dbEncryption, exchange, gmail, mailAccounts, notifier, reader, expandTemplate, resolveSignature, runtimeName, sortingOffice } from "./lib/backend";
 import { listen } from "@tauri-apps/api/event";
 import { cidOf, renderMessageHtml } from "./lib/html-message";
 import { domainOf as emailDomain, loadPolicy, savePolicy, trustFor, withDomain, withSender, type ImagePolicy } from "./lib/image-policy";
@@ -12,6 +12,9 @@ import { aliasId, domainOf, parsePort, hostForProtocol, portForSecurity, summari
 import { applyRestoredSettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountSignatureEditor, mountTemplateEditor } from "./template-editor";
 import { deletes, mountFilterEditor, newFilter } from "./filter-editor";
+import { IdleClock, LOCK_AFTER, lockAfter, setLockAfter } from "./lib/auto-lock";
+import { openDispatcher } from "./dispatcher";
+import { openNotes } from "./notes";
 import { SafeHtml, html } from "./lib/html";
 
 const TRASH_SVG = new SafeHtml('<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>');
@@ -2097,6 +2100,86 @@ function renderSecurity(): void {
     btn.textContent = st.encrypted ? t("sec.encDisable") : t("sec.encEnable");
     $("enc-state").textContent = `${st.encrypted ? t("sec.encOn") : t("sec.encOff")}${st.keychain ? "" : ` ${t("sec.encKeyFile")}`}`;
   }).catch((e) => { $("enc-state").textContent = errorText(e); });
+  void renderLock();
+}
+
+/** Options > Security: the application password. */
+async function renderLock(): Promise<void> {
+  $("lock-section").classList.toggle("hidden", !appLock.available());
+  if (!appLock.available()) return;
+  try {
+    const { has_password: on } = await appLock.status();
+    $("lock-state").textContent = t(on ? "al.isOn" : "al.isOff");
+    $("lock-set").textContent = t(on ? "al.change" : "al.set");
+    $("lock-set").dataset.on = String(on);
+    for (const id of ["lock-remove", "lock-now", "lock-after-row"]) $(id).classList.toggle("hidden", !on);
+    $("lock-after").innerHTML = LOCK_AFTER.map((n) => html`<option value="${n}">${n ? t("al.minutes", { n }) : t("al.never")}</option>`.value).join("");
+    $<HTMLSelectElement>("lock-after").value = String(lockAfter());
+  } catch (e) { $("lock-state").textContent = errorText(e); }
+}
+
+async function changeAppPassword(): Promise<void> {
+  const on = $("lock-set").dataset.on === "true";
+  await formDialog({
+    title: t("al.title"), note: t("al.setNote"), submit: t("al.save"),
+    fields: [
+      ...(on ? [{ id: "current", label: t("al.current"), type: "password" as const }] : []),
+      { id: "password", label: t("al.new"), type: "password" },
+      { id: "repeat", label: t("al.repeat"), type: "password" },
+    ],
+    check: async (v) => {
+      if (v.password !== v.repeat) return t("al.differs");
+      await appLock.set(String(v.current ?? ""), String(v.password));
+      return null;
+    },
+  });
+  renderSecurity();
+}
+
+/** Closes the database and shows the password screen. */
+async function lockApp(): Promise<void> {
+  if (!(await releaseComposer())) return;
+  try {
+    await appLock.lock();
+    location.reload();
+  } catch (e) { mailStatus(errorText(e), true); }
+}
+
+const idleClock = new IdleClock();
+for (const type of ["keydown", "pointerdown", "pointermove", "wheel"]) window.addEventListener(type, () => idleClock.touch(), { capture: true, passive: true });
+async function lockWhenIdle(): Promise<void> {
+  if (!idleClock.expired(lockAfter()) || !appLock.available()) return;
+  // An unsaved encrypted message would be lost: it is never written to disk.
+  if (composerOpen() && session.dirty && confidential()) return;
+  if ((await composerWindows.count()) > 0 || !(await appLock.status()).has_password) return;
+  await lockApp();
+}
+
+$("lock-set").addEventListener("click", () => void changeAppPassword());
+$("lock-now").addEventListener("click", () => void lockApp());
+$("lock-after").addEventListener("change", () => setLockAfter(Number($<HTMLSelectElement>("lock-after").value)));
+$("lock-remove").addEventListener("click", async () => {
+  await formDialog({
+    title: t("al.remove"), submit: t("al.remove"), fields: [{ id: "password", label: t("al.current"), type: "password" }],
+    check: async (v) => { await appLock.remove(String(v.password)); return null; },
+  });
+  renderSecurity();
+});
+
+async function showDispatcher(): Promise<void> {
+  const email = await activeImapEmail();
+  const account = (await mailAccounts.list()).find((a) => a.email === email);
+  if (account?.incoming !== "pop3") { mailStatus(t("pd.onlyPop3"), true); return; }
+  openDispatcher(account.email, dispatcher, async (r) => {
+    await Promise.all([renderFolders(), refreshList()]);
+    if (r.downloaded) await sortingEvent("incoming");
+  });
+}
+
+async function mailNote(title: string, body: string): Promise<void> {
+  await startNew("", "", title);
+  insertText(body, 0, null);
+  draftEdited();
 }
 
 input("img-always").addEventListener("change", () => setImagePolicy({ ...imagePolicy, always: input("img-always").checked }));
@@ -3305,6 +3388,7 @@ mountMenus($("menubar"), {
     { label: t("m.accountProps"), run: () => void activeImapEmail().then((e) => (e ? openAccountWizard(e) : switchTab("accounts"))) },
     { label: t("m.getMail"), hint: "F2", run: () => void getNewMail() },
     { label: t("m.sendQueued"), hint: "⇧F2", run: () => void sendQueued() },
+    ...(isTauri() ? [{ label: t("pd.menu"), run: () => void showDispatcher() }] : []),
     { label: t("m.deleteAccount"), run: () => void backend.activeAccount().then(deleteAccount) },
     { sep: true, label: "" },
     ...Array.from($<HTMLSelectElement>("sidebar-alias").options).map((o): MenuItem => ({
@@ -3319,6 +3403,7 @@ mountMenus($("menubar"), {
     { sep: true, label: "" },
     { label: t("tab.contacts"), run: () => switchTab("contacts") },
     { label: t("tab.rules"), run: () => switchTab("rules") },
+    { label: t("nb.menu"), run: () => void openNotes(notes, (title, body) => void mailNote(title, body)).catch((e) => mailStatus(errorText(e), true)) },
     { sep: true, label: "" },
     ...exportAllItems(),
     { label: t("m.contactsImport"), run: () => { switchTab("contacts"); $("btn-contacts-import").click(); } },
@@ -3588,9 +3673,11 @@ async function getNewMail(quiet = false): Promise<void> {
       return;
     }
     const { added, errors } = summarize(results);
+    const big = results.reduce((n, r) => n + (r.too_big ?? 0), 0);
     if (errors.length) mailStatus(t("mc.error", { msg: errors.join("; ") }), true);
-    else if (added > 0) mailStatus(t("mc.new", { n: added, time: clock() }));
-    else if (!quiet) mailStatus(t("mc.none", { time: clock() }));
+    else if (added > 0 || !quiet) {
+      mailStatus([added > 0 ? t("mc.new", { n: added, time: clock() }) : t("mc.none", { time: clock() }), big ? t("mc.tooBig", { n: big }) : ""].filter(Boolean).join(" "));
+    }
     // New mail goes through the incoming and outgoing filters (each message once).
     if (added > 0) await sortingEvent("incoming");
     // After the filters, so mail they filed or marked read is not announced.
@@ -3670,7 +3757,7 @@ if (isTauri() && !alone) void listen("mail-arrived", () => void mailArrived());
 
 if (!alone) {
   void loadReminders().then(renderFolders).then(clockTick);
-  setInterval(() => void clockTick(), 30_000);
+  setInterval(() => void clockTick().then(lockWhenIdle), 30_000);
   // Sent, saved or discarded in a composer window.
   composerWindows.onNews((news) => {
     if (news.text) mailStatus(news.text, news.bad);
@@ -3704,7 +3791,10 @@ function readWizard(): MailAccount {
     if (!p) throw new Error(t("ma.badPort"));
     return p;
   };
+  const max = input("ma-max-mb").value.trim() || "0";
+  if (!/^\d{1,4}$/.test(max) || Number(max) > 1000) throw new Error(t("ma.badMax"));
   return {
+    max_mb: Number(max),
     email: input("ma-email").value.trim(),
     name: input("ma-name").value.trim(),
     username: input("ma-username").value.trim(),
@@ -3720,7 +3810,10 @@ function readWizard(): MailAccount {
 
 /** Shows which incoming protocol is chosen (POP3 note under the selector). */
 function showIncoming(): void {
-  $("ma-pop3-note").classList.toggle("hidden", sel("ma-incoming").value !== "pop3");
+  const pop3 = sel("ma-incoming").value === "pop3";
+  $("ma-pop3-note").classList.toggle("hidden", !pop3);
+  $("ma-max-row").classList.toggle("hidden", !pop3);
+  $("ma-max-row").classList.toggle("flex", pop3);
 }
 
 function fillServers(a: Pick<MailAccount, "imap_host" | "imap_port" | "imap_security" | "smtp_host" | "smtp_port" | "smtp_security">): void {
@@ -3763,6 +3856,7 @@ async function openAccountWizard(email?: string): Promise<void> {
     input("ma-username").value = existing.username === existing.email ? "" : existing.username;
     fillServers(existing);
     sel("ma-incoming").value = existing.incoming ?? "imap";
+    input("ma-max-mb").value = String(existing.max_mb ?? 0);
     showIncoming();
   } else {
     fillServers({ imap_host: "", imap_port: 993, imap_security: "tls", smtp_host: "", smtp_port: 465, smtp_security: "tls" });

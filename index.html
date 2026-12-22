@@ -493,6 +493,18 @@
           <p id="enc-state" class="mt-1 text-slate-700" role="status"></p>
           <button id="enc-toggle" class="mt-2 px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" disabled></button>
         </div>
+        <div id="lock-section" class="hidden pt-2 border-t border-slate-200">
+          <h3 class="font-semibold text-slate-800" data-i18n="al.title">Hasło aplikacji</h3>
+          <p class="text-slate-500 mt-1" data-i18n="al.desc"></p>
+          <p id="lock-state" class="mt-1 text-slate-700" role="status"></p>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <button id="lock-set" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium"></button>
+            <button id="lock-remove" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="al.remove">Wyłącz hasło…</button>
+            <button id="lock-now" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="al.lock">Zablokuj teraz</button>
+            <label id="lock-after-row" class="flex items-center gap-2 text-slate-600"><span data-i18n="al.after">Blokuj po bezczynności</span>
+              <select id="lock-after" class="bg-white border border-slate-300 rounded px-1 py-1"></select></label>
+          </div>
+        </div>
         <div class="pt-2 border-t border-slate-200">
           <h3 class="font-semibold text-slate-800" data-i18n="sec.imgTitle">Zdalne obrazki (Image Download Manager)</h3>
           <p class="text-slate-500 mt-1" data-i18n="sec.imgDesc"></p>
@@ -539,6 +551,8 @@
           </select>
           <span id="ma-pop3-note" class="hidden text-slate-500" data-i18n="ma.pop3Note">Poczta zostaje na serwerze; pobierane są tylko nowe wiadomości.</span>
         </div>
+        <label id="ma-max-row" class="hidden items-center gap-2 mb-2 text-slate-600"><span data-i18n="ma.maxMb">Nie pobieraj większych niż (MB, 0 = bez limitu)</span>
+          <input id="ma-max-mb" type="text" inputmode="numeric" class="w-16 bg-white border border-slate-300 rounded px-2 py-1 mono" /></label>
         <div class="grid grid-cols-[1fr_5rem_7rem] gap-2">
           <input id="ma-imap-host" type="text" spellcheck="false" data-i18n-aria="ma.server" aria-label="Serwer" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
           <input id="ma-imap-port" type="text" inputmode="numeric" data-i18n-aria="ma.port" aria-label="Port" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
@@ -566,6 +580,6 @@
     </form>
   </div>
   <div id="print-area"></div>
-  <script type="module" src="/src/main.ts"></script>
+  <script type="module" src="/src/start.ts"></script>
 </body>
 </html>

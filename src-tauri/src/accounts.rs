@@ -40,6 +40,9 @@ pub struct MailAccount {
     pub username: String,
     #[serde(default)]
     pub incoming: Incoming,
+    /// POP3: larger messages (in MB) are not downloaded by themselves; 0 is no limit.
+    #[serde(default)]
+    pub max_mb: u32,
 }
 
 #[derive(Serialize)]
@@ -301,15 +304,21 @@ pub struct AccountSync {
     pub pushed: u32,
     /// Local copies removed because the message was deleted on the server.
     pub removed: u32,
+    /// New messages over the account's size limit, left on the server.
+    pub too_big: u32,
     /// Empty when everything went well; otherwise the first problem (other folders still synced).
     pub error: String,
 }
 
 static SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+pub fn lock_sync() -> std::sync::MutexGuard<'static, ()> {
+    SYNC.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Pulls new mail from every folder of the account. Messages stay on the server.
 pub fn sync(dir: &Path, a: &MailAccount) -> AccountSync {
-    let _guard = SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock_sync();
     let mut out = AccountSync {
         email: a.email.clone(),
         ..Default::default()
@@ -333,11 +342,13 @@ fn sync_pop3_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<
     let account = store
         .ensure_account(&a.email, &a.name)
         .map_err(|e| e.to_string())?;
-    let r = pop3::sync_pop3(&mut store, &mut client, account).map_err(|e| e.to_string())?;
+    let limit = (a.max_mb > 0).then(|| u64::from(a.max_mb) * 1024 * 1024);
+    let r = pop3::sync_pop3(&mut store, &mut client, account, limit).map_err(|e| e.to_string())?;
     out.folders = 1;
     out.added += r.added;
     out.skipped += r.skipped_unparsable;
     out.pushed += r.deleted;
+    out.too_big = r.too_big;
     Ok(())
 }
 
@@ -388,13 +399,30 @@ pub fn open(dir: &Path, a: &MailAccount) -> Result<imap::ImapClient<imap::TlsStr
         .map_err(|e| e.to_string())
 }
 
+/// One POP3 session of the dispatcher with the account's database.
+pub fn with_pop3<T>(
+    dir: &Path,
+    a: &MailAccount,
+    f: impl FnOnce(&mut Store, &mut pop3::Pop3Client<imap::TlsStream>, i64) -> batmail_core::Result<T>,
+) -> Result<T, String> {
+    let _guard = lock_sync();
+    let pw = password(dir, a)?;
+    let mut client = pop3::connect(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)
+        .map_err(|e| e.to_string())?;
+    let mut store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
+    let account = store
+        .ensure_account(&a.email, &a.name)
+        .map_err(|e| e.to_string())?;
+    f(&mut store, &mut client, account).map_err(|e| e.to_string())
+}
+
 /// Connects and runs one folder operation (create, rename, delete) for an IMAP account.
 pub fn with_client<T>(
     dir: &Path,
     a: &MailAccount,
     f: impl FnOnce(&mut imap::ImapClient<imap::TlsStream>) -> batmail_core::Result<T>,
 ) -> Result<T, String> {
-    let _guard = SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock_sync();
     let pw = password(dir, a)?;
     let mut client =
         imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)
@@ -410,11 +438,11 @@ pub fn with_client<T>(
 pub fn push(dir: &Path, a: &MailAccount) -> Result<u32, String> {
     if a.incoming == Incoming::Pop3 {
         let mut out = AccountSync::default();
-        let _guard = SYNC.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_sync();
         sync_pop3_into(dir, a, &mut out)?;
         return Ok(out.pushed);
     }
-    let _guard = SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock_sync();
     let mut store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
     let account = store
         .ensure_account(&a.email, &a.name)
@@ -634,6 +662,7 @@ mod tests {
             smtp_security: Security::Tls,
             username: "".into(),
             incoming: Incoming::Imap,
+            max_mb: 0,
         }
     }
 
