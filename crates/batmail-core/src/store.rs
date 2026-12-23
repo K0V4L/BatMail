@@ -186,7 +186,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 20;
+pub(crate) const SCHEMA_VERSION: i64 = 21;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -864,6 +864,21 @@ impl Store {
         if !has_headers {
             conn.execute_batch("ALTER TABLE messages ADD COLUMN headers TEXT NOT NULL DEFAULT ''")?;
         }
+        // v21: which messages belong to a folder's first download (see `first_download_end`).
+        // A folder added next to the first one means that download was finished; otherwise it may
+        // have been cut short, and the next sync decides (NULL).
+        let has_backlog = conn
+            .prepare("SELECT 1 FROM pragma_table_info('folders') WHERE name = 'backlog_uid'")?
+            .exists([])?;
+        if !has_backlog {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE folders ADD COLUMN backlog_uid INTEGER;
+                 UPDATE folders SET backlog_uid = 0 WHERE last_uid > 0 AND account_id IN
+                     (SELECT account_id FROM folders GROUP BY account_id HAVING count(*) > 1);
+                 COMMIT;",
+            )?;
+        }
         // v18: files packed in winmail.dat by mail stored earlier.
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < 18 {
@@ -933,6 +948,32 @@ impl Store {
             params![folder_id, uidvalidity, last_uid],
         )?;
         Ok(())
+    }
+
+    /// UIDNEXT when the folder's first download began: messages below it were in the mailbox
+    /// before StormBox, also when that download takes several attempts. `None`: not known yet.
+    pub fn first_download_end(&self, folder_id: i64) -> Result<Option<u32>> {
+        Ok(self.conn.query_row(
+            "SELECT backlog_uid FROM folders WHERE id = ?1",
+            [folder_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn set_first_download_end(&self, folder_id: i64, uid_next: u32) -> Result<()> {
+        self.conn.execute(
+            "UPDATE folders SET backlog_uid = ?2 WHERE id = ?1",
+            params![folder_id, uid_next],
+        )?;
+        Ok(())
+    }
+
+    pub fn folder_message_count(&self, folder_id: i64) -> Result<u32> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM messages WHERE folder_id = ?1",
+            [folder_id],
+            |r| r.get(0),
+        )?)
     }
 
     /// UIDVALIDITY changed: every cached UID is meaningless, so drop the folder's messages.

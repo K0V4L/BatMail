@@ -216,6 +216,7 @@ struct FetchItem {
     labels: Vec<String>,
     body: Option<Vec<u8>>,
     modseq: Option<u64>,
+    size: u64,
 }
 
 fn parse_fetch(resp: &[u8]) -> Result<Option<FetchItem>> {
@@ -241,6 +242,7 @@ fn parse_fetch(resp: &[u8]) -> Result<Option<FetchItem>> {
         let Some(key) = k.text() else { continue };
         match key.to_ascii_uppercase().as_str() {
             "UID" => out.uid = v.text().and_then(|s| s.parse().ok()).unwrap_or(0),
+            "RFC822.SIZE" => out.size = v.text().and_then(|s| s.parse().ok()).unwrap_or(0),
             "X-GM-MSGID" => out.msgid = v.text().and_then(|s| s.parse().ok()).unwrap_or(0),
             "X-GM-THRID" => out.thrid = v.text().and_then(|s| s.parse().ok()).unwrap_or(0),
             "FLAGS" => {
@@ -365,6 +367,12 @@ pub struct ImapClient<S: Read + Write> {
     /// Hierarchy delimiter from LIST (`/` or `.`).
     delimiter: String,
 }
+
+/// Most messages and bytes asked for with bodies in one command. Nothing of a command is stored
+/// before all of it arrives, so a broken connection costs at most this much. A single larger
+/// message is still asked for, alone.
+const BODIES_PER_FETCH: usize = 50;
+const BYTES_PER_FETCH: u64 = 4 * 1024 * 1024;
 
 /// How a wait with IDLE ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1248,7 +1256,30 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
             let to = from
                 .saturating_add(limit.max(1) - 1)
                 .min(status.uid_next - 1);
-            let mut items = self.fetch(&format!("{from}:{to}"), self.fetch_items(true))?;
+            let mut sizes: Vec<(u32, u64)> = self
+                .fetch(&format!("{from}:{to}"), "UID RFC822.SIZE")?
+                .iter()
+                .filter(|i| i.uid >= from && i.uid <= to)
+                .map(|i| (i.uid, i.size))
+                .collect();
+            sizes.sort_unstable();
+            let mut bytes = 0u64;
+            let Some(last) = sizes
+                .iter()
+                .take(BODIES_PER_FETCH)
+                .enumerate()
+                .take_while(|(n, (_, size))| {
+                    bytes = bytes.saturating_add(*size);
+                    *n == 0 || bytes <= BYTES_PER_FETCH
+                })
+                .map(|(_, (uid, _))| *uid)
+                .last()
+            else {
+                from = to + 1;
+                continue;
+            };
+            let first = sizes[0].0;
+            let mut items = self.fetch(&format!("{first}:{last}"), self.fetch_items(true))?;
             items.retain(|i| i.uid > after_uid && i.body.is_some());
             if !items.is_empty() {
                 items.sort_by_key(|i| i.uid);
@@ -1260,7 +1291,7 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
                     })
                     .collect());
             }
-            from = to + 1;
+            from = last + 1;
         }
         Ok(Vec::new())
     }
@@ -2009,8 +2040,8 @@ mod tests {
         let script = format!(
             "* OK ready\r\n\
              * 2 EXISTS\r\n* OK [UIDVALIDITY 5] v\r\n* OK [UIDNEXT 8] n\r\nA1 OK selected\r\n\
-             {f2}{f1}A2 OK fetch done\r\n\
-             A3 OK fetch empty\r\n",
+             * 2 FETCH (UID 7 RFC822.SIZE 90)\r\n* 1 FETCH (UID 3 RFC822.SIZE 80)\r\nA2 OK sizes\r\n\
+             {f2}{f1}A3 OK fetch done\r\n",
             f1 = fetch_line(1, 3, "\\Seen", "\\Inbox \"Fakt&AVs-\"", &m1),
             f2 = fetch_line(2, 7, "\\Flagged", "\\Sent \\Starred", &m2),
         );
@@ -2035,10 +2066,49 @@ mod tests {
         assert!(out.contains("A1 SELECT \"[Gmail]/All Mail\"\r\n"), "{out}");
         assert!(
             out.contains(
-                "A2 UID FETCH 1:7 (UID FLAGS X-GM-MSGID X-GM-THRID X-GM-LABELS BODY.PEEK[])"
+                "A2 UID FETCH 1:7 (UID RFC822.SIZE)\r\nA3 UID FETCH 3:7 (UID FLAGS X-GM-MSGID X-GM-THRID X-GM-LABELS BODY.PEEK[])"
             ),
             "{out}"
         );
+    }
+
+    #[test]
+    fn bodies_are_asked_for_in_limited_portions() {
+        let m = mail("a@klient.pl", "T", "x");
+        let sel = "* OK [UIDVALIDITY 5] v\r\n* OK [UIDNEXT 500] n\r\nA1 OK\r\n";
+        let body = |uid| fetch_line(1, uid, "", "", &m);
+        // Nothing in 1:200; then 3 MB + 2 MB is over the limit, so only the first is fetched.
+        let script = format!(
+            "* OK ready\r\n{sel}A2 OK\r\n\
+             * 2 FETCH (UID 300 RFC822.SIZE 2000000)\r\n* 1 FETCH (UID 250 RFC822.SIZE 3000000)\r\nA3 OK\r\n\
+             {}A4 OK\r\n\
+             * 1 FETCH (UID 300 RFC822.SIZE 99000000)\r\n* 2 FETCH (UID 301 RFC822.SIZE 1)\r\nA5 OK\r\n\
+             {}A6 OK\r\n",
+            body(250),
+            body(300)
+        );
+        let mut c = ImapClient::new(scripted(&script)).unwrap();
+        assert_eq!(c.fetch_after("X", 0, 200).unwrap()[0].meta.uid, 250);
+        // One message over the limit is fetched alone.
+        assert_eq!(c.fetch_after("X", 250, 200).unwrap()[0].meta.uid, 300);
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        for sent in [
+            "A2 UID FETCH 1:200 (UID RFC822.SIZE)",
+            "A3 UID FETCH 201:400 (UID RFC822.SIZE)",
+            "A4 UID FETCH 250:250 (UID FLAGS",
+            "A6 UID FETCH 300:300 (UID FLAGS",
+        ] {
+            assert!(out.contains(sent), "{sent}: {out}");
+        }
+
+        let sizes: String = (1..=80)
+            .map(|u| format!("* {u} FETCH (UID {u} RFC822.SIZE 10)\r\n"))
+            .collect();
+        let script = format!("* OK ready\r\n{sel}{sizes}A2 OK\r\n{}A3 OK\r\n", body(1));
+        let mut c = ImapClient::new(scripted(&script)).unwrap();
+        c.fetch_after("X", 0, 200).unwrap();
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        assert!(out.contains("A3 UID FETCH 1:50 (UID FLAGS"), "{out}");
     }
 
     #[test]
@@ -2062,9 +2132,11 @@ mod tests {
              * LIST (\\HasNoChildren) \".\" \"Archiwum.2026\"\r\n\
              A2 OK List done\r\n\
              * OK [UIDVALIDITY 9] v\r\n* OK [UIDNEXT 5] n\r\nA3 OK selected\r\n\
-             {f1}A4 OK fetched\r\n\
-             * OK [UIDVALIDITY 3] v\r\n* OK [UIDNEXT 2] n\r\nA5 OK selected\r\n\
-             {f2}A6 OK fetched\r\n",
+             * 1 FETCH (UID 4 RFC822.SIZE 90)\r\nA4 OK sizes\r\n\
+             {f1}A5 OK fetched\r\n\
+             * OK [UIDVALIDITY 3] v\r\n* OK [UIDNEXT 2] n\r\nA6 OK selected\r\n\
+             * 1 FETCH (UID 1 RFC822.SIZE 90)\r\nA7 OK sizes\r\n\
+             {f2}A8 OK fetched\r\n",
         );
         let mut client = ImapClient::new(scripted(&script)).unwrap();
         client.plain_mode();
@@ -2117,10 +2189,10 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("A3 SELECT \"INBOX\"\r\nA4 UID FETCH 1:4 (UID FLAGS BODY.PEEK[])"),
+            out.contains("A3 SELECT \"INBOX\"\r\nA4 UID FETCH 1:4 (UID RFC822.SIZE)\r\nA5 UID FETCH 4:4 (UID FLAGS BODY.PEEK[])"),
             "{out}"
         );
-        assert!(out.contains("A5 SELECT \"Wys&AUI-ane\""), "{out}");
+        assert!(out.contains("A6 SELECT \"Wys&AUI-ane\""), "{out}");
         assert!(!out.contains("X-GM"), "{out}");
     }
 

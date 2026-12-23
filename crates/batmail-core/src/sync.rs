@@ -250,6 +250,70 @@ pub fn header_thread_id(msg: &crate::parse::ParsedMessage, fallback: u64) -> u64
     (h & 0x7fff_ffff_ffff_ffff).max(1)
 }
 
+/// Called during a folder's first download with the messages stored so far and the number in the
+/// folder.
+pub type Progress<'a> = &'a mut dyn FnMut(u32, u32);
+
+/// Waits before the next connection after one breaks. Counted anew once a connection has brought
+/// at least one message, so a long first download survives any number of breaks.
+pub const RECONNECT_WAITS: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(10),
+    std::time::Duration::from_secs(30),
+];
+
+/// `sync_folder_with` that carries on over a new connection when the current one breaks or the
+/// server stops answering. Stored messages are kept and not downloaded again. After a success
+/// `server` is a working connection, possibly a new one.
+#[allow(clippy::too_many_arguments)]
+pub fn sync_folder_resuming<S: MailServer>(
+    store: &mut Store,
+    server: &mut S,
+    reconnect: &mut dyn FnMut() -> Result<S>,
+    wait: &mut dyn FnMut(std::time::Duration),
+    account_id: i64,
+    folder: &str,
+    opts: SyncOptions,
+    progress: Progress,
+) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+    let folder_id = store.ensure_folder(account_id, folder)?;
+    let mut failures = 0;
+    loop {
+        let (_, before) = store.folder_state(folder_id)?;
+        let mut error = match sync_folder_into(
+            store,
+            server,
+            account_id,
+            folder,
+            opts,
+            &mut report,
+            progress,
+        ) {
+            Ok(()) => return Ok(report),
+            Err(e) if e.is_connection() => e,
+            Err(e) => return Err(e),
+        };
+        if store.folder_state(folder_id)?.1 > before {
+            failures = 0;
+        }
+        loop {
+            let Some(pause) = RECONNECT_WAITS.get(failures) else {
+                return Err(error);
+            };
+            failures += 1;
+            wait(*pause);
+            match reconnect() {
+                Ok(new) => {
+                    *server = new;
+                    break;
+                }
+                Err(e) => error = e,
+            }
+        }
+    }
+}
+
 /// Incremental sync of one folder (Gmail: `[Gmail]/All Mail`, which holds every message once).
 /// Read-only on the server.
 pub fn sync_folder(
@@ -268,10 +332,32 @@ pub fn sync_folder_with(
     folder: &str,
     opts: SyncOptions,
 ) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+    sync_folder_into(
+        store,
+        server,
+        account_id,
+        folder,
+        opts,
+        &mut report,
+        &mut |_, _| {},
+    )?;
+    Ok(report)
+}
+
+/// Adds to `report` as it goes, so what was done before an error is still counted.
+fn sync_folder_into(
+    store: &mut Store,
+    server: &mut dyn MailServer,
+    account_id: i64,
+    folder: &str,
+    opts: SyncOptions,
+    report: &mut SyncReport,
+    progress: Progress,
+) -> Result<()> {
     let folder_id = store.ensure_folder(account_id, folder)?;
     let status = server.select(folder)?;
     let (known_validity, mut last_uid) = store.folder_state(folder_id)?;
-    let mut report = SyncReport::default();
 
     if known_validity != 0 && known_validity != status.uidvalidity {
         store.reset_folder(folder_id)?;
@@ -279,13 +365,19 @@ pub fn sync_folder_with(
         report.uidvalidity_reset = true;
     }
 
-    let first_download = last_uid == 0;
-    // (uid, X-GM-MSGID) of new unread messages to mark read on the server.
-    let mut to_mark: Vec<(u32, u64)> = Vec::new();
+    // Mail that was in the folder before its first download began. Remembered, because that
+    // download may be cut short and finished by a later sync.
+    let backlog_end = match store.first_download_end(folder_id)? {
+        Some(end) if last_uid > 0 => end,
+        _ => {
+            store.set_first_download_end(folder_id, status.uid_next)?;
+            status.uid_next
+        }
+    };
 
     // Changes made here go to the server first, so the refresh below does not undo them.
     let (pushed, push_error) = push_changes(store, server, account_id, folder, status)?;
-    report.pushed = pushed;
+    report.pushed += pushed;
     report.push_error = push_error;
     // Still queued (the server refused or was unreachable): the local state wins for now.
     let pending: std::collections::HashSet<u64> = store
@@ -309,7 +401,7 @@ pub fn sync_folder_with(
         // Gone from the server (deleted or moved elsewhere): drop the local copy too. An empty
         // answer only counts when the server also said the folder is empty.
         if !state.is_empty() || status.exists == Some(0) {
-            report.removed = store.prune_vanished(folder_id, last_uid, &present)?;
+            report.removed += store.prune_vanished(folder_id, last_uid, &present)?;
         }
     }
 
@@ -319,6 +411,8 @@ pub fn sync_folder_with(
             break;
         }
         let mut progressed = false;
+        // (uid, X-GM-MSGID) of new unread messages to mark read on the server.
+        let mut to_mark: Vec<(u32, u64)> = Vec::new();
         for f in batch {
             if f.meta.uid <= last_uid {
                 return Err(Error::Server(format!(
@@ -343,7 +437,7 @@ pub fn sync_folder_with(
                     match store.upsert_message(account_id, folder_id, &meta, &parsed)? {
                         Upserted::Inserted(_) => {
                             report.added += 1;
-                            if opts.mark_seen_on_server && !first_download && !meta.seen {
+                            if opts.mark_seen_on_server && meta.uid >= backlog_end && !meta.seen {
                                 to_mark.push((meta.uid, meta.gm_msgid));
                             }
                         }
@@ -358,16 +452,21 @@ pub fn sync_folder_with(
         if !progressed {
             break;
         }
+        // After each batch, so an interrupted sync leaves at most one batch unmarked.
+        if !to_mark.is_empty() {
+            let (uids, ids): (Vec<u32>, Vec<u64>) = to_mark.into_iter().unzip();
+            server.mark_seen(folder, &uids)?;
+            store.set_remote_seen(account_id, &ids)?;
+            report.marked_seen += uids.len() as u32;
+        }
+        if last_uid < backlog_end {
+            if let Some(total) = status.exists {
+                progress(store.folder_message_count(folder_id)?.min(total), total);
+            }
+        }
     }
     store.set_folder_state(folder_id, status.uidvalidity, last_uid)?;
-    for chunk in to_mark.chunks(BATCH as usize) {
-        let uids: Vec<u32> = chunk.iter().map(|(uid, _)| *uid).collect();
-        server.mark_seen(folder, &uids)?;
-        let ids: Vec<u64> = chunk.iter().map(|(_, id)| *id).collect();
-        store.set_remote_seen(account_id, &ids)?;
-        report.marked_seen += chunk.len() as u32;
-    }
-    Ok(report)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -922,5 +1021,132 @@ mod tests {
         sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
         assert!(srv.applied.is_empty(), "UID 1 may now be another message");
         assert!(store.pending_server_changes(acc, None).unwrap().is_empty());
+    }
+
+    /// Hands out at most `batch` messages at a time and breaks after `left` such answers.
+    struct Flaky {
+        inner: FakeServer,
+        batch: u32,
+        left: u32,
+    }
+
+    impl MailServer for Flaky {
+        fn select(&mut self, f: &str) -> Result<FolderStatus> {
+            self.inner.select(f)
+        }
+        fn fetch_after(&mut self, f: &str, after: u32, _: u32) -> Result<Vec<FetchedMessage>> {
+            if self.left == 0 {
+                return Err(Error::Server(
+                    "read: Resource temporarily unavailable (os error 35)".into(),
+                ));
+            }
+            self.left -= 1;
+            self.inner.fetch_after(f, after, self.batch)
+        }
+        fn fetch_state(&mut self, f: &str, up_to: u32) -> Result<Vec<GmailMeta>> {
+            self.inner.fetch_state(f, up_to)
+        }
+        fn mark_seen(&mut self, f: &str, uids: &[u32]) -> Result<()> {
+            self.inner.mark_seen(f, uids)
+        }
+    }
+
+    fn mailbox(count: u32) -> FakeServer {
+        FakeServer {
+            validity: 7,
+            messages: (1..=count)
+                .map(|u| msg(u, u as u64, "Temat", "Treść", &["INBOX"], false))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn flaky(count: u32, left: u32) -> Flaky {
+        Flaky {
+            inner: mailbox(count),
+            batch: 2,
+            left,
+        }
+    }
+
+    const MARK: SyncOptions = SyncOptions {
+        mark_seen_on_server: true,
+    };
+
+    #[test]
+    fn a_broken_first_download_reconnects_and_goes_on() {
+        let (mut store, acc) = setup();
+        let (mut waits, mut shown) = (Vec::new(), Vec::new());
+        let mut srv = flaky(10, 1);
+        // Every connection brings one batch, so there are more breaks than waits in a row.
+        let r = sync_folder_resuming(
+            &mut store,
+            &mut srv,
+            &mut || Ok(flaky(10, 1)),
+            &mut |d| waits.push(d),
+            acc,
+            ALL_MAIL,
+            MARK,
+            &mut |done, total| shown.push((done, total)),
+        )
+        .unwrap();
+        assert_eq!((r.added, r.marked_seen), (10, 0));
+        assert_eq!(waits, [RECONNECT_WAITS[0]; 5]);
+        assert_eq!(shown, [(2, 10), (4, 10), (6, 10), (8, 10), (10, 10)]);
+    }
+
+    #[test]
+    fn a_dead_server_is_given_up_on_and_stored_mail_stays() {
+        let (mut store, acc) = setup();
+        let mut waits = Vec::new();
+        let mut srv = flaky(10, 1);
+        let e = sync_folder_resuming(
+            &mut store,
+            &mut srv,
+            &mut || Err(Error::Server("connect: offline".into())),
+            &mut |d| waits.push(d),
+            acc,
+            ALL_MAIL,
+            MARK,
+            &mut |_, _| {},
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("offline"));
+        assert_eq!(waits, RECONNECT_WAITS);
+        assert_eq!(store.message_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn finishing_a_first_download_later_leaves_old_unread_mail_unread() {
+        let (mut store, acc) = setup();
+        let mut srv = flaky(6, 1);
+        assert!(sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, MARK).is_err());
+        // Two new messages arrive before the next attempt.
+        let mut srv = mailbox(8);
+        let r = sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, MARK).unwrap();
+        assert_eq!((r.added, r.marked_seen), (6, 2));
+        let seen: Vec<u32> = srv
+            .messages
+            .iter()
+            .filter(|m| m.meta.seen)
+            .map(|m| m.meta.uid)
+            .collect();
+        assert_eq!(seen, [7, 8]);
+    }
+
+    #[test]
+    fn a_download_cut_short_by_an_older_version_counts_as_the_first() {
+        let (mut store, acc) = setup();
+        let mut srv = flaky(6, 1);
+        assert!(sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, MARK).is_err());
+        store
+            .conn
+            .execute_batch("ALTER TABLE folders DROP COLUMN backlog_uid; PRAGMA user_version=20;")
+            .unwrap();
+        let Store { conn, .. } = store;
+        let mut store = Store::init(conn, false).unwrap();
+        let mut srv = mailbox(6);
+        let r = sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, MARK).unwrap();
+        assert_eq!((r.added, r.marked_seen), (4, 0));
     }
 }

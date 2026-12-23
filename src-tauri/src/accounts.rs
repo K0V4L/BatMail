@@ -10,7 +10,7 @@ use batmail_core::{
     pop3,
     smtp::{self, Draft},
     store::Store,
-    sync::{push_folder, sync_folder},
+    sync::{push_folder, sync_folder_resuming, Progress, SyncOptions},
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -317,13 +317,13 @@ pub fn lock_sync() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// Pulls new mail from every folder of the account. Messages stay on the server.
-pub fn sync(dir: &Path, a: &MailAccount) -> AccountSync {
+pub fn sync(dir: &Path, a: &MailAccount, progress: Progress) -> AccountSync {
     let _guard = lock_sync();
     let mut out = AccountSync {
         email: a.email.clone(),
         ..Default::default()
     };
-    if let Err(e) = sync_into(dir, a, &mut out) {
+    if let Err(e) = sync_into(dir, a, &mut out, progress) {
         out.error = e;
     }
     out
@@ -352,15 +352,23 @@ fn sync_pop3_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<
     Ok(())
 }
 
-fn sync_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<(), String> {
+fn sync_into(
+    dir: &Path,
+    a: &MailAccount,
+    out: &mut AccountSync,
+    progress: Progress,
+) -> Result<(), String> {
     if a.incoming == Incoming::Pop3 {
         return sync_pop3_into(dir, a, out);
     }
     let pw = password(dir, a)?;
-    let mut client =
-        imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)
-            .map_err(|e| e.to_string())?;
-    let folders = client.list_folders().map_err(|e| e.to_string())?;
+    let connect = || {
+        let mut c =
+            imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, &pw)?;
+        let folders = c.list_folders()?;
+        Ok((c, folders))
+    };
+    let (mut client, folders) = connect().map_err(crate::gmail::sync_error)?;
     let mut store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
     let account = store
         .ensure_account(&a.email, &a.name)
@@ -370,7 +378,16 @@ fn sync_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<(), S
         .set_server_folders(account, &labels)
         .map_err(|e| e.to_string())?;
     for f in &folders {
-        match sync_folder(&mut store, &mut client, account, &f.name) {
+        match sync_folder_resuming(
+            &mut store,
+            &mut client,
+            &mut || connect().map(|(c, _)| c),
+            &mut std::thread::sleep,
+            account,
+            &f.name,
+            SyncOptions::default(),
+            progress,
+        ) {
             Ok(r) => {
                 out.folders += 1;
                 out.added += r.added;
@@ -384,8 +401,16 @@ fn sync_into(dir: &Path, a: &MailAccount, out: &mut AccountSync) -> Result<(), S
                     }
                 }
             }
-            Err(e) if out.error.is_empty() => out.error = format!("{}: {e}", f.name),
-            Err(_) => {}
+            Err(e) => {
+                // Reconnecting did not help either: the other folders would only wait as long.
+                let lost = e.is_connection();
+                if out.error.is_empty() {
+                    out.error = format!("{}: {}", f.name, crate::gmail::sync_error(e));
+                }
+                if lost {
+                    return Ok(());
+                }
+            }
         }
     }
     let _ = client.logout();
