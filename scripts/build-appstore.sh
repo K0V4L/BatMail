@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the sandboxed StormBox and the signed .pkg for App Store Connect. See docs/app-store.md.
+# Builds the sandboxed StormBOX and the signed .pkg for App Store Connect. See docs/app-store.md.
 #
 #   APPLE_TEAM_ID             e.g. AB12CD34EF
 #   APPLE_SIGNING_IDENTITY    "Apple Distribution: Name (TEAMID)"
@@ -27,7 +27,7 @@ npm run tauri build -- --bundles app --target universal-apple-darwin \
   --config src-tauri/tauri.appstore.conf.json \
   --config "{\"bundle\":{\"macOS\":{\"entitlements\":\"$out/Entitlements.plist\"}}}"
 
-app=target/universal-apple-darwin/release/bundle/macos/StormBox.app
+app=target/universal-apple-darwin/release/bundle/macos/StormBOX.app
 codesign --verify --strict --verbose=2 "$app"
-xcrun productbuild --sign "$APPLE_INSTALLER_IDENTITY" --component "$app" /Applications "$out/StormBox-$version.pkg"
-echo "Gotowe: $out/StormBox-$version.pkg"
+xcrun productbuild --sign "$APPLE_INSTALLER_IDENTITY" --component "$app" /Applications "$out/StormBOX-$version.pkg"
+echo "Gotowe: $out/StormBOX-$version.pkg"

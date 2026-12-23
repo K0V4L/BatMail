@@ -833,7 +833,7 @@ const clockTick = singleFlight(async () => {
       const text = fresh.length === 1 ? { title: fresh[0].subject || t("comp.noSubject"), body: fresh[0].note || fromLabel(fresh[0]) }
         : { title: t("rm.many", { n: fresh.length }), body: fresh.map((r) => r.subject || t("comp.noSubject")).slice(0, 4).join("\n") };
       // Without details, as set for new mail. Asked for by the user, a reminder shows even when those are off.
-      await notifier.show(notifySettings.mode === "count" ? { title: "StormBox", body: t("rm.many", { n: fresh.length }) } : text, notifySettings.sound);
+      await notifier.show(notifySettings.mode === "count" ? { title: "StormBOX", body: t("rm.many", { n: fresh.length }) } : text, notifySettings.sound);
       await backend.remindersNotified();
       await loadReminders();
     } else if (before) renderDueReminders();

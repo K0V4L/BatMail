@@ -386,7 +386,7 @@ fn run_effect(
         Action::RunProgram { path } => {
             if access::sandboxed() {
                 return Err(
-                    "ta wersja StormBox (z App Store) nie może uruchamiać programów".into(),
+                    "ta wersja StormBOX (z App Store) nie może uruchamiać programów".into(),
                 );
             }
             if !approved.programs.iter().any(|p| p == path) {

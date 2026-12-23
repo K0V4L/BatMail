@@ -52,7 +52,7 @@ fn invalid(msg: &str) -> Error {
 }
 
 fn not_a_backup() -> Error {
-    invalid("To nie jest kopia zapasowa StormBox (pliki .tbk nie są obsługiwane)")
+    invalid("To nie jest kopia zapasowa StormBOX (pliki .tbk nie są obsługiwane)")
 }
 
 /// `path` with a suffix appended to the file name (`x.sqlite` -> `x.sqlite-wal`).
@@ -257,7 +257,7 @@ fn open_checked(path: &Path, flags: OpenFlags, password: Option<&str>) -> Result
     };
     if newer("format_version", FORMAT_VERSION)? || newer("schema_version", SCHEMA_VERSION)? {
         return Err(invalid(
-            "Kopia pochodzi z nowszej wersji StormBox; zaktualizuj aplikację",
+            "Kopia pochodzi z nowszej wersji StormBOX; zaktualizuj aplikację",
         ));
     }
     let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
@@ -321,9 +321,9 @@ pub fn prepare_restore(
 }
 
 /// Start of the names of backups made by themselves; the rest is `YYYY-MM-DD-HHMMSS`.
-const AUTO_PREFIX: &str = "StormBox-auto-";
-/// The same from before the app was renamed; those files still count and get pruned.
-const OLD_AUTO_PREFIX: &str = "BatMail-auto-";
+const AUTO_PREFIX: &str = "StormBOX-auto-";
+/// The same under the app's earlier names; those files still count and get pruned.
+const OLD_AUTO_PREFIXES: [&str; 2] = ["StormBox-auto-", "BatMail-auto-"];
 
 /// File name for an automatic backup made at `stamp` (local time, `YYYY-MM-DD-HHMMSS`).
 pub fn auto_name(stamp: &str) -> Result<String> {
@@ -343,8 +343,9 @@ fn is_stamp(s: &str) -> bool {
 
 /// The part of an automatic backup's file name after the prefix.
 fn auto_stamp(name: &str) -> Option<&str> {
-    name.strip_prefix(AUTO_PREFIX)
-        .or_else(|| name.strip_prefix(OLD_AUTO_PREFIX))
+    std::iter::once(AUTO_PREFIX)
+        .chain(OLD_AUTO_PREFIXES)
+        .find_map(|prefix| name.strip_prefix(prefix))
 }
 
 /// Deletes the oldest automatic backups in `folder` beyond the newest `keep`. Other files,
@@ -430,8 +431,10 @@ mod tests {
     fn automatic_backups_from_before_the_rename_are_pruned_by_date() {
         let dir = std::env::temp_dir().join(format!("batmail-prune-old-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let old = ["2026-01-01-080000", "2026-01-02-080000"]
-            .map(|s| format!("{OLD_AUTO_PREFIX}{s}.{EXTENSION}"));
+        let old = [
+            format!("BatMail-auto-2026-01-01-080000.{EXTENSION}"),
+            format!("StormBox-auto-2026-01-02-080000.{EXTENSION}"),
+        ];
         let new = auto_name("2026-01-03-080000").unwrap();
         for n in old.iter().chain([&new]) {
             std::fs::write(dir.join(n), b"x").unwrap();
@@ -447,9 +450,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("batmail-prune-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mine = [
-            "StormBox-2026-01-01.bmbk",
-            "StormBox-auto-notatki.bmbk",
-            "StormBox-auto-2026-01-01-080000.txt",
+            "StormBOX-2026-01-01.bmbk",
+            "StormBOX-auto-notatki.bmbk",
+            "StormBOX-auto-2026-01-01-080000.txt",
         ];
         let auto: Vec<String> = [
             "2026-01-01-080000",

@@ -66,5 +66,5 @@ export function applyRestoredSettings(storage: KeyValueStore, json: string): { a
 
 export function backupFileName(now: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
-  return `StormBox-${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}.${BACKUP_EXTENSION}`;
+  return `StormBOX-${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}.${BACKUP_EXTENSION}`;
 }

@@ -47,7 +47,7 @@ pub fn quarantine(path: &Path) {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let value = format!("0081;{secs:x};StormBox;");
+    let value = format!("0081;{secs:x};StormBOX;");
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
         return;
     };
@@ -84,7 +84,7 @@ pub fn notify(_app: &tauri::AppHandle, title: &str, body: &str, sound: bool) -> 
             .map(|_| ())
             .map_err(err);
     }
-    Err("powiadomienia działają tylko w StormBox.app".into())
+    Err("powiadomienia działają tylko w StormBOX.app".into())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -127,7 +127,7 @@ mod mac {
     fn log(what: &str, error: *mut NSError) {
         // Safety: null, or an error object that lives for as long as the callback runs.
         if let Some(e) = unsafe { error.as_ref() } {
-            eprintln!("StormBox: {what}: {}", e.localizedDescription());
+            eprintln!("StormBOX: {what}: {}", e.localizedDescription());
         }
     }
 

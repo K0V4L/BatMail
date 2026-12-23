@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>StormBox</title>
+  <title>StormBOX</title>
   <link rel="icon" type="image/png" href="/logo.png">
   <link rel="stylesheet" href="/src/styles.css" />
   <link rel="stylesheet" href="/src/retro.css" />
@@ -15,7 +15,7 @@
     <!-- Pasek menu + ikon -->
     <header class="bg-slate-100 border-b border-slate-200 shrink-0 select-none">
       <div id="menubar" class="h-8 px-3 flex items-center gap-2 text-xs text-slate-700">
-        <img src="/logo.png" alt="StormBox" title="StormBox" class="w-5 h-5 shrink-0" draggable="false">
+        <img src="/logo.png" alt="StormBOX" title="StormBOX" class="w-5 h-5 shrink-0" draggable="false">
         <span class="text-slate-300">⋮</span>
         <span class="menu-item" data-menu="message" data-i18n="menu.message">Wiadomość</span><span class="menu-item" data-menu="specials" data-i18n="menu.specials">Specjalne</span><span class="menu-item" data-menu="folder" data-i18n="menu.folder">Folder</span><span class="menu-item" data-menu="account" data-i18n="menu.account">Konto</span><span class="menu-item" data-menu="tools" data-i18n="menu.tools">Narzędzia</span><span class="menu-item" data-menu="view" data-i18n="menu.view">Widok</span><span class="menu-item" data-menu="options" data-i18n="menu.options">Opcje</span><span class="menu-item" data-menu="help" data-i18n="menu.help">Pomoc</span>
         <nav class="ml-auto flex items-center gap-1 text-xs">
@@ -362,7 +362,7 @@
       <div class="max-w-5xl space-y-3 text-xs">
         <div>
           <h2 class="text-sm font-semibold text-slate-900" data-i18n="sec.keysTitle">Klucze OpenPGP i certyfikaty S/MIME</h2>
-          <p class="text-slate-500 mt-1" data-i18n="sec.keysDesc">Klucze prywatne są zapisane tylko w postaci chronionej hasłem (OpenPGP) lub jako plik PKCS#12 z hasłem (S/MIME). StormBox pyta o hasło przy podpisywaniu i odszyfrowywaniu i może je pamiętać do zamknięcia aplikacji.</p>
+          <p class="text-slate-500 mt-1" data-i18n="sec.keysDesc">Klucze prywatne są zapisane tylko w postaci chronionej hasłem (OpenPGP) lub jako plik PKCS#12 z hasłem (S/MIME). StormBOX pyta o hasło przy podpisywaniu i odszyfrowywaniu i może je pamiętać do zamknięcia aplikacji.</p>
         </div>
         <div class="flex flex-wrap gap-2 items-center">
           <button id="btn-key-generate" class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" data-i18n="sec.genButton">Nowy klucz OpenPGP…</button>
@@ -431,7 +431,7 @@
       <div class="max-w-2xl space-y-4 text-xs">
         <div>
           <h2 class="text-sm font-semibold text-slate-900" data-i18n="acc.title">Konto Gmail (IMAP + OAuth)</h2>
-          <p class="text-slate-500 mt-1" data-i18n="acc.desc">Logowanie odbywa się w przeglądarce, hasło nie trafia do StormBox. Token odświeżania jest w Pęku kluczy macOS. Działa tylko w aplikacji, nie w oknie przeglądarki.</p>
+          <p class="text-slate-500 mt-1" data-i18n="acc.desc">Logowanie odbywa się w przeglądarce, hasło nie trafia do StormBOX. Token odświeżania jest w Pęku kluczy macOS. Działa tylko w aplikacji, nie w oknie przeglądarki.</p>
         </div>
         <details class="bg-white border border-slate-200 rounded-lg p-3">
           <summary class="cursor-pointer font-medium text-slate-700" data-i18n="acc.howTo">Jak uzyskać Client ID</summary>
@@ -465,7 +465,7 @@
         </div>
         <label class="flex items-start gap-2 text-slate-700">
           <input id="gm-mark-seen" type="checkbox" class="mt-0.5" checked />
-          <span><span data-i18n="acc.markSeen">Oznaczaj pobrane wiadomości jako przeczytane na Gmailu</span><br><span class="text-slate-500" data-i18n="acc.markSeenHint">Pobieranie poczty niczego na Gmailu nie usuwa ani nie przenosi. W StormBox nowe wiadomości pozostają nieprzeczytane.</span></span>
+          <span><span data-i18n="acc.markSeen">Oznaczaj pobrane wiadomości jako przeczytane na Gmailu</span><br><span class="text-slate-500" data-i18n="acc.markSeenHint">Pobieranie poczty niczego na Gmailu nie usuwa ani nie przenosi. W StormBOX nowe wiadomości pozostają nieprzeczytane.</span></span>
         </label>
         <div class="flex flex-wrap gap-2">
           <button id="gm-save" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-medium" data-i18n="acc.save">Zapisz ustawienia</button>
@@ -480,7 +480,7 @@
           <button id="ma-new" class="mt-2 px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium" data-i18n="ma.new">Nowe konto…</button>
         </div>
         <div class="pt-2 border-t border-slate-200">
-          <h2 class="text-sm font-semibold text-slate-900" data-i18n="acc.listTitle">Konta w StormBox</h2>
+          <h2 class="text-sm font-semibold text-slate-900" data-i18n="acc.listTitle">Konta w StormBOX</h2>
           <p class="text-slate-500 mt-1" data-i18n="acc.listDesc">Usunięcie konta kasuje z tego Maca jego pobraną pocztę, foldery, kontakty i kolejkę wysyłki. Poczta na serwerze zostaje. To samo robi menu Konto › Usuń konto.</p>
           <ul id="acc-list" class="mt-2 space-y-1"></ul>
         </div>

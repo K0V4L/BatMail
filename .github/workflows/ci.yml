@@ -33,7 +33,7 @@ jobs:
       - run: cargo test -p batmail-core
 
   macos:
-    name: Build StormBox.app (macOS, ad hoc signature)
+    name: Build StormBOX.app (macOS, ad hoc signature)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -70,10 +70,10 @@ jobs:
       - name: Bookmarks of picked folders (macOS only code)
         run: cargo test -p batmail --lib --target aarch64-apple-darwin access
       - name: Run in the App Sandbox and take over existing data
-        run: scripts/smoke-sandbox.sh target/universal-apple-darwin/release/bundle/macos/StormBox.app
+        run: scripts/smoke-sandbox.sh target/universal-apple-darwin/release/bundle/macos/StormBOX.app
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: StormBox-macos
+          name: StormBOX-macos
           path: |
             target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error

@@ -24,11 +24,11 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, te
 
 function build(): HTMLDialogElement {
   const d = el("dialog", "update-dialog about-dialog");
-  const logo = el("img", "block w-full rounded-lg mb-3");
-  logo.src = "/stormbox-logo.jpg";
+  const logo = el("img", "block w-40 h-40 mx-auto mb-2");
+  logo.src = "/app-icon.png";
   logo.alt = "";
   logo.draggable = false;
-  const name = el("h2", "text-base font-semibold text-slate-800 text-center", "StormBox");
+  const name = el("h2", "text-base font-semibold text-slate-800 text-center", "StormBOX");
   const version = el("p", "text-xs text-slate-600 text-center mb-2");
   const tagline = el("p", "text-xs text-slate-700 text-center mb-3");
   const author = el("p", "text-xs text-slate-700 text-center");
