@@ -68,7 +68,7 @@ jobs:
           codesign -s - --options runtime adhoc.app
           for id in unsigned adhoc; do echo "== $id"; open -W --stdout $PWD/$id.txt $id.app || true; cat $id.txt; done
       - name: Bookmarks of picked folders (macOS only code)
-        run: cargo test -p batmail --lib access:: --target aarch64-apple-darwin
+        run: cargo test -p batmail --lib --target aarch64-apple-darwin access
       - name: Run in the App Sandbox and take over existing data
         run: scripts/smoke-sandbox.sh target/universal-apple-darwin/release/bundle/macos/StormBox.app
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
