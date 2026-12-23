@@ -133,7 +133,7 @@ export function withSignatureRich(rich: string, sigText: string, sigHtml: string
   return { text, html: `${clean}\n${sig}` };
 }
 
-/** My own message without the signature BatMail put there; the composer adds one again. */
+/** My own message without the signature StormBox put there; the composer adds one again. */
 export function withoutRichSignature(html: string): string {
   const body = parse(html);
   body.querySelectorAll("[data-sig-id]").forEach((s) => s.remove());

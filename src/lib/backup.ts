@@ -1,5 +1,5 @@
 /**
- * Interface settings carried in a backup (Tools > Backup, as in The Bat!). Everything BatMail
+ * Interface settings carried in a backup (Tools > Backup, as in The Bat!). Everything StormBox
  * keeps in localStorage under `batmail.*`: templates, signatures, filters, folder colours,
  * language, zoom, theme, selection transparency. The mailbox itself is copied by the Rust side.
  */
@@ -66,5 +66,5 @@ export function applyRestoredSettings(storage: KeyValueStore, json: string): { a
 
 export function backupFileName(now: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
-  return `BatMail-${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}.${BACKUP_EXTENSION}`;
+  return `StormBox-${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}.${BACKUP_EXTENSION}`;
 }

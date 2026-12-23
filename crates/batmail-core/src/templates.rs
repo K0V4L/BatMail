@@ -18,7 +18,7 @@
 //! | `%Signature` | `SIGNATURE_MARKER`, replaced by the signature chosen by the rules engine |
 //! | `%QInclude="Name"` | the Quick Template `Name`, expanded in place (nesting up to 5 levels) |
 //! | `%ODateEn`, `%OTimeLongEn`, `%DateEn`, `%TimeLongEn` | the same dates written in English |
-//! | `%OInitials` | initials of the original sender (BatMail's own macro) |
+//! | `%OInitials` | initials of the original sender (StormBox's own macro) |
 //! | `%QuoteStyle="%OInitials>"` | the prefix of the `%Quotes` that come after it |
 //! | `%If:"a"="b":"then":"else"` | one of two texts; also `<>`, and `%If:"a":...` (not empty) |
 //! | `%Cookie="Name"` | a random line of a Quick Template or an approved text file |

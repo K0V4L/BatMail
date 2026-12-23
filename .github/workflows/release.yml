@@ -61,7 +61,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
-          releaseName: BatMail v__VERSION__
+          releaseName: StormBox v__VERSION__
           releaseBody: Zmiany opisane w historii repozytorium. Zainstalowana aplikacja pobierze tę wersję przez Pomoc → Sprawdź aktualizacje.
           # Draft until both architectures are uploaded, so the updater never sees half a release.
           releaseDraft: true

@@ -194,12 +194,14 @@ impl Authorization {
                             query_param(query, "code").map(Ok)
                         };
                     let (status, body) = match &result {
-                        Some(Ok(_)) => ("200 OK", "Zalogowano w BatMail. Możesz zamknąć tę kartę."),
-                        Some(Err(_)) => ("200 OK", "Logowanie nie powiodło się. Wróć do BatMail."),
+                        Some(Ok(_)) => {
+                            ("200 OK", "Zalogowano w StormBox. Możesz zamknąć tę kartę.")
+                        }
+                        Some(Err(_)) => ("200 OK", "Logowanie nie powiodło się. Wróć do StormBox."),
                         None => ("404 Not Found", "Nieprawidłowe żądanie."),
                     };
                     let page = format!(
-                        "<!doctype html><meta charset=utf-8><title>BatMail</title><p>{body}</p>"
+                        "<!doctype html><meta charset=utf-8><title>StormBox</title><p>{body}</p>"
                     );
                     let _ = write!(
                         stream,

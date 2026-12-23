@@ -30,7 +30,7 @@ pub fn must_ask(dir: &Path) -> CmdResult<bool> {
 /// Refuses work that would touch the database or its key while the app is locked.
 pub fn ensure_open(state: &AppState) -> CmdResult<()> {
     if state.locked.load(Ordering::SeqCst) {
-        return Err("BatMail jest zablokowany".into());
+        return Err("StormBox jest zablokowany".into());
     }
     Ok(())
 }
@@ -86,7 +86,7 @@ pub async fn app_start_over(app: tauri::AppHandle) -> CmdResult<String> {
     blocking(app, move |state| {
         let mut store = state.store.lock().map_err(err)?;
         if !state.locked.load(Ordering::SeqCst) {
-            return Err("BatMail nie jest zablokowany".into());
+            return Err("StormBox nie jest zablokowany".into());
         }
         let dir = &state.data_dir;
         let aside = put_aside(dir)?;

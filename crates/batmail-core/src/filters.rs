@@ -157,7 +157,7 @@ pub enum Action {
     CopyTo {
         label: String,
     },
-    /// Moves the message to the Trash of BatMail; the server keeps it.
+    /// Moves the message to the Trash of StormBox; the server keeps it.
     Delete,
     /// Deletes the message on the server: to its Trash folder, on POP3 for good.
     DeleteFromServer,

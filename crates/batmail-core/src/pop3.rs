@@ -1,4 +1,4 @@
-//! POP3 (RFC 1939) for accounts that offer no IMAP. Mail is always left on the server: BatMail
+//! POP3 (RFC 1939) for accounts that offer no IMAP. Mail is always left on the server: StormBox
 //! remembers each downloaded UIDL and fetches only new ones. `DELE` is sent only for messages the
 //! user explicitly chose to delete from the server, and takes effect at `QUIT`.
 

@@ -1286,7 +1286,7 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
             .map(|_| ())
     }
 
-    /// Changes the user made in BatMail. Flags use `UID STORE …FLAGS.SILENT`; deleting moves the
+    /// Changes the user made in StormBox. Flags use `UID STORE …FLAGS.SILENT`; deleting moves the
     /// messages to Trash (`UID MOVE`), and only in Trash deletes them for good, always by UID.
     fn apply_change(&mut self, folder: &str, action: ChangeAction, uids: &[u32]) -> Result<()> {
         if self.standard_selected {

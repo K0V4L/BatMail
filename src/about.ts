@@ -1,4 +1,4 @@
-/** "About BatMail" window (Help menu): name, version, runtime and the author line. */
+/** "About StormBox" window (Help menu): name, version, runtime and the author line. */
 import { onLangChange, t } from "./i18n";
 
 export const AUTHOR = "Storm32@Robert Magdziarz";
@@ -16,11 +16,11 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, te
 
 function build(): HTMLDialogElement {
   const d = el("dialog", "update-dialog about-dialog");
-  const logo = el("img", "w-16 h-16 mx-auto mb-2");
-  logo.src = "/logo.png";
+  const logo = el("img", "block w-full rounded-lg mb-3");
+  logo.src = "/stormbox-logo.jpg";
   logo.alt = "";
   logo.draggable = false;
-  const name = el("h2", "text-base font-semibold text-slate-800 text-center", "BatMail");
+  const name = el("h2", "text-base font-semibold text-slate-800 text-center", "StormBox");
   const version = el("p", "text-xs text-slate-600 text-center mb-2");
   const tagline = el("p", "text-xs text-slate-700 text-center mb-3");
   const author = el("p", "text-xs text-slate-700 text-center");
