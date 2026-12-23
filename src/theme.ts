@@ -1,5 +1,5 @@
-/** Colour themes in Widok → Motywy. The colours live in styles.css under html[data-theme]. */
-export const THEMES = ["green", "orange", "blue", "thebat"] as const;
+/** Colour themes in Widok → Motywy. The colours live in styles.css (retro: retro.css) under html[data-theme]. */
+export const THEMES = ["green", "orange", "blue", "thebat", "retro"] as const;
 export type Theme = (typeof THEMES)[number];
 const KEY = "batmail.theme";
 
