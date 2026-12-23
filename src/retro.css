@@ -1,0 +1,139 @@
+/*
+ * Motyw „Retro”: pixel art. Kolory z logo (granat, turkus, pomarańcz, róż), pikselowa czcionka
+ * VT323 (OFL), ramki z wyciętymi rogami i ikony 16×16 z scripts/pixel-icons.mjs.
+ * Ładowany po styles.css, żeby przy równej sile selektora wygrywał.
+ */
+/*
+ * VT323 powiększona o 1/3 (unitsPerEm 750 zamiast 1000): z natury jest drobna, a tak tekst 12 px
+ * ma siatkę 16 px, dla której ją narysowano. ?no-inline: CSP nie wpuszcza czcionek z data:.
+ */
+@font-face { font-family: "Retro VT323"; font-display: swap; src: url("./assets/retro/vt323-latin-ext.woff2?no-inline") format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF,U+20A0-20AB,U+20AD-20C0; }
+@font-face { font-family: "Retro VT323"; font-display: swap; src: url("./assets/retro/vt323-latin.woff2?no-inline") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215; }
+
+:root[data-theme="retro"] {
+  --icon: #3fd0d4; --accent: #ff5fae; --sel: #8a1f63;
+  /* Prostokąt bez narożnych pikseli. */
+  --px: 2px;
+  --notch: polygon(var(--px) 0, calc(100% - var(--px)) 0, calc(100% - var(--px)) var(--px), 100% var(--px), 100% calc(100% - var(--px)), calc(100% - var(--px)) calc(100% - var(--px)), calc(100% - var(--px)) 100%, var(--px) 100%, var(--px) calc(100% - var(--px)), 0 calc(100% - var(--px)), 0 var(--px), var(--px) var(--px));
+}
+[data-theme="retro"] .dark {
+  --color-slate-50: #121936; --color-slate-100: #1a2347; --color-slate-200: #2b3768; --color-slate-300: #3f4e8c;
+  --color-slate-400: #93a0cf; --color-slate-500: #a9b4dc; --color-slate-600: #c3cbeb; --color-slate-700: #d8def5;
+  --color-slate-800: #eaeeff; --color-slate-900: #ffffff;
+  /* Odnośniki, ostrzeżenia i plakietka reguły: odcienie czytelne na granacie. */
+  --color-blue-500: #ffd23f; --color-blue-700: #7fb2ff; --color-sky-600: #7fb2ff; --color-red-600: #ff7a86; --color-red-700: #ff7a86;
+  --color-indigo-100: #2b3768; --color-indigo-800: #cbbcff;
+  background: #0b1026; color: #eaeeff;
+  font-variant-ligatures: none;
+  font-family: "Retro VT323", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+/* Treść wiadomości zostaje w zwykłej czcionce: ma się dobrze czytać i wyglądać jak u odbiorcy. */
+[data-theme="retro"] :is(#reader-body, #comp-body, .sig-paper) { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif; }
+
+[data-theme="retro"] .dark .bg-white { background-color: #0e142e; }
+[data-theme="retro"] .dark :is(input, select, textarea).bg-white { background-color: #080c1e; }
+[data-theme="retro"] .dark :is(input, select, textarea) { color: #eaeeff; }
+[data-theme="retro"] header { background-color: #1a2347; border-bottom: 2px solid #3f4e8c; }
+[data-theme="retro"] #menubar img { image-rendering: pixelated; }
+
+/* Same kąty proste; treść listu, stopki i edytora zostaje nietknięta. */
+[data-theme="retro"] .dark :is([class*="rounded"], .menu-item, .menu-pop, .tool-btn, .update-dialog, .att-chip, .att-tool, .img-bar, .reader-format, .msg-frame, .sig-paper, #comp-rich, #rich-tools, #rich-tools button) { border-radius: 0; }
+
+[data-theme="retro"] .dark button { --face: #2b3768; }
+/* Przyciski: jasna krawędź u góry, ciemna u dołu, wciśnięte po kliknięciu. */
+[data-theme="retro"] .dark :is(button.border:not([data-park]), button.bg-blue-600:not([aria-current]), button.bg-emerald-600, .action-pill, .tab-btn.bg-slate-300, .att-tool) {
+  border: 0;
+  background-color: var(--face);
+  box-shadow: inset 0 2px 0 rgb(255 255 255 / 0.22), inset 0 -2px 0 rgb(0 0 0 / 0.4);
+  clip-path: var(--notch);
+}
+[data-theme="retro"] .dark button.bg-blue-600:not([aria-current]) { --face: #2b62c8; }
+[data-theme="retro"] .dark button.bg-emerald-600 { --face: #2a7d3c; }
+[data-theme="retro"] .dark .action-pill.bg-slate-800 { --face: #a3286f; }
+[data-theme="retro"] .dark :is(button.border, button.bg-blue-600, button.bg-emerald-600, .action-pill, .att-tool):not([data-park], [aria-current], :disabled):hover { filter: brightness(1.2); }
+[data-theme="retro"] .dark :is(button.border, button.bg-blue-600, button.bg-emerald-600, .action-pill, .att-tool):not([data-park], [aria-current], :disabled):active { box-shadow: inset 0 2px 0 rgb(0 0 0 / 0.4); }
+/* VT323 jest szersza od czcionki systemowej: niech łamie się podpowiedź obok, nie przycisk. */
+[data-theme="retro"] #composer-pane button { white-space: nowrap; }
+[data-theme="retro"] .dark input { accent-color: var(--accent); }
+/* Obrys fokusu ginąłby pod wyciętymi rogami, więc jest w środku. */
+[data-theme="retro"] .dark button:focus-visible { outline: 2px solid #ffd23f; outline-offset: -2px; }
+
+/* Menu */
+[data-theme="retro"] .menu-item.open, [data-theme="retro"] .tool-btn:hover:not(:disabled) { background: #2b3768; }
+[data-theme="retro"] .tool-btn { color: #c3cbeb; clip-path: var(--notch); }
+[data-theme="retro"] .menu-pop { background: #1a2347; border: 2px solid #5a6cb8; box-shadow: 4px 4px 0 rgb(0 0 0 / 0.55); }
+[data-theme="retro"] .menu-entry { color: #eaeeff; }
+[data-theme="retro"] .menu-entry:disabled { color: #6e7bb0; }
+[data-theme="retro"] .menu-hint { color: #a9b4dc; }
+[data-theme="retro"] .menu-sep { border-top: 2px dotted #3f4e8c; }
+
+/* Okna: gruba ramka i twardy cień. */
+[data-theme="retro"] .dark :is([role="dialog"].shadow-xl, [role="dialog"] > .shadow-xl, form.shadow-xl, #composer-pane, .update-dialog) { border: 2px solid #5a6cb8; box-shadow: 6px 6px 0 rgb(0 0 0 / 0.55); }
+[data-theme="retro"].compose-window .dark #composer-pane { border: 0; box-shadow: none; }
+
+/* Listy i zaznaczenie: płasko, krycie nadal według Widok → Przezroczystość. */
+[data-theme="retro"] .dark .mail-card:not(.selected) { background: #121936; }
+[data-theme="retro"] .dark .mail-card:not(.selected):hover { background: #1a2347; }
+[data-theme="retro"] .dark .folder-active, [data-theme="retro"] .dark .mail-card.selected {
+  background: color-mix(in srgb, var(--fill) calc(var(--row-opacity) * 100%), transparent) border-box;
+  outline: 0;
+  border-radius: 0;
+  box-shadow: inset 0 0 0 2px var(--accent);
+  clip-path: var(--notch);
+}
+[data-theme="retro"] .dark .mail-card.selected { --color-slate-400: #ccd3ee; --color-slate-500: #dde2f7; }
+[data-theme="retro"] .dark .folder-active:focus-visible { box-shadow: inset 0 0 0 2px #ffd23f; }
+[data-theme="retro"] .dark .mail-card .rounded-full { --px: 4px; clip-path: var(--notch); }
+[data-theme="retro"] .dark .att-chip { border-width: 2px; }
+
+/* Zakładki pod listą */
+[data-theme="retro"] .ftab[aria-pressed="true"] { background: #2b3768; box-shadow: inset 0 3px 0 var(--accent); }
+
+/* Paski przewijania z kwadratowych pikseli */
+[data-theme="retro"] .dark ::-webkit-scrollbar { width: 12px; height: 12px; }
+[data-theme="retro"] .dark #toolbar::-webkit-scrollbar { display: none; }
+[data-theme="retro"] .dark ::-webkit-scrollbar-track { background: repeating-conic-gradient(#1a2347 0 25%, #0b1026 0 50%) 0 0 / 4px 4px; }
+[data-theme="retro"] .dark ::-webkit-scrollbar-thumb { background: #5a6cb8; border-radius: 0; box-shadow: inset 2px 2px 0 rgb(255 255 255 / 0.25), inset -2px -2px 0 rgb(0 0 0 / 0.35); }
+
+/* Ikony folderów i kosza na liście */
+[data-theme="retro"] .folder-icon { width: 16px; height: 16px; vertical-align: -3px; background: center / 16px no-repeat; }
+[data-theme="retro"] .folder-icon > *, [data-theme="retro"] .row-trash svg > * { display: none; }
+[data-theme="retro"] .row-trash svg { width: 16px; height: 16px; background: currentColor; -webkit-mask: url("./assets/retro/trash.svg") center / 16px no-repeat; mask: url("./assets/retro/trash.svg") center / 16px no-repeat; }
+[data-theme="retro"] .folder-icon[data-icon="inbox"] { background-image: url("./assets/retro/inbox.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="outbox"] { background-image: url("./assets/retro/outbox.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="sent"] { background-image: url("./assets/retro/sent.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="starred"] { background-image: url("./assets/retro/star.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="unread"] { background-image: url("./assets/retro/unread.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="all"] { background-image: url("./assets/retro/all.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="parked"] { background-image: url("./assets/retro/parked.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="attachments"] { background-image: url("./assets/retro/attachments.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="draft"] { background-image: url("./assets/retro/draft.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="spam"] { background-image: url("./assets/retro/spam.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="trash"] { background-image: url("./assets/retro/trash.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="bell"] { background-image: url("./assets/retro/bell.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="finder"] { background-image: url("./assets/retro/finder.svg"); }
+[data-theme="retro"] .folder-icon[data-icon="folder"] { background-image: url("./assets/retro/folder.svg"); }
+
+/* Ikony na pasku */
+[data-theme="retro"] #toolbar :is(.act-icon, .delete-server-icon) { display: block; width: 16px; height: 16px; margin: 1px 0; rotate: none; font-size: 0; background-position: center; background-size: 16px; background-repeat: no-repeat; }
+[data-theme="retro"] #toolbar :is(.act-icon, .delete-server-icon) svg { display: none; }
+[data-theme="retro"] #toolbar [data-tool="getMail"] > :first-child { background-image: url("./assets/retro/get.svg"); }
+[data-theme="retro"] #toolbar [data-tool="sendQueued"] > :first-child { background-image: url("./assets/retro/outbox.svg"); }
+[data-theme="retro"] #toolbar [data-tool="new"] > :first-child { background-image: url("./assets/retro/new.svg"); }
+[data-theme="retro"] #toolbar [data-tool="reply"] > :first-child { background-image: url("./assets/retro/reply.svg"); }
+[data-theme="retro"] #toolbar [data-tool="replyAll"] > :first-child { background-image: url("./assets/retro/reply-all.svg"); }
+[data-theme="retro"] #toolbar [data-tool="forward"] > :first-child { background-image: url("./assets/retro/forward.svg"); }
+[data-theme="retro"] #toolbar [data-tool="deleteServer"] > :first-child { background-image: url("./assets/retro/delete-server.svg"); }
+[data-theme="retro"] #toolbar [data-tool="delete"] > :first-child { background-image: url("./assets/retro/trash.svg"); }
+[data-theme="retro"] #toolbar [data-tool="markRead"] > :first-child { background-image: url("./assets/retro/check.svg"); }
+[data-theme="retro"] #toolbar [data-tool="star"] > :first-child { background-image: url("./assets/retro/star.svg"); }
+[data-theme="retro"] #toolbar [data-tool="park"] > :first-child { background-image: url("./assets/retro/parked.svg"); }
+[data-theme="retro"] #toolbar [data-tool="nextUnread"] > :first-child { background-image: url("./assets/retro/next.svg"); }
+[data-theme="retro"] #toolbar [data-tool="print"] > :first-child { background-image: url("./assets/retro/print.svg"); }
+[data-theme="retro"] #toolbar [data-tool="source"] > :first-child { background-image: url("./assets/retro/source.svg"); }
+[data-theme="retro"] #toolbar [data-tool="finder"] > :first-child { background-image: url("./assets/retro/finder.svg"); }
+[data-theme="retro"] #toolbar [data-tool="contacts"] > :first-child { background-image: url("./assets/retro/contacts.svg"); }
+[data-theme="retro"] #toolbar [data-tool="notes"] > :first-child { background-image: url("./assets/retro/notes.svg"); }
+[data-theme="retro"] #toolbar [data-tool="lock"] > :first-child { background-image: url("./assets/retro/lock.svg"); }
+[data-theme="retro"] #toolbar [data-tool="export"] > :first-child { background-image: url("./assets/retro/export.svg"); }
+[data-theme="retro"] #toolbar [data-tool="import"] > :first-child { background-image: url("./assets/retro/import.svg"); }
