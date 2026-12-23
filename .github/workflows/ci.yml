@@ -33,7 +33,7 @@ jobs:
       - run: cargo test -p batmail-core
 
   macos:
-    name: Build StormBox.app (macOS, unsigned)
+    name: Build StormBOX.app (macOS, unsigned)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -52,7 +52,7 @@ jobs:
         run: npm run tauri build -- --target universal-apple-darwin
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: StormBox-macos
+          name: StormBOX-macos
           path: |
             target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error

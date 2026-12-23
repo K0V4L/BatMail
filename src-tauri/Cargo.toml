@@ -1,6 +1,6 @@
 [package]
 name = "batmail"
-description = "StormBox — klient pocztowy dla macOS wzorowany na The Bat!"
+description = "StormBOX — klient pocztowy dla macOS wzorowany na The Bat!"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

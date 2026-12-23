@@ -439,7 +439,7 @@ fn quarantine(path: &std::path::Path) {
     let _ = std::process::Command::new("/usr/bin/xattr")
         .arg("-w")
         .arg("com.apple.quarantine")
-        .arg(format!("0081;{secs:x};StormBox;"))
+        .arg(format!("0081;{secs:x};StormBOX;"))
         .arg(path)
         .status();
 }
@@ -1557,7 +1557,7 @@ async fn create_backup(
         let Some(path) = app
             .dialog()
             .file()
-            .add_filter("StormBox", &[backup::EXTENSION])
+            .add_filter("StormBOX", &[backup::EXTENSION])
             .set_file_name(batmail_core::attachments::safe_filename(&file_name))
             .blocking_save_file()
         else {
@@ -1596,7 +1596,7 @@ async fn pick_backup(app: tauri::AppHandle) -> CmdResult<Option<PickedBackup>> {
         let Some(path) = app
             .dialog()
             .file()
-            .add_filter("StormBox", &[backup::EXTENSION])
+            .add_filter("StormBOX", &[backup::EXTENSION])
             .blocking_pick_file()
         else {
             return Ok(None);
@@ -1824,7 +1824,7 @@ async fn open_composer(
             )
             .into(),
         ),
-        title: "StormBox".into(),
+        title: "StormBOX".into(),
         width: 1000.0,
         height: 720.0,
         min_width: Some(640.0),
@@ -1958,7 +1958,7 @@ pub fn run() {
             let locked = applock::must_ask(&dir)?;
             if !locked && dbcrypt::is_encrypted_file(&db_path(&dir))? {
                 let key = dbkey::load(&dir)?.ok_or(
-                    "Baza StormBox jest zaszyfrowana, a klucza nie ma w Pęku kluczy. Przywróć kopię zapasową.",
+                    "Baza StormBOX jest zaszyfrowana, a klucza nie ma w Pęku kluczy. Przywróć kopię zapasową.",
                 )?;
                 dbcrypt::set_key(Some(key));
             }
@@ -2128,7 +2128,7 @@ pub fn run() {
             set_db_encryption
         ])
         .run(tauri::generate_context!())
-        .expect("error while running StormBox");
+        .expect("error while running StormBOX");
 }
 
 #[cfg(test)]

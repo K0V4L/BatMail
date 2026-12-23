@@ -419,7 +419,7 @@ pub fn prepare_receipt(r: &Receipt) -> Result<Delivery> {
         .message_id(None)
         // Nobody's program should answer a receipt.
         .header(AutoSubmitted("auto-replied".into()));
-    let mut fields = format!("Reporting-UA: StormBox\r\nFinal-Recipient: rfc822;{from}\r\n");
+    let mut fields = format!("Reporting-UA: StormBOX\r\nFinal-Recipient: rfc822;{from}\r\n");
     if !r.message_id.is_empty() {
         builder = builder
             .in_reply_to(r.message_id.to_string())

@@ -27,7 +27,7 @@ export function notificationText(
   a: Arrivals, mode: NotifyMode, words: { count: (n: number) => string; noSubject: string },
 ): { title: string; body: string } | null {
   if (mode === "off" || a.count <= 0) return null;
-  if (mode === "count" || !a.newest.length) return { title: "StormBox", body: words.count(a.count) };
+  if (mode === "count" || !a.newest.length) return { title: "StormBOX", body: words.count(a.count) };
   const subject = (s: string) => clip(s || words.noSubject, 100);
   if (a.count === 1) return { title: clip(a.newest[0].from, 60), body: subject(a.newest[0].subject) };
   const lines = a.newest.map((m) => `${clip(m.from, 40)}: ${subject(m.subject)}`);

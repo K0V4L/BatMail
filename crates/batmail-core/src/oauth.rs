@@ -195,13 +195,13 @@ impl Authorization {
                         };
                     let (status, body) = match &result {
                         Some(Ok(_)) => {
-                            ("200 OK", "Zalogowano w StormBox. Możesz zamknąć tę kartę.")
+                            ("200 OK", "Zalogowano w StormBOX. Możesz zamknąć tę kartę.")
                         }
-                        Some(Err(_)) => ("200 OK", "Logowanie nie powiodło się. Wróć do StormBox."),
+                        Some(Err(_)) => ("200 OK", "Logowanie nie powiodło się. Wróć do StormBOX."),
                         None => ("404 Not Found", "Nieprawidłowe żądanie."),
                     };
                     let page = format!(
-                        "<!doctype html><meta charset=utf-8><title>StormBox</title><p>{body}</p>"
+                        "<!doctype html><meta charset=utf-8><title>StormBOX</title><p>{body}</p>"
                     );
                     let _ = write!(
                         stream,
