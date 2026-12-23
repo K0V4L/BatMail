@@ -143,49 +143,6 @@ body {
 /* These rules are outside Tailwind's layers and would otherwise override its .hidden. */
 .img-bar.hidden, .reader-format.hidden { display: none; }
 
-/*
- * Motyw „The Bat”: kolory ciemnego The Bat! 10. W odróżnieniu od pozostałych zmienia też tła,
- * a ikony na pasku są wielobarwne (własne rysunki w src/assets/thebat).
- */
-:root[data-theme="thebat"] { --icon: #9cc6f0; --accent: #5fa8f5; --sel: #2b4a78; }
-[data-theme="thebat"] .dark {
-  --color-slate-50: #2a2a2a; --color-slate-100: #303030; --color-slate-200: #3c3c3c; --color-slate-300: #4e4e4e;
-  --color-slate-400: #9a9a9a; --color-slate-500: #ababab;
-}
-[data-theme="thebat"] .dark .bg-white, [data-theme="thebat"] .dark .mail-card:not(.selected) { background-color: #2a2a2a; }
-[data-theme="thebat"] .dark :is(input, select, textarea).bg-white { background-color: #363636; }
-[data-theme="thebat"] .dark .mail-card:not(.selected):hover { background-color: #333333; }
-/* Zaznaczenie płaskie, bez szkła; obwódka tylko przy przezroczystości powyżej 75%, gdy tła prawie nie widać. */
-[data-theme="thebat"] .dark .folder-active, [data-theme="thebat"] .dark .mail-card.selected {
-  background: color-mix(in srgb, var(--fill) calc(var(--row-opacity) * 100%), transparent) border-box;
-  box-shadow: none;
-  border-radius: 0;
-  --ring: color-mix(in srgb, var(--accent) calc(max(0, 1 - var(--row-opacity) * 4) * 50%), transparent);
-}
-[data-theme="thebat"] header { background-color: #181818; }
-[data-theme="thebat"] #folder-tree [data-account] { border-bottom: 1px solid #2f4a70; }
-[data-theme="thebat"] .folder-icon { fill: rgb(47 127 230 / 0.6); }
-
-[data-theme="thebat"] header .act-icon { width: 24px; height: 19px; font-size: 0; background: center / contain no-repeat; }
-[data-theme="thebat"] header .act-icon svg { display: none; }
-[data-theme="thebat"] header .act-icon.own-glyph { width: auto; font-size: 17px; line-height: 19px; }
-[data-theme="thebat"] #btn-get-mail .act-icon { background-image: url("./assets/thebat/get.svg"); }
-[data-theme="thebat"] #btn-compose-new .act-icon { background-image: url("./assets/thebat/new.svg"); }
-[data-theme="thebat"] #btn-reply .act-icon { background-image: url("./assets/thebat/reply.svg"); }
-[data-theme="thebat"] #btn-reply-all .act-icon { background-image: url("./assets/thebat/reply-all.svg"); }
-[data-theme="thebat"] #btn-forward .act-icon { background-image: url("./assets/thebat/forward.svg"); }
-[data-theme="thebat"] #btn-import .act-icon { background-image: url("./assets/thebat/import.svg"); }
-[data-theme="thebat"] #btn-export .act-icon { rotate: none; background-image: url("./assets/thebat/export.svg"); }
-
-/* Skośne, kolorowe zakładki pod listą. */
-[data-theme="thebat"] #filter-tabs { background: #181818; }
-[data-theme="thebat"] .ftab { padding-inline: 12px; margin-right: -5px; color: #fff; clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 100%, 0 100%); }
-[data-theme="thebat"] .ftab[data-filter="unread"] { background: #3a7a3c; }
-[data-theme="thebat"] .ftab[data-filter="flagged"] { background: #b3282c; }
-[data-theme="thebat"] .ftab[data-filter="parked"] { background: #2b62b0; }
-[data-theme="thebat"] .ftab[data-filter="all"] { background: #2a2a2a; }
-[data-theme="thebat"] .ftab[aria-pressed="true"] { background: #000; box-shadow: inset 0 2px 0 var(--accent); font-weight: 600; }
-
 /* Folder under a dragged message. */
 .folder-drop { outline: 2px dashed var(--accent, #38bdf8); outline-offset: -2px; }
 /* A long folder list in "Move to" scrolls instead of leaving the window. */
