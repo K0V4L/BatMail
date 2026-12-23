@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
-/** Window zoom levels offered in Widok → Powiększenie, in percent. */
+/** Window zoom steps for Widok → Powiększ / Pomniejsz and ⌘+ / ⌘−, in percent. */
 export const ZOOM_LEVELS = [100, 110, 125, 150, 175] as const;
 export type ZoomLevel = (typeof ZOOM_LEVELS)[number];
 const KEY = "batmail.zoom";

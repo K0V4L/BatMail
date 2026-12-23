@@ -20,7 +20,7 @@ import { SafeHtml, html } from "./lib/html";
 
 const TRASH_SVG = new SafeHtml('<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>');
 import { mountMenus, type MenuItem } from "./menus";
-import { ZOOM_LEVELS, currentZoom, initZoom, setZoom, stepZoom } from "./zoom";
+import { currentZoom, initZoom, setZoom, stepZoom } from "./zoom";
 import { TRANSPARENCY_LEVELS, currentTransparency, initTransparency, previewTransparency, setTransparency } from "./highlight";
 import { THEMES, currentTheme, initTheme, previewTheme, setTheme } from "./theme";
 import { folderIcon } from "./folder-icons";
@@ -3582,9 +3582,6 @@ mountMenus($("menubar"), {
       preview: () => previewTransparency(n), endPreview: () => previewTransparency(null),
     })) },
     { sep: true, label: "" },
-    ...ZOOM_LEVELS.map((z): MenuItem => ({
-      label: t("m.zoom", { z }), hint: currentZoom() === z ? "✓" : z === 100 ? "⌘0" : "", run: () => void setZoom(z),
-    })),
     { label: t("m.zoomIn"), hint: "⌘+", disabled: currentZoom() === 175, run: () => void setZoom(stepZoom(currentZoom(), 1)) },
     { label: t("m.zoomOut"), hint: "⌘−", disabled: currentZoom() === 100, run: () => void setZoom(stepZoom(currentZoom(), -1)) },
     { sep: true, label: "" },
