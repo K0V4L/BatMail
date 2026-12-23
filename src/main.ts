@@ -3604,12 +3604,15 @@ mountMenus($("menubar"), {
     { label: t("m.autoUpdates"), hint: autoCheckEnabled() ? "✓" : "", run: () => setAutoCheck(!autoCheckEnabled()) },
     { sep: true, label: "" },
     { label: t("m.privacy"), run: openPrivacyPolicy },
-    { label: t("m.about"), run: () => showAbout(version, runtimeName()) },
+    { label: t("m.about"), run: openAbout },
   ],
 });
 
 let version = "";
 void appVersion().then((v) => { version = v; });
+function openAbout(): void { showAbout(version, runtimeName()); }
+// The logo at the left end of the menu bar opens the same window as Help → About.
+$("btn-about").addEventListener("click", openAbout);
 // A quiet check a few seconds after start: the window opens only when a newer version exists.
 if (autoCheckEnabled() && !alone) setTimeout(() => void checkForUpdates(true), 5000);
 
