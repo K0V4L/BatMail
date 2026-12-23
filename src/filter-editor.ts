@@ -44,6 +44,8 @@ export interface EditorHooks {
   pickFolder: () => Promise<string | null>;
   pickProgram: () => Promise<string | null>;
   approved: () => Approved;
+  /** Whether filters can start programs here (not in the App Store build). */
+  canRunPrograms: () => boolean;
   /** What is wrong with a regular expression; null: nothing. */
   checkPattern: (pattern: string) => Promise<string | null>;
 }
@@ -90,7 +92,11 @@ function pathParam(path: string, approvedList: string[], at: string, pick: "fold
     <button type="button" class="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100" ${new SafeHtml(`${at} data-pick="${pick}"`)}>${t(pick === "folder" ? "fe.pickFolder" : "fe.pickProgram")}</button>`;
 }
 
-function actionRow(a: FilterAction, fi: number, ai: number, approved: Approved): SafeHtml {
+/** Actions to choose from; one that does not work here stays only where a filter already has it. */
+export const actionChoices = (current: string, canRunPrograms: boolean): [string, Key][] =>
+  ACTIONS.filter(([type]) => type !== "run_program" || canRunPrograms || current === "run_program");
+
+function actionRow(a: FilterAction, fi: number, ai: number, approved: Approved, canRunPrograms: boolean): SafeHtml {
   const at = `data-f="${fi}" data-a="${ai}"`;
   let param: SafeHtml = html``;
   let extra: SafeHtml = html``;
@@ -109,15 +115,15 @@ function actionRow(a: FilterAction, fi: number, ai: number, approved: Approved):
   } else if (a.type === "export" || a.type === "save_attachments") {
     param = pathParam(a.folder, approved.folders, at, "folder");
   } else if (a.type === "run_program") {
-    param = pathParam(a.path, approved.programs, at, "program");
+    param = canRunPrograms ? pathParam(a.path, approved.programs, at, "program") : html`<span class="flex-1 min-w-0 text-amber-600">⚠ ${t("fe.noPrograms")}</span>`;
   }
   return html`<div class="space-y-1"><div class="flex items-center gap-1.5">
-    ${select("", ACTIONS, a.type, `${at} data-k="atype"`)}${param}
+    ${select("", actionChoices(a.type, canRunPrograms), a.type, `${at} data-k="atype"`)}${param}
     <button type="button" class="px-1.5 text-slate-400 hover:text-red-600" aria-label="${t("fe.delAct")}" ${new SafeHtml(`data-del-act data-f="${fi}" data-a="${ai}"`)}>✕</button>
   </div>${extra}</div>`;
 }
 
-function filterCard(f: FilterDef, fi: number, total: number, approved: Approved): SafeHtml {
+function filterCard(f: FilterDef, fi: number, total: number, approved: Approved, canRunPrograms: boolean): SafeHtml {
   return html`<li class="border border-slate-200 rounded-lg p-2.5 space-y-2 bg-white">
     <div class="flex items-center gap-2">
       <input type="checkbox" ${f.enabled === false ? "" : "checked"} aria-label="${t("fe.enabled")}" ${new SafeHtml(`data-f="${fi}" data-k="enabled"`)} />
@@ -135,7 +141,7 @@ function filterCard(f: FilterDef, fi: number, total: number, approved: Approved)
       <button type="button" class="text-blue-700 hover:underline" ${new SafeHtml(`data-add-cond data-f="${fi}"`)}>${t("fe.addCond")}</button>
       <button type="button" class="ml-3 text-blue-700 hover:underline" ${new SafeHtml(`data-add-group data-f="${fi}"`)}>${t("fe.addGroup")}</button></div>
     <div class="text-slate-600">${t("fe.then")}</div>
-    <div class="space-y-1.5 pl-3">${f.actions.map((a, ai) => actionRow(a, fi, ai, approved))}
+    <div class="space-y-1.5 pl-3">${f.actions.map((a, ai) => actionRow(a, fi, ai, approved, canRunPrograms))}
       <button type="button" class="text-blue-700 hover:underline" ${new SafeHtml(`data-add-act data-f="${fi}"`)}>${t("fe.addAct")}</button>
       ${f.actions.some((a) => OUTBOUND.has(a.type)) ? html`<p class="text-[11px] text-slate-500">${t("fe.outboundNote")}</p>` : ""}
       ${deletes(f) ? html`<p class="text-[11px] ${f.conditions.some(unfinished) || !f.conditions.length ? "text-red-600" : "text-slate-500"}">${t(f.conditions.some(unfinished) || !f.conditions.length ? "fe.deleteUnfinished" : "fe.deleteNote")}</p>` : ""}</div>
@@ -179,7 +185,7 @@ export function mountFilterEditor(root: HTMLElement, getFilters: () => FilterDef
   const render = () => {
     const filters = getFilters();
     const approved = hooks.approved();
-    root.innerHTML = filters.map((f, i) => filterCard(f, i, filters.length, approved).value).join("") ||
+    root.innerHTML = filters.map((f, i) => filterCard(f, i, filters.length, approved, hooks.canRunPrograms()).value).join("") ||
       `<li class="text-slate-400">${t("fe.none")}</li>`;
   };
   const edit = (fn: (filters: FilterDef[]) => void, rerender: boolean) => { fn(getFilters()); onChange(); if (rerender) render(); };

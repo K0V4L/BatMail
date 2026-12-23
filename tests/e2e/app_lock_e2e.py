@@ -56,7 +56,7 @@ try:
     start()
     wait(lambda: has("span.menu-item[data-menu=tools]") and has("#folder-tree *, [data-label]"), "the app did not start")
     click("span.menu-item[data-menu=tools]")
-    js("[...document.querySelectorAll('[role=menuitem], .menu-pop button, button')].find(b => b.textContent.includes('SmartBat')).click()")
+    js("[...document.querySelectorAll('[role=menuitem], .menu-pop button, button')].find(b => b.textContent.includes('Notatnik')).click()")
     wait(lambda: has("#notes-text"), "no notepad")
     typ("#notes-text", "Numer umowy 123")
     shot("notes.png")

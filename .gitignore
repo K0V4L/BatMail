@@ -12,3 +12,6 @@ dist/
 
 # Tauri
 /src-tauri/gen/schemas
+
+# Apple provisioning profile (tied to one developer account)
+/src-tauri/appstore/embedded.provisionprofile
