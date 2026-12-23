@@ -1,0 +1,11 @@
+{
+  "bundle": {
+    "targets": ["app"],
+    "macOS": {
+      "files": {
+        "embedded.provisionprofile": "appstore/embedded.provisionprofile",
+        "Resources/container-migration.plist": "appstore/container-migration.plist"
+      }
+    }
+  }
+}

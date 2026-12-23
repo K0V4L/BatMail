@@ -54,6 +54,35 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Apple signing and notarization, when configured
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          KEY: ${{ secrets.APPLE_API_KEY }}
+          KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ -z "$CERTIFICATE" ]; then
+            echo "::warning::No Apple certificate: the app is signed ad hoc and not notarized (docs/app-store.md)"
+            exit 0
+          fi
+          for name in CERTIFICATE_PASSWORD IDENTITY ISSUER KEY KEY_P8; do
+            if [ -z "${!name}" ]; then
+              echo "::error::APPLE_CERTIFICATE is set, but the secret for $name is missing (docs/app-store.md)"
+              exit 1
+            fi
+          done
+          key_path="$RUNNER_TEMP/AuthKey_$KEY.p8"
+          (umask 077; printf '%s\n' "$KEY_P8" > "$key_path")
+          {
+            echo "APPLE_CERTIFICATE=$(printf '%s' "$CERTIFICATE" | tr -d '\r\n')"
+            echo "APPLE_CERTIFICATE_PASSWORD=$CERTIFICATE_PASSWORD"
+            echo "APPLE_SIGNING_IDENTITY=$IDENTITY"
+            echo "APPLE_API_ISSUER=$ISSUER"
+            echo "APPLE_API_KEY=$KEY"
+            echo "APPLE_API_KEY_PATH=$key_path"
+          } >> "$GITHUB_ENV"
       - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

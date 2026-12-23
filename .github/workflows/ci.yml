@@ -33,7 +33,7 @@ jobs:
       - run: cargo test -p batmail-core
 
   macos:
-    name: Build StormBOX.app (macOS, unsigned)
+    name: Build StormBOX.app (macOS, ad hoc signature)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -50,6 +50,27 @@ jobs:
       - run: npm ci
       - name: Build universal .app and .dmg
         run: npm run tauri build -- --target universal-apple-darwin
+      - name: TEMP notifications by signature
+        run: |
+          mkdir -p t/A.app/Contents/MacOS; cd t
+          cat > m.swift <<'E'
+          import UserNotifications
+          import Foundation
+          UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { g, e in print("RESULT", g, e as Any); exit(0) }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 15) { print("RESULT waiting for the user's answer"); exit(0) }
+          dispatchMain()
+          E
+          swiftc m.swift -o A.app/Contents/MacOS/A
+          for id in unsigned adhoc; do
+            cp -R A.app $id.app
+            printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.%s</string><key>CFBundleExecutable</key><string>A</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>' $id > $id.app/Contents/Info.plist
+          done
+          codesign -s - --options runtime adhoc.app
+          for id in unsigned adhoc; do echo "== $id"; open -W --stdout $PWD/$id.txt $id.app || true; cat $id.txt; done
+      - name: Bookmarks of picked folders (macOS only code)
+        run: cargo test -p batmail --lib --target aarch64-apple-darwin access
+      - name: Run in the App Sandbox and take over existing data
+        run: scripts/smoke-sandbox.sh target/universal-apple-darwin/release/bundle/macos/StormBOX.app
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: StormBOX-macos

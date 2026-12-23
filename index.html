@@ -12,7 +12,7 @@
 
   <div class="w-full h-full bg-white flex flex-col overflow-hidden">
 
-    <!-- Pasek menu + ikon (układ jak w The Bat!; menu są na razie tylko układem) -->
+    <!-- Pasek menu + ikon -->
     <header class="bg-slate-100 border-b border-slate-200 shrink-0 select-none">
       <div id="menubar" class="h-8 px-3 flex items-center gap-2 text-xs text-slate-700">
         <img src="/logo.png" alt="StormBOX" title="StormBOX" class="w-5 h-5 shrink-0" draggable="false">
@@ -94,7 +94,7 @@
             <div id="reader-reminder" class="hidden img-bar trusted"></div>
             <!-- OpenPGP / S/MIME: podpis i szyfrowanie (wypełnia src/security.ts) -->
             <div id="reader-security" class="hidden space-y-1 text-xs" role="status"></div>
-            <!-- Pasek załączników jak w The Bat!: pod nagłówkami, nad treścią -->
+            <!-- Pasek załączników: pod nagłówkami, nad treścią -->
             <div id="reader-attachments" class="text-xs text-slate-700"></div>
             <div id="attachment-viewer" class="hidden border border-slate-200 rounded">
               <div class="flex items-center gap-2 px-2 py-1 border-b border-slate-200 bg-slate-50 text-xs">
@@ -107,7 +107,7 @@
               <div id="viewer-content" class="overflow-auto"></div>
             </div>
             <div id="reader-main">
-              <!-- Image Download Manager (The Bat!): zdalne obrazki zablokowane, dopóki na nie nie pozwolisz -->
+              <!-- Image Download Manager: zdalne obrazki zablokowane, dopóki na nie nie pozwolisz -->
               <div id="reader-images" class="hidden img-bar" role="status"></div>
               <div id="reader-html" class="hidden"></div>
               <div id="reader-body" class="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed"></div>
@@ -116,7 +116,7 @@
           </div>
         </div>
 
-        <!-- Kompozytor: w The Bat! osobne okno, tu panel nad podglądem -->
+        <!-- Kompozytor: panel nad podglądem -->
         <div id="composer-pane" class="hidden absolute inset-x-6 bottom-4 top-20 z-10 bg-slate-50 p-4 border border-slate-300 rounded-lg mac-shadow overflow-y-auto" role="dialog" data-i18n-aria="comp.title" aria-label="Kompozytor">
           <div class="flex items-center justify-between mb-2">
             <div class="flex items-center gap-2 text-xs">
@@ -212,7 +212,7 @@
               <span id="draft-status" class="block"></span>
             </div>
             <div class="flex items-center gap-2">
-              <div id="comp-sec-box" class="flex items-center gap-2 text-[11px] text-slate-700 border border-slate-300 rounded px-2 py-1 bg-white" data-i18n-title="sec.compTitle" title="Podpis i szyfrowanie (jak menu Prywatność w The Bat!)">
+              <div id="comp-sec-box" class="flex items-center gap-2 text-[11px] text-slate-700 border border-slate-300 rounded px-2 py-1 bg-white" data-i18n-title="sec.compTitle" title="Podpis i szyfrowanie wiadomości">
                 <span aria-hidden="true">🔐</span>
                 <select id="comp-sec-scheme" class="bg-transparent text-[11px]" data-i18n-aria="sec.compScheme" aria-label="Zabezpieczenie wiadomości">
                   <option value="" data-i18n="sec.compNone">Bez zabezpieczeń</option>
@@ -531,7 +531,7 @@
       <pre id="src-text" tabindex="0" class="flex-1 min-h-0 overflow-auto mono text-xs bg-slate-900 text-slate-100 p-3 rounded-lg border border-slate-700 whitespace-pre-wrap break-all select-text"></pre>
     </div>
   </div>
-  <!-- Account > New… wizard (The Bat!) -->
+  <!-- Account > New… wizard -->
   <div id="ma-dialog" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="ma-title">
     <form id="ma-form" class="bg-white text-slate-800 rounded-lg shadow-xl w-full max-w-lg max-h-full overflow-y-auto p-4 space-y-3 text-xs" novalidate>
       <h2 id="ma-title" class="text-sm font-semibold text-slate-900" data-i18n="ma.titleNew">Nowe konto pocztowe</h2>

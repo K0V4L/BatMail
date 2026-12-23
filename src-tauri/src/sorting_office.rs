@@ -6,7 +6,7 @@
 //! part of the filters' JSON or of backups, so a filter set copied or restored from elsewhere
 //! cannot write to new places or start anything until the user approves the folder or program.
 
-use crate::{err, gmail, AppState, CmdResult};
+use crate::{access, err, gmail, AppState, CmdResult};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use batmail_core::{
     attachments::{safe_filename, unique_name, MAX_ATTACHMENT_BYTES},
@@ -43,6 +43,7 @@ pub fn load_approved(dir: &Path) -> Approved {
 
 fn approve(dir: &Path, list: fn(&mut Approved) -> &mut Vec<String>, item: String) -> CmdResult<()> {
     let mut a = load_approved(dir);
+    access::remember(dir, &item)?;
     let items = list(&mut a);
     if !items.contains(&item) {
         items.push(item);
@@ -55,6 +56,12 @@ fn approve(dir: &Path, list: fn(&mut Approved) -> &mut Vec<String>, item: String
 #[tauri::command]
 pub fn sorting_approved(state: tauri::State<AppState>) -> Approved {
     load_approved(&state.data_dir)
+}
+
+/// Whether "Run program" works. The App Sandbox lets an app start only what is inside it.
+#[tauri::command]
+pub fn sorting_can_run_programs() -> bool {
+    !access::sandboxed()
 }
 
 /// Asks for a folder for "Export" or "Save attachments" and approves it.
@@ -160,6 +167,7 @@ pub async fn template_read_file(app: tauri::AppHandle, path: String) -> CmdResul
         if !load_approved(&state.data_dir).files.contains(&path) {
             return Err("Plik nie jest zatwierdzony".into());
         }
+        let _access = access::open(&state.data_dir, &path)?;
         let file = Path::new(&path);
         if file.metadata().map_err(err)?.len() > MAX_ATTACHMENT_BYTES as u64 {
             return Err("Plik jest za duży".into());
@@ -187,12 +195,12 @@ pub fn template_files<'a>(
         .files
         .into_iter()
         .filter(|path| texts.clone().any(|t| t.contains(path.as_str())))
-        .filter(|path| {
-            Path::new(path)
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.len() <= MAX_TEMPLATE_TEXT)
-        })
         .filter_map(|path| {
+            let _access = access::open(dir, &path).ok()?;
+            let meta = Path::new(&path).metadata().ok()?;
+            if !meta.is_file() || meta.len() > MAX_TEMPLATE_TEXT {
+                return None;
+            }
             let text = String::from_utf8(std::fs::read(&path).ok()?).ok()?;
             Some((path, text))
         })
@@ -324,17 +332,18 @@ fn run_effect(
     approved: &Approved,
     report: &mut EventReport,
 ) -> CmdResult<()> {
-    let folder_ok = |folder: &str| -> CmdResult<PathBuf> {
+    let folder_ok = |folder: &str| -> CmdResult<(PathBuf, access::Access)> {
         if !approved.folders.iter().any(|f| f == folder) {
             return Err(format!(
                 "folder „{folder}” nie został zatwierdzony; wybierz go ponownie w edytorze filtrów"
             ));
         }
+        let access = access::open(dir, folder)?;
         let path = PathBuf::from(folder);
         if !path.is_dir() {
             return Err(format!("folder „{folder}” nie istnieje"));
         }
-        Ok(path)
+        Ok((path, access))
     };
     match &effect.action {
         Action::Forward { .. } | Action::Redirect { .. } | Action::AutoReply { .. } => {
@@ -357,14 +366,14 @@ fn run_effect(
             }
         }
         Action::Export { folder } => {
-            let folder = folder_ok(folder)?;
+            let (folder, _access) = folder_ok(folder)?;
             let eml = sorting::message_eml(store, account_id, effect.message_id).map_err(err)?;
             let name = sorting::eml_file_name(store, account_id, effect.message_id).map_err(err)?;
             write_unique(&folder, &name, &eml)?;
             report.files += 1;
         }
         Action::SaveAttachments { folder } => {
-            let folder = folder_ok(folder)?;
+            let (folder, _access) = folder_ok(folder)?;
             let files = store
                 .message_attachment_files(account_id, effect.message_id)
                 .map_err(err)?;
@@ -375,6 +384,11 @@ fn run_effect(
             }
         }
         Action::RunProgram { path } => {
+            if access::sandboxed() {
+                return Err(
+                    "ta wersja StormBOX (z App Store) nie może uruchamiać programów".into(),
+                );
+            }
             if !approved.programs.iter().any(|p| p == path) {
                 return Err(format!(
                     "program „{path}” nie został zatwierdzony; wybierz go ponownie w edytorze filtrów"

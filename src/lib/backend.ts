@@ -226,6 +226,7 @@ export const sortingOffice = {
       ? invoke("filter_event", { filters, event, ids, own, forwardTemplate, tzOffsetMinutes: -new Date().getTimezoneOffset() })
       : Promise.resolve(null),
   approved: (): Promise<Approved> => (isTauri() ? invoke("sorting_approved") : Promise.resolve({ folders: [], programs: [] })),
+  canRunPrograms: (): Promise<boolean> => (isTauri() ? invoke("sorting_can_run_programs") : Promise.resolve(true)),
   pickFolder: (): Promise<string | null> => (isTauri() ? invoke("sorting_pick_folder") : Promise.reject(new Error(t("be.onlyAppFilters")))),
   /** A file for %Put, %Cookie or %AttachFile; templates may use only files picked this way. */
   pickFile: (): Promise<string | null> => (isTauri() ? invoke("template_pick_file") : Promise.reject(new Error(t("be.onlyAppFilters")))),

@@ -22,13 +22,19 @@ pub struct Exported {
     pub path: String,
 }
 
-/// Writes through a temporary file next to the target and renames it, so a failed export never
-/// leaves half a file in place of an older one.
+/// Writes through a temporary file next to the target (in the App Sandbox, where only the chosen
+/// file is allowed: in the data folder) and moves it, so an export that fails never leaves half a
+/// file in place of an older one.
 fn write_atomically(
+    dir: &Path,
     path: &Path,
     fill: impl FnOnce(&mut std::fs::File) -> CmdResult<()>,
 ) -> CmdResult<()> {
-    let tmp = path.with_extension("batmail-tmp");
+    let tmp = if crate::access::sandboxed() {
+        dir.join("export.batmail-tmp")
+    } else {
+        path.with_extension("batmail-tmp")
+    };
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -40,7 +46,7 @@ fn write_atomically(
     let result = fill(&mut file).and_then(|_| file.sync_all().map_err(err));
     drop(file);
     match result {
-        Ok(()) => std::fs::rename(&tmp, path).map_err(err),
+        Ok(()) => batmail_core::backup::place(&tmp, path).map_err(err),
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             Err(e)
@@ -169,7 +175,7 @@ pub async fn export_messages(
         };
         let path = with_extension(path.into_path().map_err(err)?, ext);
         let mut count = 0;
-        write_atomically(&path, |f| {
+        write_atomically(&state.data_dir, &path, |f| {
             let mut w = std::io::BufWriter::new(f);
             count = export::write_stream(&load, &ids, format, &lang, &mut w).map_err(err)?;
             w.flush().map_err(err)
@@ -255,7 +261,9 @@ pub async fn export_contacts(
         };
         let path = with_extension(path.into_path().map_err(err)?, ext);
         let data = addressbook::write(format, &book);
-        write_atomically(&path, |f| f.write_all(&data).map_err(err))?;
+        write_atomically(&app.state::<AppState>().data_dir, &path, |f| {
+            f.write_all(&data).map_err(err)
+        })?;
         Ok(Some(Exported {
             count: book.cards.len(),
             path: path.display().to_string(),

@@ -11,6 +11,7 @@ use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
+    access,
     accounts::secret,
     err,
     gmail::{self, write_private},
@@ -83,6 +84,7 @@ pub async fn auto_backup_folder(app: tauri::AppHandle) -> CmdResult<Option<Strin
         let folder = folder.into_path().map_err(err)?;
         let state = app.state::<AppState>();
         let mut s = load(&state.data_dir);
+        access::remember(&state.data_dir, &folder.to_string_lossy())?;
         s.folder = Some(folder.clone());
         s.last_ts = 0;
         save(&state.data_dir, &s)?;
@@ -126,6 +128,7 @@ pub async fn auto_backup_run(
         let Some(folder) = s.folder.clone().filter(|_| is_due(&s, now)) else {
             return Ok(None);
         };
+        let _access = access::open(dir, &folder.to_string_lossy())?;
         // A disk that is not connected: creating the folder would hide that.
         if !folder.is_dir() {
             return Err(format!("nie ma folderu {}", folder.display()));

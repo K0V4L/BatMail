@@ -33,7 +33,7 @@ import { openShortcuts, openToolbarSettings } from "./customize";
 import { buttonFor, NEEDS_MESSAGE, renderToolbar } from "./toolbar";
 import { renamedLabel, renameInConfig } from "./lib/folders";
 import { INTERVALS, Scheduler, checkInterval, setCheckInterval, singleFlight } from "./mailcheck";
-import { showAbout } from "./about";
+import { openPrivacyPolicy, showAbout } from "./about";
 import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./updates";
 import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files";
 import { MAX_TEXT_PREVIEW_BYTES, attachmentIcon, blobType, blockedRemoteCount, decodeText, htmlPreviewDocument, previewKind } from "./lib/attachment-preview";
@@ -3164,12 +3164,17 @@ async function exportMessages(scope: ExportScope, format: MessageFormat, fileNam
 // ----- Sorting Office list -----
 
 let approvedPaths: Approved = { folders: [], programs: [] };
-const refreshApproved = async () => { approvedPaths = await sortingOffice.approved().catch(() => approvedPaths); };
+let canRunPrograms = true;
+const refreshApproved = async () => {
+  approvedPaths = await sortingOffice.approved().catch(() => approvedPaths);
+  canRunPrograms = await sortingOffice.canRunPrograms().catch(() => canRunPrograms);
+};
 const filterEditor = mountFilterEditor($("filter-list"), () => (config.filters ??= []) as FilterDef[], () => {
   saveConfig();
   $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
 }, {
   approved: () => approvedPaths,
+  canRunPrograms: () => canRunPrograms,
   checkPattern: (p) => backend.checkPattern(p),
   pickFolder: async () => { const p = await sortingOffice.pickFolder(); await refreshApproved(); return p; },
   pickProgram: async () => { const p = await sortingOffice.pickProgram(); await refreshApproved(); return p; },
@@ -3601,6 +3606,7 @@ mountMenus($("menubar"), {
     ...(composerWindows.available() ? [{ label: t("cw.always"), hint: ownWindow() ? "✓" : "", run: () => setOwnWindow(!ownWindow()) }] : []),
     { label: t("m.autoUpdates"), hint: autoCheckEnabled() ? "✓" : "", run: () => setAutoCheck(!autoCheckEnabled()) },
     { sep: true, label: "" },
+    { label: t("m.privacy"), run: openPrivacyPolicy },
     { label: t("m.about"), run: () => showAbout(version, runtimeName()) },
   ],
 });

@@ -27,7 +27,7 @@ Aplikacja nazywała się wcześniej BatMail. Stara nazwa zostaje w miejscach, od
 - `winmail.dat` z Outlooka jest rozpakowywany: zamiast niego widać pliki ze środka, a treść trafia do wiadomości, która nie ma innej. Treść zapisana tylko jako RTF nie jest czytana (wtedy `winmail.dat` zostaje też na liście).
 - Konserwacja bazy (menu Narzędzia): sprawdzenie bazy i indeksu wyszukiwania, zmniejszenie pliku, powtórzone wiadomości do Kosza, usunięcie lokalnych kopii starych załączników, które da się pobrać ponownie z serwera.
 - Dyspozytor POP3 (menu Konto): lista wiadomości na serwerze bez pobierania; przy każdej można wybrać: pobierz, usuń z serwera, nie pobieraj. W ustawieniach konta POP3 jest limit rozmiaru; większe wiadomości czekają w dyspozytorze.
-- SmartBat (menu Narzędzia): notatnik zapisywany w bazie, więc szyfrowany i kopiowany razem z pocztą.
+- Notatnik (menu Narzędzia): zapisywany w bazie, więc szyfrowany i kopiowany razem z pocztą.
 - Hasło aplikacji (Opcje → Bezpieczeństwo): przy starcie, na żądanie i po bezczynności. Klucz zaszyfrowanej bazy jest zawijany hasłem (scrypt, AES-256-GCM), więc sam Pęk kluczy nie wystarcza do otwarcia poczty. Ustawienia interfejsu (szablony, filtry) i hasła do kont nie są tym hasłem chronione.
 - Książki adresowe: każde konto ma własną, a kolejne są wspólne dla wszystkich kont. Kontakt można przenieść lub skopiować między książkami.
 - Katalogi LDAP: wyszukiwanie w katalogu (TLS lub STARTTLS) i podpowiedzi adresatów, jeśli je włączysz. StormBOX niczego w katalogu nie zmienia. Przyjmowane są też certyfikaty urzędów zaufanych na tym komputerze (np. firmowych).
@@ -110,7 +110,7 @@ Klucze prywatne są przechowywane tylko w postaci zaszyfrowanej hasłem (OpenPGP
 
 Testy: `npm test` (TypeScript) i `cargo test -p batmail-core` (Rust). Test end-to-end prawdziwej aplikacji na Linuksie (tauri-driver): `tests/e2e/import_e2e.py`, `tests/e2e/attachments_e2e.py`, `tests/e2e/accounts_e2e.py`, `tests/e2e/contacts_e2e.py`, `tests/e2e/crypto_e2e.py` (opis w nagłówku pliku).
 
-Aplikacja nie jest jeszcze podpisana. Przy pierwszym uruchomieniu zbudowanej wersji: prawy klik na StormBOX.app → Otwórz.
+Aplikacja nie jest jeszcze podpisana certyfikatem Apple (ma podpis ad hoc). Przy pierwszym uruchomieniu zbudowanej wersji: prawy klik na StormBOX.app → Otwórz. Podpis, notaryzacja i wersja do App Store: [docs/app-store.md](docs/app-store.md). Prywatność: [PRIVACY.md](PRIVACY.md).
 
 ## Wiadomości HTML i zdalne obrazki
 
