@@ -64,7 +64,7 @@ function make(id: ToolId, run: (command: Command) => void): HTMLButtonElement {
   b.className = "tool-btn disabled:opacity-40";
   b.dataset.tool = id;
   b.disabled = NEEDS_MESSAGE.includes(id);
-  const icon = Object.assign(document.createElement("span"), { className: "act-icon own-glyph text-lg leading-none", textContent: tool.icon ?? "" });
+  const icon = Object.assign(document.createElement("span"), { className: "act-icon text-lg leading-none", textContent: tool.icon ?? "" });
   icon.setAttribute("aria-hidden", "true");
   b.append(icon, document.createElement("span"));
   b.addEventListener("click", () => run(tool.command!));
