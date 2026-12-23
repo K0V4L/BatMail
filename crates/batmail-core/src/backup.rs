@@ -52,7 +52,7 @@ fn invalid(msg: &str) -> Error {
 }
 
 fn not_a_backup() -> Error {
-    invalid("To nie jest kopia zapasowa StormBox (pliki .tbk z The Bat! nie są obsługiwane)")
+    invalid("To nie jest kopia zapasowa StormBox (pliki .tbk nie są obsługiwane)")
 }
 
 /// `path` with a suffix appended to the file name (`x.sqlite` -> `x.sqlite-wal`).
@@ -80,6 +80,17 @@ fn remove_db_files(path: &Path) -> Result<()> {
 fn rename(from: &Path, to: &Path) -> Result<()> {
     std::fs::rename(from, to)
         .map_err(|e| Error::Invalid(format!("{} -> {}: {e}", from.display(), to.display())))
+}
+
+/// Puts the finished file `from` in place of `to`. A plain move when it can be done; else (another
+/// disk, or a sandbox that allows only `to`) the content is copied and `from` removed.
+pub fn place(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(from, to)?;
+    std::fs::File::open(to)?.sync_all()?;
+    std::fs::remove_file(from)
 }
 
 fn now() -> i64 {
@@ -151,23 +162,36 @@ pub fn create(
     app_version: &str,
     password: Option<&str>,
 ) -> Result<BackupInfo> {
-    let password = given(password);
     let part = with_suffix(dest, ".part");
-    remove_db_files(&part)?;
+    create_via(store, &part, dest, extras, app_version, password)
+}
+
+/// Like [`create`], with the unfinished file at `part`: in the App Sandbox nothing may be written
+/// next to `dest`.
+pub fn create_via(
+    store: &Store,
+    part: &Path,
+    dest: &Path,
+    extras: &Extras,
+    app_version: &str,
+    password: Option<&str>,
+) -> Result<BackupInfo> {
+    let password = given(password);
+    remove_db_files(part)?;
     let result = (|| {
         let target = part
             .to_str()
             .ok_or_else(|| invalid("nieobsługiwana ścieżka pliku"))?;
         if let Some(password) = password {
-            crate::dbcrypt::export_with_password(&store.conn, &part, password)?;
+            crate::dbcrypt::export_with_password(&store.conn, part, password)?;
         } else if store.is_encrypted() {
             // VACUUM INTO would keep the device key, which another Mac does not have: the backup
             // is a plain copy, like a backup of an unencrypted database.
-            crate::dbcrypt::export(&store.conn, &part, None)?;
+            crate::dbcrypt::export(&store.conn, part, None)?;
         } else {
             store.conn.execute("VACUUM INTO ?1", [target])?;
         }
-        let conn = Connection::open(&part)?;
+        let conn = Connection::open(part)?;
         if let Some(password) = password {
             crate::dbcrypt::unlock_with_password(&conn, password)?;
         }
@@ -199,14 +223,14 @@ pub fn create(
         {
             use std::os::unix::fs::PermissionsExt;
             // The backup holds the whole mailbox: readable only by the user.
-            std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600))
+            std::fs::set_permissions(part, std::fs::Permissions::from_mode(0o600))
                 .map_err(|e| Error::Invalid(e.to_string()))?;
         }
-        rename(&part, dest)?;
+        place(part, dest).map_err(|e| Error::Invalid(format!("{}: {e}", dest.display())))?;
         Ok(info)
     })();
     if result.is_err() {
-        let _ = remove_db_files(&part);
+        let _ = remove_db_files(part);
     }
     result
 }
@@ -654,6 +678,28 @@ mod tests {
         drop(store);
         crate::dbcrypt::set_key(None);
         assert_eq!(inspect(&second, Some("inne")).unwrap().messages, messages);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// In the App Sandbox the unfinished file is elsewhere and only the chosen file may be written.
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_is_made_without_touching_the_folder_around_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("batmail-via-{}", std::process::id()));
+        let chosen = dir.join("chosen");
+        std::fs::create_dir_all(&chosen).unwrap();
+        let dest = chosen.join("kopia.bmbk");
+        std::fs::write(&dest, b"older file").unwrap();
+        // No new names and no renames in this folder (root ignores this and takes the other way).
+        std::fs::set_permissions(&chosen, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let part = dir.join("backup.part");
+        let made = create_via(&store, &part, &dest, &Extras::default(), "0", None);
+        std::fs::set_permissions(&chosen, std::fs::Permissions::from_mode(0o700)).unwrap();
+        made.unwrap();
+        assert!(!part.exists());
+        inspect(&dest, None).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

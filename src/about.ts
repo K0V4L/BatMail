@@ -1,8 +1,16 @@
 /** "About StormBox" window (Help menu): name, version, runtime and the author line. */
+import { isTauri } from "@tauri-apps/api/core";
 import { onLangChange, t } from "./i18n";
 
 export const AUTHOR = "Storm32@Robert Magdziarz";
 export const REPO_URL = "https://github.com/K0V4L/BatMail";
+export const PRIVACY_URL = `${REPO_URL}/blob/main/PRIVACY.md`;
+
+/** Opens in the default browser: the app stops navigation to the web and hands the address over. */
+export function openPrivacyPolicy(): void {
+  if (isTauri()) location.assign(PRIVACY_URL);
+  else window.open(PRIVACY_URL, "_blank", "noopener");
+}
 
 let root: HTMLDialogElement | null = null;
 let fill: (version: string, runtime: string) => void = () => {};

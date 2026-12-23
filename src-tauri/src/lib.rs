@@ -14,6 +14,7 @@ use batmail_core::{
     },
     templates::{self, Expanded, MacroContext},
 };
+mod access;
 mod accounts;
 mod applock;
 mod autobackup;
@@ -27,6 +28,7 @@ mod maintenance;
 mod print;
 mod security;
 mod sorting_office;
+mod system;
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -248,12 +250,7 @@ fn show_notification(
     body: String,
     sound: bool,
 ) -> CmdResult<()> {
-    use tauri_plugin_notification::NotificationExt;
-    let mut n = app.notification().builder().title(title).body(body);
-    if sound {
-        n = n.sound("default");
-    }
-    n.show().map_err(err)
+    system::notify(&app, &title, &body, sound)
 }
 
 /// Unread Inbox messages of every account on the Dock icon; `on` false removes the number.
@@ -382,7 +379,7 @@ fn write_attachment(path: &std::path::Path, data: &[u8]) -> CmdResult<()> {
     file.write_all(data).map_err(err)?;
     drop(file);
     #[cfg(target_os = "macos")]
-    quarantine(path);
+    system::quarantine(path);
     Ok(())
 }
 
@@ -429,21 +426,6 @@ fn opened_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("opened-attachments")
 }
 
-/// Marks a file as downloaded from the internet, so Gatekeeper checks it before it can run.
-#[cfg(target_os = "macos")]
-fn quarantine(path: &std::path::Path) {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let _ = std::process::Command::new("/usr/bin/xattr")
-        .arg("-w")
-        .arg("com.apple.quarantine")
-        .arg(format!("0081;{secs:x};StormBox;"))
-        .arg(path)
-        .status();
-}
-
 /// Opens an attachment in the system's default app for its type (double-click in The Bat!).
 /// Files that could run code are refused unless the user confirmed the warning.
 #[tauri::command]
@@ -466,19 +448,7 @@ async fn open_attachment(app: tauri::AppHandle, id: i64, confirmed: bool) -> Cmd
         std::fs::create_dir_all(&dir).map_err(err)?;
         let path = dir.join(batmail_core::attachments::safe_filename(&filename));
         write_attachment(&path, &data)?;
-        #[cfg(target_os = "macos")]
-        {
-            std::process::Command::new("/usr/bin/open")
-                .arg(&path)
-                .status()
-                .map_err(err)?;
-        }
-        #[cfg(not(target_os = "macos"))]
-        std::process::Command::new("xdg-open")
-            .arg(&path)
-            .spawn()
-            .map_err(err)?;
-        Ok(())
+        system::open_file(&path)
     })
     .await
     .map_err(err)?
@@ -1574,7 +1544,15 @@ async fn create_backup(
         };
         let version = app.package_info().version.to_string();
         let store = state.store.lock().map_err(err)?;
-        backup::create(&store, &path, &extras, &version, password.as_deref()).map_err(err)?;
+        let password = password.as_deref();
+        if access::sandboxed() {
+            // The sandbox allows only the chosen file itself, not a temporary one next to it.
+            let part = state.data_dir.join("backup.part");
+            backup::create_via(&store, &part, &path, &extras, &version, password)
+        } else {
+            backup::create(&store, &path, &extras, &version, password)
+        }
+        .map_err(err)?;
         Ok(Some(path.display().to_string()))
     })
     .await
@@ -1712,15 +1690,7 @@ async fn fetch_remote_image(url: String) -> CmdResult<String> {
 /// Opens an http(s) link in the default browser.
 fn open_in_browser(url: &str) -> CmdResult<()> {
     batmail_core::images::check_link(url).map_err(err)?;
-    #[cfg(target_os = "macos")]
-    let program = "/usr/bin/open";
-    #[cfg(not(target_os = "macos"))]
-    let program = "xdg-open";
-    std::process::Command::new(program)
-        .arg(url)
-        .spawn()
-        .map(|_| ())
-        .map_err(err)
+    system::open_url(url)
 }
 
 /// What happens when something asks to navigate the main window.
@@ -1944,11 +1914,13 @@ fn demo_wanted() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -1999,6 +1971,7 @@ pub fn run() {
             check_pattern,
             sorting_office::filter_event,
             sorting_office::sorting_approved,
+            sorting_office::sorting_can_run_programs,
             sorting_office::sorting_pick_folder,
             sorting_office::sorting_pick_program,
             sorting_office::template_pick_file,

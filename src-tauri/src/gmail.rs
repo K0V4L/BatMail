@@ -206,26 +206,14 @@ fn client_config(s: &Settings) -> ClientConfig {
     }
 }
 
-fn open_browser(url: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url])
-        .spawn();
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let r = std::process::Command::new("xdg-open").arg(url).spawn();
-    r.map(|_| ())
-        .map_err(|e| format!("nie udało się otworzyć przeglądarki: {e}"))
-}
-
 /// Runs the browser login; blocks until done (up to five minutes). Returns the account address.
 pub fn connect(dir: &Path, store: &mut Store) -> Result<String, String> {
     let mut s = load(dir);
     let cfg = client_config(&s);
     let hint = Some(s.email.as_str()).filter(|e| !e.is_empty());
     let auth = oauth::begin(&cfg, hint).map_err(|e| e.to_string())?;
-    open_browser(&auth.url)?;
+    crate::system::open_url(&auth.url)
+        .map_err(|e| format!("nie udało się otworzyć przeglądarki: {e}"))?;
     let code = auth
         .wait_for_code(Duration::from_secs(300))
         .map_err(|e| e.to_string())?;
