@@ -44,9 +44,9 @@
 
     <!-- TAB 1: MAIL — drzewo kont i folderów | lista kart | podgląd -->
     <main id="view-mail" class="flex-1 flex min-h-0 relative">
-      <aside class="w-72 bg-slate-50 border-r border-slate-200 flex flex-col shrink-0 min-h-0">
+      <aside id="pane-tree" class="w-72 bg-slate-50 border-r border-slate-200 flex flex-col shrink-0 min-h-0">
         <div class="flex text-[11px] text-slate-600 border-b border-slate-200 px-2 py-1.5 select-none">
-          <span class="flex-1" data-i18n="tree.name">Nazwa</span><span class="w-14 text-right" data-i18n="tree.unread">Nieprzecz.</span><span class="w-14 text-right" data-i18n="tree.total">Razem</span>
+          <span class="flex-1" data-i18n="tree.name">Nazwa</span><span class="tree-count w-14 text-right" data-i18n="tree.unread">Nieprzecz.</span><span class="tree-count w-14 text-right" data-i18n="tree.total">Razem</span>
         </div>
         <div class="px-2 py-1.5 border-b border-slate-200">
           <select id="sidebar-alias" class="w-full text-xs bg-white border border-slate-300 rounded px-2 py-1 text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500" data-i18n-aria="tree.alias" aria-label="Konto / alias"></select>
@@ -54,7 +54,9 @@
         <nav id="folder-tree" class="py-1 text-xs flex-1 overflow-y-auto" data-i18n-aria="tree.folders" aria-label="Foldery"></nav>
       </aside>
 
-      <section class="w-[22rem] bg-white border-r border-slate-200 flex flex-col shrink-0 min-h-0">
+      <div data-split="tree" class="pane-split" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-aria="pane.tree" data-i18n-title="pane.hint" aria-label="Szerokość panelu folderów" title="Przeciągnij, aby zmienić szerokość. Dwuklik przywraca domyślną."></div>
+
+      <section id="pane-list" class="w-[22rem] bg-white border-r border-slate-200 flex flex-col shrink-0 min-h-0">
         <div class="flex items-center gap-1 p-2 border-b border-slate-200 shrink-0">
           <span class="text-slate-400 px-1" aria-hidden="true">‹</span>
           <input id="search-input" type="search" data-i18n-placeholder="search.placeholder" placeholder="Szybkie szukanie" data-i18n-aria="search.aria" aria-label="Szukaj"
@@ -66,7 +68,7 @@
           <div id="msg-rows" class="divide-y divide-slate-200"></div>
           <p id="list-more" class="hidden p-3 text-center text-[11px] text-slate-400"></p>
         </div>
-        <div id="filter-tabs" class="flex text-[11px] border-t border-slate-200 select-none shrink-0">
+        <div id="filter-tabs" class="flex flex-wrap text-[11px] border-t border-slate-200 select-none shrink-0">
           <button data-filter="all" class="ftab px-2 py-1 whitespace-nowrap" data-i18n="filter.all">Wszystkie</button>
           <button data-filter="unread" class="ftab px-2 py-1 whitespace-nowrap text-emerald-500" data-i18n="filter.unread">Nieprzecz.</button>
           <button data-filter="flagged" class="ftab px-2 py-1 whitespace-nowrap text-red-400" data-i18n="filter.flagged">Gwiazdka</button>
@@ -76,6 +78,8 @@
           </select>
         </div>
       </section>
+
+      <div data-split="list" class="pane-split" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-aria="pane.list" data-i18n-title="pane.hint" aria-label="Szerokość listy wiadomości" title="Przeciągnij, aby zmienić szerokość. Dwuklik przywraca domyślną."></div>
 
       <section class="flex-1 flex flex-col min-w-0 bg-white">
         <div id="reader-pane" class="flex-1 overflow-y-auto p-5 min-h-0">

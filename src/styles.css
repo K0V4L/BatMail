@@ -201,3 +201,16 @@ body {
 .compose-window #composer-pane.hidden { display: none; }
 .compose-window #btn-pop-out, .compose-window #btn-close-composer { display: none; }
 .compose-window #comp-body, .compose-window #comp-rich { min-height: calc(100vh - 340px); }
+
+/* Granice między okienkami poczty (src/panes.ts): bez własnej szerokości, chwytne kilka pikseli obok linii. */
+.pane-split { position: relative; z-index: 5; flex: none; width: 0; cursor: col-resize; touch-action: none; outline: none; }
+.pane-split::before { content: ""; position: absolute; inset: 0 -5px 0 -3px; }
+.pane-split::after { content: ""; position: absolute; inset: 0 0 0 -2px; background: var(--accent); opacity: 0; transition: opacity 0.12s; }
+.pane-split:hover::after, .pane-split:active::after, .pane-split:focus-visible::after { opacity: 1; }
+.resizing-panes, .resizing-panes * { cursor: col-resize !important; -webkit-user-select: none; user-select: none; }
+.resizing-panes iframe { pointer-events: none; }
+/* Wąski panel folderów: liczniki oddają miejsce nazwom, a dłuższy nagłówek wystaje w lewo. */
+#pane-tree { container-type: inline-size; }
+@container (max-width: 270px) {
+  .tree-count { width: 2.5rem; display: flex; justify-content: flex-end; }
+}

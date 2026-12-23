@@ -22,6 +22,7 @@ const TRASH_SVG = new SafeHtml('<svg viewBox="0 0 24 24" width="13" height="13" 
 import { mountMenus, type MenuItem } from "./menus";
 import { currentZoom, initZoom, setZoom, stepZoom } from "./zoom";
 import { TRANSPARENCY_LEVELS, currentTransparency, initTransparency, previewTransparency, setTransparency } from "./highlight";
+import { initPanes } from "./panes";
 import { THEMES, currentTheme, initTheme, previewTheme, setTheme } from "./theme";
 import { folderIcon } from "./folder-icons";
 import { LANGS, LANG_NAMES, applyStatic, lang, locale, onLangChange, setLang, t, type Key } from "./i18n";
@@ -951,12 +952,12 @@ async function renderFolders(): Promise<void> {
   }
   for (const a of await mailAccounts.list().catch((): MailAccountView[] => [])) addIdentity(aliasId(a.email), a.email, a.name);
   const accountRow = (a: AccountInfo) => a.id === activeId
-    ? html`<button data-account="${a.id}" class="w-full flex items-center px-2 py-1 font-semibold text-slate-900"><span class="flex-1 truncate text-left">▾ ${a.email}</span><span class="w-14 text-right">${sum.unread}</span><span class="w-14 text-right">${sum.total}</span></button>`.value
+    ? html`<button data-account="${a.id}" class="w-full flex items-center px-2 py-1 font-semibold text-slate-900"><span class="flex-1 truncate text-left">▾ ${a.email}</span><span class="tree-count w-14 text-right">${sum.unread}</span><span class="tree-count w-14 text-right">${sum.total}</span></button>`.value
     : html`<button data-account="${a.id}" class="w-full flex items-center px-2 py-1 text-slate-500 hover:bg-slate-200/60"><span class="flex-1 truncate text-left">▸ ${a.email}</span></button>`.value;
   const folderRows = all.map((l) => html`
     <button data-label="${l.label}" style="${l.label !== state.activeLabel && folderColors[l.label] && FOLDER_COLORS[folderColors[l.label]] ? `background:${FOLDER_COLORS[folderColors[l.label]][1]};color:#1b1b1b` : ""}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l.label === state.activeLabel ? "folder-active" : "text-slate-700 hover:bg-slate-200/60"} ${l.unread ? "font-semibold" : ""} ${VIRTUAL.has(l.label) ? "italic" : ""} ${FOLDER_COLORS[folderColors[l.label]] ? "folder-colored" : ""}">
       <span class="flex-1 truncate text-left">${folderIcon(l.label)} ${labelName(l.label)}</span>
-      <span class="w-14 text-right">${l.unread || ""}</span><span class="w-14 text-right opacity-70">${l.total}</span>
+      <span class="tree-count w-14 text-right">${l.unread || ""}</span><span class="tree-count w-14 text-right opacity-70">${l.total}</span>
     </button>`.value).join("");
   void notifier.badge(notifySettings.badge).catch(() => undefined);
   accountEmails = new Map(accounts.map((a) => [a.id, a.email]));
@@ -964,7 +965,7 @@ async function renderFolders(): Promise<void> {
   const finderRow = (l: string) => html`
     <button data-label="${l}" class="folder-btn w-full flex items-center pl-6 pr-2 py-1 ${l === state.activeLabel ? "folder-active" : "text-slate-700 hover:bg-slate-200/60"} ${foundCounts.get(l)?.unread ? "font-semibold" : ""}">
       <span class="flex-1 truncate text-left">${folderIcon(l)} ${labelName(l)}</span>
-      <span class="w-14 text-right">${foundCounts.get(l)?.unread || ""}</span><span class="w-14 text-right opacity-70">${foundCounts.get(l)?.total ?? ""}</span>
+      <span class="tree-count w-14 text-right">${foundCounts.get(l)?.unread || ""}</span><span class="tree-count w-14 text-right opacity-70">${foundCounts.get(l)?.total ?? ""}</span>
     </button>`.value;
   const section = finderLabels.length
     ? html`<div class="px-2 py-1 font-semibold text-slate-500">${t("fd.section")}</div>`.value + finderLabels.map(finderRow).join("") : "";
@@ -1616,15 +1617,16 @@ function fitMessageFrame(frame: HTMLIFrameElement): void {
   frame.style.height = `${Math.max(d.documentElement.scrollHeight, d.body?.scrollHeight ?? 0) + 4}px`;
 }
 
-// Text reflows when the window changes width, so the frame is measured again.
+// Text reflows when the preview changes width, so the frame is measured again.
 let refitTimer: ReturnType<typeof setTimeout> | undefined;
-window.addEventListener("resize", () => {
+function refitMessageFrame(): void {
   clearTimeout(refitTimer);
   refitTimer = setTimeout(() => {
     const frame = $("reader-html").querySelector("iframe");
     if (frame) fitMessageFrame(frame);
   }, 100);
-});
+}
+initPanes($("view-mail"), refitMessageFrame);
 
 /** mailto: link clicked in a message (the app stops the navigation and sends it here). */
 async function composeMailto(href: string): Promise<void> {
