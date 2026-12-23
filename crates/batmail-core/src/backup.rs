@@ -17,7 +17,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// File extension of BatMail backups (`.tbk` belongs to The Bat!).
+/// File extension of StormBox backups (`.tbk` belongs to The Bat!).
 pub const EXTENSION: &str = "bmbk";
 const FORMAT: &str = "batmail-backup";
 const FORMAT_VERSION: i64 = 1;
@@ -52,7 +52,7 @@ fn invalid(msg: &str) -> Error {
 }
 
 fn not_a_backup() -> Error {
-    invalid("To nie jest kopia zapasowa BatMail (pliki .tbk z The Bat! nie są obsługiwane)")
+    invalid("To nie jest kopia zapasowa StormBox (pliki .tbk z The Bat! nie są obsługiwane)")
 }
 
 /// `path` with a suffix appended to the file name (`x.sqlite` -> `x.sqlite-wal`).
@@ -233,7 +233,7 @@ fn open_checked(path: &Path, flags: OpenFlags, password: Option<&str>) -> Result
     };
     if newer("format_version", FORMAT_VERSION)? || newer("schema_version", SCHEMA_VERSION)? {
         return Err(invalid(
-            "Kopia pochodzi z nowszej wersji BatMail; zaktualizuj aplikację",
+            "Kopia pochodzi z nowszej wersji StormBox; zaktualizuj aplikację",
         ));
     }
     let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
@@ -243,7 +243,7 @@ fn open_checked(path: &Path, flags: OpenFlags, password: Option<&str>) -> Result
     Ok(conn)
 }
 
-/// Checks that `path` is a BatMail backup this version can restore, and says what it holds.
+/// Checks that `path` is a StormBox backup this version can restore, and says what it holds.
 /// A protected backup needs its `password` (else the error is [`PASSWORD_NEEDED`]).
 pub fn inspect(path: &Path, password: Option<&str>) -> Result<BackupInfo> {
     let conn = open_checked(path, OpenFlags::SQLITE_OPEN_READ_ONLY, password)?;
@@ -297,7 +297,9 @@ pub fn prepare_restore(
 }
 
 /// Start of the names of backups made by themselves; the rest is `YYYY-MM-DD-HHMMSS`.
-const AUTO_PREFIX: &str = "BatMail-auto-";
+const AUTO_PREFIX: &str = "StormBox-auto-";
+/// The same from before the app was renamed; those files still count and get pruned.
+const OLD_AUTO_PREFIX: &str = "BatMail-auto-";
 
 /// File name for an automatic backup made at `stamp` (local time, `YYYY-MM-DD-HHMMSS`).
 pub fn auto_name(stamp: &str) -> Result<String> {
@@ -315,6 +317,12 @@ fn is_stamp(s: &str) -> bool {
         })
 }
 
+/// The part of an automatic backup's file name after the prefix.
+fn auto_stamp(name: &str) -> Option<&str> {
+    name.strip_prefix(AUTO_PREFIX)
+        .or_else(|| name.strip_prefix(OLD_AUTO_PREFIX))
+}
+
 /// Deletes the oldest automatic backups in `folder` beyond the newest `keep`. Other files,
 /// backups made by hand included, are never touched.
 pub fn prune_auto(folder: &Path, keep: usize) -> Result<usize> {
@@ -323,12 +331,13 @@ pub fn prune_auto(folder: &Path, keep: usize) -> Result<usize> {
         .map_err(io)?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter(|n| {
-            n.strip_prefix(AUTO_PREFIX)
+            auto_stamp(n)
                 .and_then(|n| n.strip_suffix(EXTENSION)?.strip_suffix('.'))
                 .is_some_and(is_stamp)
         })
         .collect();
-    names.sort();
+    // By date, whichever name the app had then.
+    names.sort_by(|a, b| auto_stamp(a).cmp(&auto_stamp(b)));
     let extra = names.len().saturating_sub(keep.max(1));
     for name in &names[..extra] {
         std::fs::remove_file(folder.join(name)).map_err(io)?;
@@ -394,13 +403,29 @@ mod tests {
     }
 
     #[test]
+    fn automatic_backups_from_before_the_rename_are_pruned_by_date() {
+        let dir = std::env::temp_dir().join(format!("batmail-prune-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = ["2026-01-01-080000", "2026-01-02-080000"]
+            .map(|s| format!("{OLD_AUTO_PREFIX}{s}.{EXTENSION}"));
+        let new = auto_name("2026-01-03-080000").unwrap();
+        for n in old.iter().chain([&new]) {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        assert_eq!(prune_auto(&dir, 2).unwrap(), 1);
+        assert!(!dir.join(&old[0]).exists());
+        assert!(dir.join(&old[1]).exists() && dir.join(&new).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn only_old_automatic_backups_are_deleted() {
         let dir = std::env::temp_dir().join(format!("batmail-prune-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mine = [
-            "BatMail-2026-01-01.bmbk",
-            "BatMail-auto-notatki.bmbk",
-            "BatMail-auto-2026-01-01-080000.txt",
+            "StormBox-2026-01-01.bmbk",
+            "StormBox-auto-notatki.bmbk",
+            "StormBox-auto-2026-01-01-080000.txt",
         ];
         let auto: Vec<String> = [
             "2026-01-01-080000",
@@ -534,7 +559,7 @@ mod tests {
             .to_string()
             .contains(".tbk"));
 
-        // A BatMail database itself (without the marker) is not a backup either.
+        // A StormBox database itself (without the marker) is not a backup either.
         let db = dir.join("plain.sqlite");
         drop(demo_store(&db));
         assert!(inspect(&db, None).is_err());

@@ -1,5 +1,5 @@
 //! Where the key of the encrypted database is kept: the macOS Keychain (a file readable only by
-//! the user on other systems, which BatMail supports for development and tests only).
+//! the user on other systems, which StormBox supports for development and tests only).
 
 use batmail_core::{
     applock,

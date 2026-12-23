@@ -424,7 +424,7 @@ fn attachment_bytes(state: State<AppState>, id: i64) -> CmdResult<tauri::ipc::Re
     Ok(tauri::ipc::Response::new(data))
 }
 
-/// Folder for attachments opened in other apps; emptied at every start of BatMail.
+/// Folder for attachments opened in other apps; emptied at every start of StormBox.
 fn opened_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("opened-attachments")
 }
@@ -439,7 +439,7 @@ fn quarantine(path: &std::path::Path) {
     let _ = std::process::Command::new("/usr/bin/xattr")
         .arg("-w")
         .arg("com.apple.quarantine")
-        .arg(format!("0081;{secs:x};BatMail;"))
+        .arg(format!("0081;{secs:x};StormBox;"))
         .arg(path)
         .status();
 }
@@ -910,7 +910,7 @@ async fn folder_delete(app: tauri::AppHandle, label: String) -> CmdResult<()> {
             let store = state.store.lock().map_err(err)?;
             server_kind(&state.data_dir, &store, account_id)
         };
-        // A label used only in BatMail has nothing to delete on the server.
+        // A label used only in StormBox has nothing to delete on the server.
         on_server(&state.data_dir, kind.as_ref(), |c| {
             if c.list_folders()?.iter().any(|f| f.name == label) {
                 c.delete_folder(&label)?;
@@ -1557,7 +1557,7 @@ async fn create_backup(
         let Some(path) = app
             .dialog()
             .file()
-            .add_filter("BatMail", &[backup::EXTENSION])
+            .add_filter("StormBox", &[backup::EXTENSION])
             .set_file_name(batmail_core::attachments::safe_filename(&file_name))
             .blocking_save_file()
         else {
@@ -1596,7 +1596,7 @@ async fn pick_backup(app: tauri::AppHandle) -> CmdResult<Option<PickedBackup>> {
         let Some(path) = app
             .dialog()
             .file()
-            .add_filter("BatMail", &[backup::EXTENSION])
+            .add_filter("StormBox", &[backup::EXTENSION])
             .blocking_pick_file()
         else {
             return Ok(None);
@@ -1726,7 +1726,7 @@ fn open_in_browser(url: &str) -> CmdResult<()> {
 /// What happens when something asks to navigate the main window.
 #[derive(Debug, PartialEq, Eq)]
 enum Navigation {
-    /// BatMail's own pages (and the frames it builds itself).
+    /// StormBox's own pages (and the frames it builds itself).
     App,
     /// A web link from a message: opened in the default browser, the window stays.
     Browser,
@@ -1735,7 +1735,7 @@ enum Navigation {
     Refuse,
 }
 
-/// The origin BatMail is served from. On macOS and Linux that is `tauri://localhost`; only on
+/// The origin StormBox is served from. On macOS and Linux that is `tauri://localhost`; only on
 /// Windows and Android the app lives at `http://tauri.localhost`. Elsewhere such an address in a
 /// message is just a web link: treating it as the app let one click replace the whole window.
 const APP_ON_HTTP_LOCALHOST: bool = cfg!(any(windows, target_os = "android"));
@@ -1763,7 +1763,7 @@ fn classify_navigation(url: &tauri::Url) -> Navigation {
     }
 }
 
-/// The window only ever shows BatMail itself. A link clicked in a message targets the whole window
+/// The window only ever shows StormBox itself. A link clicked in a message targets the whole window
 /// (`target="_top"`, allowed only on a click); that navigation is stopped here and the link goes
 /// to the default browser (http/https) or to the composer (mailto:). Anything else is refused.
 fn allow_navigation(app: &tauri::AppHandle, url: &tauri::Url) -> bool {
@@ -1824,7 +1824,7 @@ async fn open_composer(
             )
             .into(),
         ),
-        title: "BatMail".into(),
+        title: "StormBox".into(),
         width: 1000.0,
         height: 720.0,
         min_width: Some(640.0),
@@ -1958,7 +1958,7 @@ pub fn run() {
             let locked = applock::must_ask(&dir)?;
             if !locked && dbcrypt::is_encrypted_file(&db_path(&dir))? {
                 let key = dbkey::load(&dir)?.ok_or(
-                    "Baza BatMail jest zaszyfrowana, a klucza nie ma w Pęku kluczy. Przywróć kopię zapasową.",
+                    "Baza StormBox jest zaszyfrowana, a klucza nie ma w Pęku kluczy. Przywróć kopię zapasową.",
                 )?;
                 dbcrypt::set_key(Some(key));
             }
@@ -2128,7 +2128,7 @@ pub fn run() {
             set_db_encryption
         ])
         .run(tauri::generate_context!())
-        .expect("error while running BatMail");
+        .expect("error while running StormBox");
 }
 
 #[cfg(test)]
@@ -2138,7 +2138,7 @@ mod tests {
     };
 
     /// Audit 2026-12-22: a message link to one of the app's *.localhost names used to navigate
-    /// the main window away from BatMail (tests/e2e/audit_navigation_e2e.py shows it live).
+    /// the main window away from StormBox (tests/e2e/audit_navigation_e2e.py shows it live).
     #[test]
     fn message_links_never_take_over_the_window() {
         let nav = |u: &str| classify_navigation(&tauri::Url::parse(u).unwrap());

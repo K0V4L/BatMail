@@ -209,7 +209,7 @@ export type FilterAction =
   | { type: "export"; folder: string }
   | { type: "save_attachments"; folder: string }
   | { type: "run_program"; path: string };
-/** What folders mean in the account shown: Gmail labels, IMAP folders, or only BatMail's own. */
+/** What folders mean in the account shown: Gmail labels, IMAP folders, or only StormBox's own. */
 export type FolderMode = "gmail" | "imap" | "local";
 /** When a filter runs, like the filter groups of The Bat!'s Sorting Office. */
 export type FilterCategory = "incoming" | "outgoing" | "read" | "replied";

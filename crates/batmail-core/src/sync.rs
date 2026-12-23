@@ -37,7 +37,7 @@ pub trait MailServer {
     fn mark_seen(&mut self, _folder: &str, _uids: &[u32]) -> Result<()> {
         Ok(())
     }
-    /// Applies a change the user made in BatMail to these messages of the selected folder.
+    /// Applies a change the user made in StormBox to these messages of the selected folder.
     /// Only ever called for changes the user asked for (deleting included).
     fn apply_change(&mut self, _folder: &str, _action: ChangeAction, _uids: &[u32]) -> Result<()> {
         Err(Error::Server("this server does not accept changes".into()))
@@ -89,7 +89,7 @@ pub struct SyncReport {
     pub uidvalidity_reset: bool,
     /// Messages marked read on the server by this sync.
     pub marked_seen: u32,
-    /// Changes made in BatMail (flags, deleting) that reached the server.
+    /// Changes made in StormBox (flags, deleting) that reached the server.
     pub pushed: u32,
     /// Local copies removed because the message is gone from the server folder.
     pub removed: u32,
@@ -378,7 +378,7 @@ pub(crate) mod fake {
     pub struct FakeServer {
         pub validity: u32,
         pub messages: Vec<FetchedMessage>,
-        /// Changes BatMail pushed, in order.
+        /// Changes StormBox pushed, in order.
         pub applied: Vec<(ChangeAction, Vec<u32>)>,
         /// Refuse every change (server error).
         pub refuse: bool,

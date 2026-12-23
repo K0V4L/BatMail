@@ -11,7 +11,7 @@ class MemoryStorage {
 }
 
 describe("backup settings", () => {
-  it("collects only BatMail keys", () => {
+  it("collects only StormBox keys", () => {
     const s = new MemoryStorage();
     s.setItem("batmail.lang", "en");
     s.setItem("batmail.config", "{\"a\":1}");
@@ -37,6 +37,6 @@ describe("backup settings", () => {
     expect(s.getItem("batmail.lang")).toBe("en");
   });
   it("names the file by date", () => {
-    expect(backupFileName(new Date(2026, 11, 5))).toBe("BatMail-2026-12-05.bmbk");
+    expect(backupFileName(new Date(2026, 11, 5))).toBe("StormBox-2026-12-05.bmbk");
   });
 });

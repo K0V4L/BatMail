@@ -2,7 +2,7 @@
 //!
 //! The local cache does not keep the original bytes of a message, so each one is written anew
 //! (RFC 5322 + MIME) from what is stored: headers, plain and HTML text, labels, flags and the
-//! attachments kept on this Mac. Importing the result into BatMail, Thunderbird, Apple Mail or
+//! attachments kept on this Mac. Importing the result into StormBox, Thunderbird, Apple Mail or
 //! The Bat! gives the same message; it is not byte-identical to the copy on the server.
 
 use crate::{addressbook::csv_cell, attachments::safe_filename, store::Store, Error, Result};
@@ -431,7 +431,7 @@ fn boundary(m: &ExportedMessage, part: &str) -> String {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x100_0000_01b3);
     }
-    format!("=_BatMail_{part}_{h:016x}")
+    format!("=_StormBox_{part}_{h:016x}")
 }
 
 /// One message as RFC 5322 bytes with CRLF line ends.
@@ -493,7 +493,7 @@ pub fn to_eml(m: &ExportedMessage) -> Vec<u8> {
         header("X-Status", "F".into());
     }
     for a in m.attachments.iter().filter(|a| a.content.is_none()) {
-        header("X-BatMail-Missing-Attachment", header_text(&a.filename));
+        header("X-StormBox-Missing-Attachment", header_text(&a.filename));
     }
     header("MIME-Version", "1.0".into());
 
@@ -753,7 +753,7 @@ mod tests {
         let raw = to_eml(&sample());
         let text = String::from_utf8(raw.clone()).unwrap();
         assert!(text.lines().all(|l| l.len() <= 998));
-        assert!(text.contains("X-BatMail-Missing-Attachment"));
+        assert!(text.contains("X-StormBox-Missing-Attachment"));
         let p = parse_message(&raw).unwrap();
         let s = sample();
         assert_eq!(p.subject, s.subject);

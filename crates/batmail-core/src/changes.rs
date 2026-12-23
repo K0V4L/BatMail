@@ -1,4 +1,4 @@
-//! Changes made in BatMail that have to reach the server: read/unread, star, and deleting.
+//! Changes made in StormBox that have to reach the server: read/unread, star, and deleting.
 //!
 //! A change is saved locally first (so it survives a crash or a missing connection) and pushed by
 //! the next sync of its folder, before the server's state is read back; until then the local
@@ -47,7 +47,7 @@ pub enum ServerMode {
     /// Labels are kept per message. `keep_read`: "mark downloaded mail as read on Gmail" is on,
     /// so an "unread" set here is not sent.
     Gmail { keep_read: bool },
-    /// A message is in exactly one folder; labels beyond that exist only in BatMail.
+    /// A message is in exactly one folder; labels beyond that exist only in StormBox.
     Imap,
 }
 
@@ -426,7 +426,7 @@ impl Store {
     ///
     /// - Gmail: labels are sent as they are (removing `INBOX` archives the message).
     /// - Plain IMAP: a message is in one folder. Adding a label while removing that folder is a
-    ///   move; other added labels are kept in BatMail only and survive a sync. Removing the
+    ///   move; other added labels are kept in StormBox only and survive a sync. Removing the
     ///   folder without naming another one is ignored.
     /// - No server: local only.
     ///
@@ -851,7 +851,7 @@ impl Store {
         Ok(())
     }
 
-    /// In the Trash of BatMail or of the server.
+    /// In the Trash of StormBox or of the server.
     pub fn in_trash(&self, account_id: i64, message_id: i64) -> Result<bool> {
         let here: bool = self
             .conn

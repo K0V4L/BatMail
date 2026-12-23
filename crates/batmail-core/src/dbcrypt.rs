@@ -145,7 +145,7 @@ pub(crate) fn unlock(conn: &Connection, key: &Key) -> Result<()> {
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
         .map_err(|_| {
             Error::Invalid(
-                "Nie można odszyfrować bazy BatMail: klucz w Pęku kluczy nie pasuje".into(),
+                "Nie można odszyfrować bazy StormBox: klucz w Pęku kluczy nie pasuje".into(),
             )
         })
 }
@@ -161,7 +161,7 @@ pub(crate) fn open_connection(
     if encrypted {
         let key = current_key().ok_or_else(|| {
             Error::Invalid(
-                "Baza BatMail jest zaszyfrowana, a klucza nie ma w Pęku kluczy. Przywróć kopię zapasową.".into(),
+                "Baza StormBox jest zaszyfrowana, a klucza nie ma w Pęku kluczy. Przywróć kopię zapasową.".into(),
             )
         })?;
         unlock(&conn, &key)?;
