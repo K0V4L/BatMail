@@ -53,7 +53,7 @@ import { listRows, threadsOf } from "./lib/threads";
 import { SIGNATURE_MARKER, type MacroContext } from "./lib/templates";
 import type {
   AccountInfo, Approved, AttachmentInfo, AttachmentList, DeliveryResult, OutboxEntry, Reminder, EventReport, FilterCategory, QuickTemplate,
-  ComposeAction, Contact, ContactDetails, ContactFormat, ContactGroup, ContactInput, ExportScope, FilterDef, MessageFormat, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage,
+  ComposeAction, Contact, ContactDetails, ContactFormat, ContactGroup, ContactInput, ExportScope, FilterDef, MessageFormat, LabelInfo, MessageRow, ResolvedSignature, SavedContact, SignatureConfig, StoredMessage, SyncSummary,
 } from "./lib/types";
 
 type Tab = "mail" | "contacts" | "keys" | "rules" | "accounts" | "security";
@@ -3777,12 +3777,12 @@ $("gm-connect").addEventListener("click", () => void gmailAction(t("acc.waiting"
     await updateComposerPreview();
     await selectLabel("INBOX");
   }
-  return t("acc.connectedSync", { email });
+  gmStatus(t("acc.connectedSync", { email }));
+  return syncedText(await syncMail());
 }));
-$("gm-sync").addEventListener("click", () => void gmailAction(t("acc.syncing"), async () => {
-  const r = await syncMail();
-  return t("acc.syncDone", { folder: r.folder, added: r.added, refreshed: r.refreshed, skipped: r.skipped ? t("acc.syncSkipped", { n: r.skipped }) : "", marked: r.marked_seen ? t("acc.syncMarked", { n: r.marked_seen }) : "" });
-}));
+const syncedText = (r: SyncSummary): string =>
+  t("acc.syncDone", { folder: r.folder, added: r.added, refreshed: r.refreshed, skipped: r.skipped ? t("acc.syncSkipped", { n: r.skipped }) : "", marked: r.marked_seen ? t("acc.syncMarked", { n: r.marked_seen }) : "" });
+$("gm-sync").addEventListener("click", () => void gmailAction(t("acc.syncing"), async () => syncedText(await syncMail())));
 $("gm-disconnect").addEventListener("click", () => void gmailAction(t("acc.disconnecting"), async () => {
   await gmail.disconnect();
   return t("acc.disconnected");
@@ -3792,10 +3792,18 @@ $("gm-disconnect").addEventListener("click", () => void gmailAction(t("acc.disco
 
 /** One Gmail sync at a time, then the tree and list are redrawn (the selection is kept). */
 const syncMail = singleFlight(async () => {
-  const r = await gmail.sync();
-  await renderFolders();
-  await refreshList();
-  if (r.added > 0) await sortingEvent("incoming");
+  let r: SyncSummary;
+  try {
+    r = await gmail.sync();
+  } finally {
+    // Also after an error: mail downloaded before it is kept.
+    await renderFolders();
+    await refreshList();
+  }
+  if (r.added > 0) {
+    mailStatus(t("mc.new", { n: r.added, time: clock() }));
+    await sortingEvent("incoming");
+  }
   return r;
 });
 
@@ -3805,6 +3813,7 @@ function mailStatus(text: string, bad = false): void {
   lastNews = { text, bad };
   if (alone) $("comp-status").textContent = text;
   el.textContent = text;
+  el.title = text;
   el.className = `text-[11px] truncate ml-2 ${bad ? "text-red-400" : "text-slate-500"}`;
 }
 
@@ -3842,6 +3851,21 @@ async function getNewMail(quiet = false): Promise<void> {
   } finally {
     btn.disabled = false;
   }
+}
+
+/** The first download of an account takes a while: show how far it is and the mail so far. */
+const showDownloaded = singleFlight(async () => {
+  await renderFolders();
+  await refreshList();
+  await new Promise((r) => setTimeout(r, 15_000));
+});
+if (isTauri() && !alone) {
+  void listen<{ email: string; done: number; total: number }>("download-progress", ({ payload: { email, done, total } }) => {
+    const text = t("mc.progress", { email, done, total });
+    mailStatus(text);
+    if ($<HTMLButtonElement>("gm-sync").disabled) gmStatus(text);
+    void showDownloaded();
+  });
 }
 
 /** macOS notification about new mail in the Inbox; not while StormBox is the window in use. */

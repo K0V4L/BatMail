@@ -10,7 +10,7 @@ use batmail_core::{
     oauth::{self, ClientConfig, UreqHttp},
     smtp::{self, Draft, SendFailure},
     store::Store,
-    sync::{sync_folder_with, MailServer, SyncOptions},
+    sync::{sync_folder_resuming, sync_folder_with, MailServer, Progress, SyncOptions},
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -523,8 +523,32 @@ pub(crate) fn lock_sync() -> Result<std::sync::MutexGuard<'static, ()>, String> 
         .map_err(|e| format!("blokada synchronizacji: {e}"))
 }
 
+/// How long Gmail may stay silent while mail is downloaded; large mailboxes take it a while.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A connection for downloading, with a fresh access token (they last an hour).
+fn sync_client(
+    s: &Settings,
+    refresh: &str,
+) -> batmail_core::Result<(imap::ImapClient<imap::TlsStream>, Vec<imap::ServerFolder>)> {
+    let tokens = oauth::refresh(&UreqHttp, &client_config(s), refresh)?;
+    let mut client = imap::connect_gmail(&s.email, &tokens.access_token)?;
+    client.set_read_timeout(SYNC_TIMEOUT)?;
+    let folders = client.list_folders()?;
+    Ok((client, folders))
+}
+
+/// What the user reads when a download stops: a broken connection is no reason to start over.
+pub(crate) fn sync_error(e: batmail_core::Error) -> String {
+    if e.is_connection() {
+        format!("serwer przestał odpowiadać mimo ponownych prób. Pobrane wiadomości są zapisane, a następne sprawdzenie poczty pobierze resztę ({e})")
+    } else {
+        e.to_string()
+    }
+}
+
 /// Pulls new mail from Gmail's "All Mail" into the local database.
-pub fn sync(dir: &Path) -> Result<SyncSummary, String> {
+pub fn sync(dir: &Path, progress: Progress) -> Result<SyncSummary, String> {
     let _guard = lock_sync()?;
     let s = load(dir);
     if s.email.is_empty() {
@@ -532,26 +556,25 @@ pub fn sync(dir: &Path) -> Result<SyncSummary, String> {
     }
     let refresh =
         secret::load(dir, &s.email).ok_or("Brak tokenu w Pęku kluczy; połącz konto ponownie")?;
-    let tokens =
-        oauth::refresh(&UreqHttp, &client_config(&s), &refresh).map_err(|e| e.to_string())?;
-    let mut client =
-        imap::connect_gmail(&s.email, &tokens.access_token).map_err(|e| e.to_string())?;
-    let folder = client.find_all_mail_folder().map_err(|e| e.to_string())?;
-    let folders = client.list_folders().map_err(|e| e.to_string())?;
+    let (mut client, folders) = sync_client(&s, &refresh).map_err(sync_error)?;
+    let folder = client.find_all_mail_folder().map_err(sync_error)?;
     let mut store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
     let account = store
         .ensure_account(&s.email, "")
         .map_err(|e| e.to_string())?;
-    let report = sync_folder_with(
+    let report = sync_folder_resuming(
         &mut store,
         &mut client,
+        &mut || sync_client(&s, &refresh).map(|(client, _)| client),
+        &mut std::thread::sleep,
         account,
         &folder,
         SyncOptions {
             mark_seen_on_server: s.mark_seen_on_server,
         },
+        progress,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(sync_error)?;
     store
         .set_server_folders(account, &imap::gmail_user_labels(&folders))
         .map_err(|e| e.to_string())?;
@@ -724,7 +747,9 @@ mod tests {
     #[test]
     fn sync_and_connect_refuse_without_setup() {
         let d = tmp();
-        assert!(sync(&d).unwrap_err().contains("nie jest połączone"));
+        assert!(sync(&d, &mut |_, _| {})
+            .unwrap_err()
+            .contains("nie jest połączone"));
         let mut store = Store::open_in_memory().unwrap();
         // No client id: the OAuth layer refuses before any browser is opened.
         let e = connect(&d, &mut store).unwrap_err();

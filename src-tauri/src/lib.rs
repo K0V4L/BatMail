@@ -1425,11 +1425,27 @@ fn gmail_disconnect(state: State<AppState>) -> CmdResult<()> {
     gmail::disconnect(&state.data_dir)
 }
 
+/// Tells the window how far an account's first download is.
+fn download_progress<'a>(
+    app: &'a tauri::AppHandle,
+    email: &'a str,
+) -> impl FnMut(u32, u32) + use<'a> {
+    use tauri::Emitter;
+    move |done, total| {
+        let _ = app.emit(
+            "download-progress",
+            serde_json::json!({ "email": email, "done": done, "total": total }),
+        );
+    }
+}
+
 #[tauri::command]
 async fn gmail_sync(app: tauri::AppHandle) -> CmdResult<gmail::SyncSummary> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        gmail::sync(&state.data_dir)
+        let email = gmail::status(&state.data_dir).email;
+        let mut progress = download_progress(&app, &email);
+        gmail::sync(&state.data_dir, &mut progress)
     })
     .await
     .map_err(err)?
@@ -1481,27 +1497,33 @@ async fn sync_all_accounts(app: tauri::AppHandle) -> CmdResult<Vec<accounts::Acc
         let mut out = Vec::new();
         let gm = gmail::status(dir);
         if gm.connected {
-            out.push(match gmail::sync(dir) {
-                Ok(r) => accounts::AccountSync {
-                    email: gm.email.clone(),
-                    added: r.added,
-                    refreshed: r.refreshed,
-                    skipped: r.skipped,
-                    folders: 1,
-                    pushed: r.pushed,
-                    removed: r.removed,
-                    too_big: 0,
-                    error: r.push_error.unwrap_or_default(),
+            out.push(
+                match gmail::sync(dir, &mut download_progress(&app, &gm.email)) {
+                    Ok(r) => accounts::AccountSync {
+                        email: gm.email.clone(),
+                        added: r.added,
+                        refreshed: r.refreshed,
+                        skipped: r.skipped,
+                        folders: 1,
+                        pushed: r.pushed,
+                        removed: r.removed,
+                        too_big: 0,
+                        error: r.push_error.unwrap_or_default(),
+                    },
+                    Err(error) => accounts::AccountSync {
+                        email: gm.email.clone(),
+                        error,
+                        ..Default::default()
+                    },
                 },
-                Err(error) => accounts::AccountSync {
-                    email: gm.email.clone(),
-                    error,
-                    ..Default::default()
-                },
-            });
+            );
         }
         for a in accounts::list_settings(dir) {
-            out.push(accounts::sync(dir, &a));
+            out.push(accounts::sync(
+                dir,
+                &a,
+                &mut download_progress(&app, &a.email),
+            ));
         }
         Ok(out)
     })
