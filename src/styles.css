@@ -32,7 +32,16 @@ body {
 :root { --icon: #10b981; --accent: #10b981; --sel: #14573f; }
 :root[data-theme="orange"] { --icon: #f98b2b; --accent: #f98b2b; --sel: #6e3d12; }
 :root[data-theme="blue"] { --icon: #4da3ff; --accent: #4da3ff; --sel: #1f4f8f; }
+:root {
+  /* Prostokąt bez narożnych pikseli. */
+  --px: 2px;
+  --notch: polygon(var(--px) 0, calc(100% - var(--px)) 0, calc(100% - var(--px)) var(--px), 100% var(--px), 100% calc(100% - var(--px)), calc(100% - var(--px)) calc(100% - var(--px)), calc(100% - var(--px)) 100%, var(--px) 100%, var(--px) calc(100% - var(--px)), 0 calc(100% - var(--px)), 0 var(--px), var(--px) var(--px));
+}
+/* Awatary nadawców i kontaktów: kwadrat z wyciętymi rogami w każdym motywie. */
+.avatar { clip-path: var(--notch); }
 .act-icon, .folder-icon { color: var(--icon); }
+/* Napisy do kliknięcia w podglądzie wiadomości mają kolor motywu. */
+.theme-link, .img-bar button { color: var(--icon); }
 .folder-icon { display: inline-block; vertical-align: -2px; margin-right: 3px; }
 /*
  * Paski zaznaczenia w obu panelach: szkło w kolorze motywu. --row-opacity (0–1) ustawia
@@ -132,7 +141,7 @@ body {
 .sig-paper:empty { display: none; }
 .img-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; padding: 4px 8px; border: 1px solid #d9a52b; border-radius: 4px; background: var(--color-slate-50); color: var(--color-slate-700); font-size: 11px; }
 .img-bar.trusted { border-color: var(--color-slate-200); background: var(--color-slate-50); }
-.img-bar button { text-decoration: underline; color: var(--color-sky-600, #0284c7); }
+.img-bar button { text-decoration: underline; }
 .reader-format { display: inline-flex; border: 1px solid var(--color-slate-300); border-radius: 4px; overflow: hidden; font-size: 11px; }
 .reader-format button { padding: 1px 8px; color: var(--color-slate-600); }
 .reader-format button[aria-pressed="true"] { background: var(--color-slate-300); color: var(--color-slate-900); }

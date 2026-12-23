@@ -1202,7 +1202,7 @@ const draftCard = ({ id, payload: p, updated_ts }: StoredDraft): string => html`
     <div class="flex flex-col items-center gap-1 text-slate-400 w-5 shrink-0 pt-0.5">
       <button data-delete-draft="${id}" aria-label="${t("dr.delete")}" title="${t("dr.delete")}" class="row-trash leading-none">${TRASH_SVG}</button>
     </div>
-    <div class="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-semibold bg-slate-500" aria-hidden="true">✎</div>
+    <div class="w-9 h-9 avatar shrink-0 flex items-center justify-center text-white text-xs font-semibold bg-slate-500" aria-hidden="true">✎</div>
     <div class="min-w-0 flex-1 text-xs">
       <div class="flex justify-between gap-2"><span class="truncate text-slate-800">${p.to || p.cc || p.bcc || t("dr.noRecipient")}</span><span class="whitespace-nowrap text-slate-500">${formatDate(updated_ts)}</span></div>
       <div class="flex justify-between gap-2 text-slate-700"><span class="truncate">${p.subject || t("comp.noSubject")}</span><span class="whitespace-nowrap text-slate-500">${p.files ? "📎 " : ""}${t("dr.local")}</span></div>
@@ -1241,7 +1241,7 @@ function renderTable(): void {
           <button data-park="${r.id}" data-parked="${r.parked}" aria-label="${t("row.parked")}" title="${t("row.parked")}" class="text-[10px] leading-none border rounded-sm px-0.5 ${r.parked ? "bg-sky-500 text-white border-sky-500" : "border-slate-400 hover:text-sky-400"}">P</button>
           ${replies ? html`<button data-thread="${r.gm_thrid}" aria-expanded="${open}" aria-label="${open ? t("th.collapse") : t("th.expand", { n: replies })}" title="${open ? t("th.collapse") : t("th.expand", { n: replies })}" class="text-[10px] leading-none hover:text-sky-400 ${hiddenUnread ? "font-bold text-sky-400" : ""}">${open ? "▾" : "▸"}${replies + 1}</button>` : ""}
         </div>
-        <div class="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-semibold" style="background:${AVATAR_COLORS[r.from_email.length % AVATAR_COLORS.length]}">${initials(fromLabel(r))}</div>
+        <div class="w-9 h-9 avatar shrink-0 flex items-center justify-center text-white text-xs font-semibold" style="background:${AVATAR_COLORS[r.from_email.length % AVATAR_COLORS.length]}">${initials(fromLabel(r))}</div>
         <div class="min-w-0 flex-1 text-xs">
           <div class="flex justify-between gap-2"><span class="truncate text-slate-800 ${r.seen && !hiddenUnread ? "" : "font-bold"}">${fromLabel(r)}</span><span class="whitespace-nowrap text-slate-500">${formatDate(date)}</span></div>
           <div class="flex justify-between gap-2 text-slate-700 ${r.seen && !hiddenUnread ? "" : "font-bold"}"><span class="truncate">${r.priority === 1 ? html`<span class="text-red-500" title="${t("pri.high")}">❗</span>` : ""}${r.subject}</span><span class="whitespace-nowrap font-normal text-slate-500">${r.has_attachments ? "📎 " : ""}${formatSize(r.size)}</span></div>
@@ -2951,7 +2951,7 @@ async function renderContacts(): Promise<void> {
     .join(" ").toLowerCase().includes(q));
   $("contact-list").innerHTML = list.length ? list.map((c) => html`
     <li data-contact="${c.id}" class="px-3 py-2 cursor-pointer hover:bg-slate-50 flex items-center gap-2 ${c.id === editingContact ? "bg-blue-50" : ""}">
-      ${c.photo.startsWith("data:image/") ? html`<img src="${c.photo}" alt="" class="w-7 h-7 rounded-full object-cover shrink-0" />` : html`<span class="w-7 h-7 rounded-full bg-slate-200 text-slate-600 text-[10px] font-semibold flex items-center justify-center shrink-0">${contactInitials(c)}</span>`}
+      ${c.photo.startsWith("data:image/") ? html`<img src="${c.photo}" alt="" class="w-7 h-7 avatar object-cover shrink-0" />` : html`<span class="w-7 h-7 avatar bg-slate-200 text-slate-600 text-[10px] font-semibold flex items-center justify-center shrink-0">${contactInitials(c)}</span>`}
       <div class="min-w-0">
         <div class="font-medium text-slate-800 truncate">${contactLabel(c)}</div>
         <div class="text-slate-500 truncate">${c.name ? c.email : ""}${c.details.company ? ` · ${c.details.company}` : ""}${c.note ? ` · ${c.note}` : ""}</div>
