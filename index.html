@@ -381,12 +381,13 @@
 
     <!-- TAB 2: RULES JSON EDITOR -->
     <main id="view-rules" class="hidden flex-1 flex flex-col p-4 bg-slate-50 min-h-0 overflow-y-auto">
-      <div class="flex items-center justify-between mb-3">
+      <div class="sticky -top-4 z-10 -mx-4 -mt-4 px-4 py-3 bg-slate-50 flex items-center justify-between gap-4 shrink-0">
         <div>
           <h2 class="text-sm font-semibold text-slate-900" data-i18n="rules.title">Stopki, szablony, reguły i Sorting Office</h2>
           <p class="text-xs text-slate-500" data-i18n="rules.desc">Filtry porządkują pocztę, a szybkie szablony przyspieszają pisanie.</p>
         </div>
         <div class="flex items-center gap-2">
+          <span id="rules-save-state" role="status" data-i18n="rules.autosave" class="text-xs font-medium text-slate-500">Zmiany zapisują się automatycznie</span>
           <span id="filters-result" class="text-xs text-slate-600"></span>
           <button id="btn-run-filters" class="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium" data-i18n="rules.run">
             Uruchom Sorting Office

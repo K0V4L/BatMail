@@ -16,6 +16,7 @@ import { IdleClock, LOCK_AFTER, lockAfter, setLockAfter } from "./lib/auto-lock"
 import { bookName, editBook, editDirectory, sourceOf, sourceValue, transferContact, type AddressBook, type Directory, type FoundPerson, type Source } from "./address-books";
 import { openDispatcher } from "./dispatcher";
 import { openNotes } from "./notes";
+import { showSaveState, writeSettings, type SaveState } from "./save-note";
 import { SafeHtml, html } from "./lib/html";
 
 const TRASH_SVG = new SafeHtml('<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>');
@@ -73,8 +74,14 @@ let config: SignatureConfig = (() => {
 })();
 /** Set in a window that holds only the composer (see lib/compose-window.ts). */
 const alone = isTauri() ? composeTarget(location.search) : null;
+/** Result of the last write of the configuration. */
+let saveState: SaveState = "auto";
 /** Only the main window writes the configuration; a composer window would bring back an old one. */
-const saveConfig = () => { if (alone) return; try { localStorage.setItem(CONFIG_KEY, JSON.stringify(config)); } catch { /* storage unavailable */ } };
+const saveConfig = () => {
+  if (alone) return;
+  saveState = writeSettings(localStorage, CONFIG_KEY, config) ? "saved" : "failed";
+  showSaveState($("rules-save-state"), saveState);
+};
 const state = {
   activeTab: "mail" as Tab,
   activeLabel: "INBOX",
@@ -2082,6 +2089,8 @@ function switchTab(tab: Tab): void {
   if (tab === "rules") {
     $<HTMLTextAreaElement>("rules-editor").value = JSON.stringify(config, null, 2);
     renderFilterList();
+    // A failed write stays visible; an old success gives way to the general hint.
+    if (saveState !== "failed") showSaveState($("rules-save-state"), "auto");
   }
 }
 
@@ -2754,6 +2763,7 @@ $("viewer-close").addEventListener("click", () => { closeAttachmentPreview(); re
 $("viewer-open").addEventListener("click", () => { if (state.selectedAttachment !== null) void openAttachment(state.selectedAttachment); });
 $("viewer-save").addEventListener("click", () => { if (state.selectedAttachment !== null) void saveAttachment(state.selectedAttachment); });
 
+$("rules-editor").addEventListener("input", () => showSaveState($("rules-save-state"), "manual"));
 $("btn-apply-rules").addEventListener("click", () => {
   const err = $("rules-error");
   try {
