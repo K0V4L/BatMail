@@ -30,7 +30,6 @@ body {
  *   --sel     zaznaczenie w menu i wśród załączników, pełne tło pasków zaznaczenia
  */
 :root { --icon: #10b981; --accent: #10b981; --sel: #14573f; }
-:root[data-theme="orange"] { --icon: #f98b2b; --accent: #f98b2b; --sel: #6e3d12; }
 :root[data-theme="blue"] { --icon: #4da3ff; --accent: #4da3ff; --sel: #1f4f8f; }
 :root {
   /* Prostokąt bez narożnych pikseli. */
