@@ -1,5 +1,6 @@
 import { html } from "./lib/html";
 import { t } from "./i18n";
+import { confirmed } from "./lib/confirm";
 
 /** Covers the window until `unlock` accepts the password or the user starts with an empty mailbox. */
 export function askAppPassword(unlock: (password: string) => Promise<void>, startOver: () => Promise<string>): Promise<void> {
@@ -21,8 +22,8 @@ export function askAppPassword(unlock: (password: string) => Promise<void>, star
     const status = cover.querySelector<HTMLElement>("#lock-status")!;
     const failed = (err: unknown): void => { status.textContent = String(err instanceof Error ? err.message : err); };
     field.focus();
-    cover.querySelector("#lock-forgot")!.addEventListener("click", () => {
-      if (!window.confirm(t("al.forgotConfirm"))) return;
+    cover.querySelector("#lock-forgot")!.addEventListener("click", async () => {
+      if (!await confirmed(t("al.forgotConfirm"))) return;
       startOver().then((path) => {
         alert(t("al.startedOver", { path }));
         cover.remove();

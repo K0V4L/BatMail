@@ -2,6 +2,7 @@
 // configuration in place and reports changes, so the JSON view stays the single source of truth.
 import { escapeHtml, html, SafeHtml } from "./lib/html";
 import { t, type Key } from "./i18n";
+import { confirmed } from "./lib/confirm";
 import { renderTemplate } from "./lib/signatures";
 import type { Expanded, MacroContext, Templates } from "./lib/templates";
 import type { ComposeAction, Rule, Signature, SignatureConfig } from "./lib/types";
@@ -296,7 +297,7 @@ export function mountSignatureEditor(root: HTMLElement, hooks: Pick<EditorHooks,
     hooks.changed();
     preview();
   });
-  root.addEventListener("change", (e) => {
+  root.addEventListener("change", async (e) => {
     const el = e.target as HTMLInputElement;
     const c = hooks.config();
     const s = c.signatures[current];
@@ -314,7 +315,7 @@ export function mountSignatureEditor(root: HTMLElement, hooks: Pick<EditorHooks,
         if (!s) return;
         // The line break makes it differ from the generated HTML, so it counts as the user's own.
         if (el.checked) s.html = `${signatureHtml(s.text)}\n`;
-        else if (!s.html.trim() || window.confirm(t("sg.dropHtml"))) s.html = signatureHtml(s.text);
+        else if (!s.html.trim() || await confirmed(t("sg.dropHtml"))) s.html = signatureHtml(s.text);
         break;
       default: return;
     }
@@ -348,7 +349,7 @@ export function mountSignatureEditor(root: HTMLElement, hooks: Pick<EditorHooks,
     hooks.changed();
   }
 
-  root.addEventListener("click", (e) => {
+  root.addEventListener("click", async (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>("[data-sg-do],[data-rmove],[data-rdel]");
     if (!el) return;
     const c = hooks.config();
@@ -368,7 +369,7 @@ export function mountSignatureEditor(root: HTMLElement, hooks: Pick<EditorHooks,
       const text = "{{ sender.name }}";
       c.signatures[current] = { name: t("sg.newName"), text, html: signatureHtml(text) };
     } else if (el.dataset.sgDo === "delete") {
-      if (Object.keys(c.signatures).length < 2 || !window.confirm(t("sg.confirmDelete", { name: c.signatures[current].name }))) return;
+      if (Object.keys(c.signatures).length < 2 || !await confirmed(t("sg.confirmDelete", { name: c.signatures[current].name }))) return;
       delete c.signatures[current];
       c.rules = rules.filter((r) => r.apply.signature_id !== current);
       if (c.default_signature_id === current) c.default_signature_id = Object.keys(c.signatures)[0];

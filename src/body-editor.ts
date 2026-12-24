@@ -2,6 +2,7 @@
 // textarea always has the plain version, so everything that only reads text needs one path.
 import { cleanRich, isFormatted, QUOTE_STYLE, richFromText, textFromRich } from "./lib/rich-text";
 import { t } from "./i18n";
+import { confirmed } from "./lib/confirm";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const plain = () => $<HTMLTextAreaElement>("comp-body");
@@ -269,9 +270,9 @@ export function initBodyEditor(options: { edited: () => void; askLink: typeof as
       if (c instanceof HTMLSelectElement) c.selectedIndex = 0;
     }
   });
-  $("comp-html").addEventListener("change", () => {
+  $("comp-html").addEventListener("change", async () => {
     const on = $<HTMLInputElement>("comp-html").checked;
-    if (!on && isFormatted(rich().innerHTML) && !window.confirm(t("rt.confirmPlain"))) { show(true); return; }
+    if (!on && isFormatted(rich().innerHTML) && !await confirmed(t("rt.confirmPlain"))) { show(true); return; }
     setBody(plain().value, on);
     try { localStorage.setItem(KEY, on ? "1" : "0"); } catch { /* storage unavailable */ }
     focusBody(0);

@@ -189,7 +189,7 @@ export const mockBackend = {
   },
   async restoreFromTrash(id: number): Promise<void> { trashed.delete(id); },
   async emptyTrash(): Promise<number> {
-    const ids = [...trashed];
+    const ids = messages.filter((m) => trashed.has(m.id) || m.labels.includes("TRASH")).map((m) => m.id);
     for (const id of ids) await mockBackend.deleteLocalMessage(id);
     return ids.length;
   },

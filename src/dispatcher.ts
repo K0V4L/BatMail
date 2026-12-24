@@ -1,6 +1,7 @@
 // POP3 dispatcher (Account menu in The Bat!): what waits on the server, chosen message by message.
 import { html, SafeHtml } from "./lib/html";
 import { locale, t } from "./i18n";
+import { confirmed } from "./lib/confirm";
 
 export interface RemoteMessage {
   uidl: string; size: number; from_name: string; from_email: string; subject: string; date_ts: number;
@@ -135,11 +136,11 @@ export function openDispatcher(email: string, api: DispatcherApi, changed: (r: D
   });
   $("pd-refresh").addEventListener("click", () => void session(t("pd.reading"), async () => { await read(); status(t("pd.count", { n: list.length })); }));
   $("pd-close").addEventListener("click", close);
-  $("pd-run").addEventListener("click", () => {
+  $("pd-run").addEventListener("click", async () => {
     const orders = ordersOf(marks);
     const deleted = orders.filter((o) => o.wish === "delete" || o.wish === "download_delete").length;
     const lost = lostBy(orders, list).length;
-    if (deleted && !window.confirm(t("pd.confirm", { n: deleted }) + (lost ? `\n\n${t("pd.confirmLost", { n: lost })}` : ""))) return;
+    if (deleted && !await confirmed(t("pd.confirm", { n: deleted }) + (lost ? `\n\n${t("pd.confirmLost", { n: lost })}` : ""))) return;
     void session(t("pd.working"), async () => {
       const r = await api.dispatch(email, orders);
       const done = t("pd.done", { downloaded: r.downloaded, deleted: r.deleted }) + (r.unreadable ? ` ${t("pd.unreadable", { n: r.unreadable })}` : "");

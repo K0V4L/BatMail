@@ -1,6 +1,7 @@
 // SmartBat: the notepad of The Bat!. Notes live in the database, next to the mail.
 import { html } from "./lib/html";
 import { locale, t } from "./i18n";
+import { confirmed } from "./lib/confirm";
 
 export interface Note { id: number; body: string; updated_ts: number }
 export interface NotesApi {
@@ -93,7 +94,7 @@ export async function openNotes(api: NotesApi, mail: (title: string, body: strin
   };
   const close = async (): Promise<boolean> => {
     await save();
-    if (dirty && !window.confirm(t("nb.confirmLose"))) return false;
+    if (dirty && !await confirmed(t("nb.confirmLose"))) return false;
     document.removeEventListener("keydown", onKey, true);
     box.remove();
     return true;
@@ -121,7 +122,7 @@ export async function openNotes(api: NotesApi, mail: (title: string, body: strin
   $("notes-new").addEventListener("click", () => { find.value = ""; show(null); show(add()); text.focus(); });
   $("notes-delete").addEventListener("click", async () => {
     const note = current;
-    if (!note || (note.body.trim() && !window.confirm(t("nb.confirmDelete", { title: noteTitle(note.body) })))) return;
+    if (!note || (note.body.trim() && !await confirmed(t("nb.confirmDelete", { title: noteTitle(note.body) })))) return;
     dirty = false;
     clearTimeout(timer);
     try {
