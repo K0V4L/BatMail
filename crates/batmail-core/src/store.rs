@@ -416,219 +416,6 @@ pub enum Upserted {
     Updated(i64),
 }
 
-#[cfg(test)]
-mod outbox_delivery_tests {
-    use super::*;
-
-    #[test]
-    fn migration_preserves_legacy_entries_and_delivery_claims_are_account_scoped() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE outbox_mutations (
-                id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, kind TEXT NOT NULL,
-                payload_json TEXT NOT NULL, created_ts INTEGER NOT NULL DEFAULT 0
-            ); INSERT INTO outbox_mutations(account_id, kind, payload_json) VALUES (1, 'send_message', '{}');").unwrap();
-        let store = Store::init(conn, false).unwrap();
-        let a = store.ensure_account("a@example.org", "").unwrap();
-        let b = store.ensure_account("b@example.org", "").unwrap();
-        assert_eq!(store.delivery_states(a).unwrap()[0].status, "legacy");
-        let id = store.queue_delivery(a, "{}").unwrap();
-        assert!(!store.claim_delivery(b, id).unwrap());
-        assert!(store.claim_delivery(a, id).unwrap());
-        assert!(!store.claim_delivery(a, id).unwrap());
-        store
-            .finish_delivery(a, id, "uncertain", "connection lost")
-            .unwrap();
-        assert!(store.retry_rejected_delivery(a, id).is_err());
-        let rejected = store.queue_delivery(a, "{}").unwrap();
-        assert!(store.claim_delivery(a, rejected).unwrap());
-        store.finish_delivery(a, rejected, "failed", "550").unwrap();
-        store.retry_rejected_delivery(a, rejected).unwrap();
-        assert!(store.claim_delivery(a, rejected).unwrap());
-        store.finish_delivery(a, rejected, "sent", "").unwrap();
-        assert!(store.retry_rejected_delivery(a, rejected).is_err());
-    }
-
-    #[test]
-    fn the_outbox_lists_what_was_not_sent_and_lets_it_be_removed() {
-        let store = Store::open_in_memory().unwrap();
-        let a = store.ensure_account("a@example.org", "").unwrap();
-        let b = store.ensure_account("b@example.org", "").unwrap();
-        let payload = r#"{"from":"a@example.org","to":["x@y.pl","z@y.pl"],"bcc":["z@y.pl","u@y.pl"],"subject":"Oferta","mime_base64":"QQ=="}"#;
-        let id = store.queue_delivery(a, payload).unwrap();
-        let sent = store.queue_delivery(a, "{}").unwrap();
-        assert!(store.claim_delivery(a, sent).unwrap());
-        store.finish_delivery(a, sent, "sent", "").unwrap();
-        store.queue_outbox(a, "send_message", "{}").unwrap();
-
-        let waiting = store.waiting_deliveries(a).unwrap();
-        assert_eq!(waiting.len(), 1);
-        assert_eq!(waiting[0].subject, "Oferta");
-        assert_eq!(waiting[0].to, ["x@y.pl", "z@y.pl", "u@y.pl"]);
-        assert!(store.waiting_deliveries(b).unwrap().is_empty());
-
-        // While it is being sent it cannot be removed; after a crash the result is unknown.
-        assert!(store.claim_delivery(a, id).unwrap());
-        assert!(store.delete_delivery(a, id).is_err());
-        assert_eq!(store.settle_interrupted_deliveries().unwrap(), 1);
-        assert_eq!(store.waiting_deliveries(a).unwrap()[0].status, "uncertain");
-        assert!(store.delete_delivery(b, id).is_err());
-        assert!(store.delete_delivery(a, sent).is_err());
-        store.delete_delivery(a, id).unwrap();
-        assert!(store.waiting_deliveries(a).unwrap().is_empty());
-    }
-
-    #[test]
-    fn html_body_and_content_ids_reach_the_reader() {
-        let mut store = Store::open_in_memory().unwrap();
-        let account = store.ensure_account("owner@example.org", "").unwrap();
-        let folder = store.ensure_folder(account, "All Mail").unwrap();
-        let html = b"From: a@example.org\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=r\r\n\r\n--r\r\nContent-Type: text/html\r\n\r\n<p>Hi <img src=\"cid:logo@x\"></p>\r\n--r\r\nContent-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0K\r\n--r--\r\n";
-        let text = b"From: a@example.org\r\nContent-Type: text/plain\r\n\r\nJust text\r\n";
-        let mut ids = Vec::new();
-        for (n, raw) in [&html[..], &text[..]].into_iter().enumerate() {
-            let parsed = crate::parse::parse_message(raw).unwrap();
-            let meta = GmailMeta {
-                uid: n as u32 + 1,
-                gm_msgid: n as u64 + 1,
-                ..Default::default()
-            };
-            let (Upserted::Inserted(id) | Upserted::Updated(id)) = store
-                .upsert_message(account, folder, &meta, &parsed)
-                .unwrap();
-            ids.push(id);
-        }
-        let m = store.get_message(account, ids[0]).unwrap().unwrap();
-        assert!(m.body_html.unwrap().contains("cid:logo@x"));
-        let list = store.attachments(account, ids[0]).unwrap().unwrap();
-        assert_eq!(list.items[0].content_id.as_deref(), Some("logo@x"));
-        assert_eq!(
-            store
-                .get_message(account, ids[1])
-                .unwrap()
-                .unwrap()
-                .body_html,
-            None
-        );
-        // A text message stored before v11 has text converted to HTML; it stays a text message.
-        let fake = mail_parser::decoders::html::text_to_html("Just text");
-        store
-            .conn
-            .execute(
-                "UPDATE messages SET body_html = ?2, body_text = 'Just text' WHERE id = ?1",
-                params![ids[1], fake],
-            )
-            .unwrap();
-        assert_eq!(
-            store
-                .get_message(account, ids[1])
-                .unwrap()
-                .unwrap()
-                .body_html,
-            None
-        );
-    }
-
-    #[test]
-    fn legacy_attachment_recovery_checks_account_and_message_identity() {
-        let mut store = Store::open_in_memory().unwrap();
-        let account = store.ensure_account("owner@example.org", "").unwrap();
-        let other = store.ensure_account("other@example.org", "").unwrap();
-        let folder = store.ensure_folder(account, "All Mail").unwrap();
-        store.set_folder_state(folder, 12, 4).unwrap();
-        let raw = b"From: a@example.org\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nhello\r\n--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"file.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAQID\r\n--x--\r\n";
-        let parsed = crate::parse::parse_message(raw).unwrap();
-        let meta = GmailMeta {
-            uid: 4,
-            gm_msgid: 55,
-            ..Default::default()
-        };
-        let Upserted::Inserted(id) = store
-            .upsert_message(account, folder, &meta, &parsed)
-            .unwrap()
-        else {
-            panic!("expected insert")
-        };
-        store
-            .conn
-            .execute(
-                "DELETE FROM message_attachments WHERE message_id = ?1",
-                [id],
-            )
-            .unwrap();
-        store
-            .conn
-            .execute(
-                "UPDATE messages SET attachments_state = 'unknown' WHERE id = ?1",
-                [id],
-            )
-            .unwrap();
-        let source = store.attachment_source(account, id).unwrap().unwrap();
-        assert_eq!(
-            (source.uidvalidity, source.uid, source.gm_msgid),
-            (12, 4, 55)
-        );
-        assert!(store.attachment_source(other, id).unwrap().is_none());
-        assert!(store.recover_attachments(account, id, 56, &parsed).is_err());
-        store.recover_attachments(account, id, 55, &parsed).unwrap();
-        let list = store.attachments(account, id).unwrap().unwrap();
-        assert_eq!(list.state, "ready");
-        assert_eq!(
-            store
-                .attachment_content(account, list.items[0].id)
-                .unwrap()
-                .unwrap()
-                .1,
-            [1, 2, 3]
-        );
-        assert!(store.recover_attachments(account, id, 55, &parsed).is_err());
-    }
-
-    #[test]
-    fn migrating_old_messages_preserves_them_and_allows_reimport_to_fill_attachments() {
-        let mut store = Store::open_in_memory().unwrap();
-        let account = store.ensure_account("owner@example.org", "").unwrap();
-        let folder = store.ensure_folder(account, "Import").unwrap();
-        let raw = b"From: a@example.org\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nhello\r\n--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"file.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAQID\r\n--x--\r\n";
-        let parsed = crate::parse::parse_message(raw).unwrap();
-        let meta = GmailMeta {
-            uid: 4,
-            gm_msgid: 55,
-            ..Default::default()
-        };
-        let Upserted::Inserted(id) = store
-            .upsert_message(account, folder, &meta, &parsed)
-            .unwrap()
-        else {
-            panic!("expected insert")
-        };
-        let conn = store.conn;
-        conn.execute_batch("DROP TABLE message_attachments; ALTER TABLE messages DROP COLUMN attachments_state; PRAGMA user_version=5;").unwrap();
-        let mut migrated = Store::init(conn, false).unwrap();
-        let original = migrated.get_message(account, id).unwrap().unwrap();
-        assert!(original.has_attachments);
-        assert_eq!(
-            migrated.attachments(account, id).unwrap().unwrap().state,
-            "unknown"
-        );
-        assert!(matches!(
-            migrated
-                .upsert_message(account, folder, &meta, &parsed)
-                .unwrap(),
-            Upserted::Updated(_)
-        ));
-        let restored = migrated.attachments(account, id).unwrap().unwrap();
-        assert_eq!(restored.state, "ready");
-        assert_eq!(
-            migrated
-                .attachment_content(account, restored.items[0].id)
-                .unwrap()
-                .unwrap()
-                .1,
-            [1, 2, 3]
-        );
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ListSort {
@@ -2375,4 +2162,217 @@ pub(crate) fn valid_email(email: &str) -> bool {
     email.split_once('@').is_some_and(|(l, d)| {
         !l.is_empty() && d.contains('.') && !email.contains(char::is_whitespace)
     })
+}
+
+#[cfg(test)]
+mod outbox_delivery_tests {
+    use super::*;
+
+    #[test]
+    fn migration_preserves_legacy_entries_and_delivery_claims_are_account_scoped() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE outbox_mutations (
+                id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, kind TEXT NOT NULL,
+                payload_json TEXT NOT NULL, created_ts INTEGER NOT NULL DEFAULT 0
+            ); INSERT INTO outbox_mutations(account_id, kind, payload_json) VALUES (1, 'send_message', '{}');").unwrap();
+        let store = Store::init(conn, false).unwrap();
+        let a = store.ensure_account("a@example.org", "").unwrap();
+        let b = store.ensure_account("b@example.org", "").unwrap();
+        assert_eq!(store.delivery_states(a).unwrap()[0].status, "legacy");
+        let id = store.queue_delivery(a, "{}").unwrap();
+        assert!(!store.claim_delivery(b, id).unwrap());
+        assert!(store.claim_delivery(a, id).unwrap());
+        assert!(!store.claim_delivery(a, id).unwrap());
+        store
+            .finish_delivery(a, id, "uncertain", "connection lost")
+            .unwrap();
+        assert!(store.retry_rejected_delivery(a, id).is_err());
+        let rejected = store.queue_delivery(a, "{}").unwrap();
+        assert!(store.claim_delivery(a, rejected).unwrap());
+        store.finish_delivery(a, rejected, "failed", "550").unwrap();
+        store.retry_rejected_delivery(a, rejected).unwrap();
+        assert!(store.claim_delivery(a, rejected).unwrap());
+        store.finish_delivery(a, rejected, "sent", "").unwrap();
+        assert!(store.retry_rejected_delivery(a, rejected).is_err());
+    }
+
+    #[test]
+    fn the_outbox_lists_what_was_not_sent_and_lets_it_be_removed() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.ensure_account("a@example.org", "").unwrap();
+        let b = store.ensure_account("b@example.org", "").unwrap();
+        let payload = r#"{"from":"a@example.org","to":["x@y.pl","z@y.pl"],"bcc":["z@y.pl","u@y.pl"],"subject":"Oferta","mime_base64":"QQ=="}"#;
+        let id = store.queue_delivery(a, payload).unwrap();
+        let sent = store.queue_delivery(a, "{}").unwrap();
+        assert!(store.claim_delivery(a, sent).unwrap());
+        store.finish_delivery(a, sent, "sent", "").unwrap();
+        store.queue_outbox(a, "send_message", "{}").unwrap();
+
+        let waiting = store.waiting_deliveries(a).unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].subject, "Oferta");
+        assert_eq!(waiting[0].to, ["x@y.pl", "z@y.pl", "u@y.pl"]);
+        assert!(store.waiting_deliveries(b).unwrap().is_empty());
+
+        // While it is being sent it cannot be removed; after a crash the result is unknown.
+        assert!(store.claim_delivery(a, id).unwrap());
+        assert!(store.delete_delivery(a, id).is_err());
+        assert_eq!(store.settle_interrupted_deliveries().unwrap(), 1);
+        assert_eq!(store.waiting_deliveries(a).unwrap()[0].status, "uncertain");
+        assert!(store.delete_delivery(b, id).is_err());
+        assert!(store.delete_delivery(a, sent).is_err());
+        store.delete_delivery(a, id).unwrap();
+        assert!(store.waiting_deliveries(a).unwrap().is_empty());
+    }
+
+    #[test]
+    fn html_body_and_content_ids_reach_the_reader() {
+        let mut store = Store::open_in_memory().unwrap();
+        let account = store.ensure_account("owner@example.org", "").unwrap();
+        let folder = store.ensure_folder(account, "All Mail").unwrap();
+        let html = b"From: a@example.org\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=r\r\n\r\n--r\r\nContent-Type: text/html\r\n\r\n<p>Hi <img src=\"cid:logo@x\"></p>\r\n--r\r\nContent-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0K\r\n--r--\r\n";
+        let text = b"From: a@example.org\r\nContent-Type: text/plain\r\n\r\nJust text\r\n";
+        let mut ids = Vec::new();
+        for (n, raw) in [&html[..], &text[..]].into_iter().enumerate() {
+            let parsed = crate::parse::parse_message(raw).unwrap();
+            let meta = GmailMeta {
+                uid: n as u32 + 1,
+                gm_msgid: n as u64 + 1,
+                ..Default::default()
+            };
+            let (Upserted::Inserted(id) | Upserted::Updated(id)) = store
+                .upsert_message(account, folder, &meta, &parsed)
+                .unwrap();
+            ids.push(id);
+        }
+        let m = store.get_message(account, ids[0]).unwrap().unwrap();
+        assert!(m.body_html.unwrap().contains("cid:logo@x"));
+        let list = store.attachments(account, ids[0]).unwrap().unwrap();
+        assert_eq!(list.items[0].content_id.as_deref(), Some("logo@x"));
+        assert_eq!(
+            store
+                .get_message(account, ids[1])
+                .unwrap()
+                .unwrap()
+                .body_html,
+            None
+        );
+        // A text message stored before v11 has text converted to HTML; it stays a text message.
+        let fake = mail_parser::decoders::html::text_to_html("Just text");
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET body_html = ?2, body_text = 'Just text' WHERE id = ?1",
+                params![ids[1], fake],
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .get_message(account, ids[1])
+                .unwrap()
+                .unwrap()
+                .body_html,
+            None
+        );
+    }
+
+    #[test]
+    fn legacy_attachment_recovery_checks_account_and_message_identity() {
+        let mut store = Store::open_in_memory().unwrap();
+        let account = store.ensure_account("owner@example.org", "").unwrap();
+        let other = store.ensure_account("other@example.org", "").unwrap();
+        let folder = store.ensure_folder(account, "All Mail").unwrap();
+        store.set_folder_state(folder, 12, 4).unwrap();
+        let raw = b"From: a@example.org\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nhello\r\n--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"file.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAQID\r\n--x--\r\n";
+        let parsed = crate::parse::parse_message(raw).unwrap();
+        let meta = GmailMeta {
+            uid: 4,
+            gm_msgid: 55,
+            ..Default::default()
+        };
+        let Upserted::Inserted(id) = store
+            .upsert_message(account, folder, &meta, &parsed)
+            .unwrap()
+        else {
+            panic!("expected insert")
+        };
+        store
+            .conn
+            .execute(
+                "DELETE FROM message_attachments WHERE message_id = ?1",
+                [id],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET attachments_state = 'unknown' WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+        let source = store.attachment_source(account, id).unwrap().unwrap();
+        assert_eq!(
+            (source.uidvalidity, source.uid, source.gm_msgid),
+            (12, 4, 55)
+        );
+        assert!(store.attachment_source(other, id).unwrap().is_none());
+        assert!(store.recover_attachments(account, id, 56, &parsed).is_err());
+        store.recover_attachments(account, id, 55, &parsed).unwrap();
+        let list = store.attachments(account, id).unwrap().unwrap();
+        assert_eq!(list.state, "ready");
+        assert_eq!(
+            store
+                .attachment_content(account, list.items[0].id)
+                .unwrap()
+                .unwrap()
+                .1,
+            [1, 2, 3]
+        );
+        assert!(store.recover_attachments(account, id, 55, &parsed).is_err());
+    }
+
+    #[test]
+    fn migrating_old_messages_preserves_them_and_allows_reimport_to_fill_attachments() {
+        let mut store = Store::open_in_memory().unwrap();
+        let account = store.ensure_account("owner@example.org", "").unwrap();
+        let folder = store.ensure_folder(account, "Import").unwrap();
+        let raw = b"From: a@example.org\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nhello\r\n--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"file.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAQID\r\n--x--\r\n";
+        let parsed = crate::parse::parse_message(raw).unwrap();
+        let meta = GmailMeta {
+            uid: 4,
+            gm_msgid: 55,
+            ..Default::default()
+        };
+        let Upserted::Inserted(id) = store
+            .upsert_message(account, folder, &meta, &parsed)
+            .unwrap()
+        else {
+            panic!("expected insert")
+        };
+        let conn = store.conn;
+        conn.execute_batch("DROP TABLE message_attachments; ALTER TABLE messages DROP COLUMN attachments_state; PRAGMA user_version=5;").unwrap();
+        let mut migrated = Store::init(conn, false).unwrap();
+        let original = migrated.get_message(account, id).unwrap().unwrap();
+        assert!(original.has_attachments);
+        assert_eq!(
+            migrated.attachments(account, id).unwrap().unwrap().state,
+            "unknown"
+        );
+        assert!(matches!(
+            migrated
+                .upsert_message(account, folder, &meta, &parsed)
+                .unwrap(),
+            Upserted::Updated(_)
+        ));
+        let restored = migrated.attachments(account, id).unwrap().unwrap();
+        assert_eq!(restored.state, "ready");
+        assert_eq!(
+            migrated
+                .attachment_content(account, restored.items[0].id)
+                .unwrap()
+                .unwrap()
+                .1,
+            [1, 2, 3]
+        );
+    }
 }
