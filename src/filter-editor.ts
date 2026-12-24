@@ -1,6 +1,6 @@
 // Visual editor for Sorting Office filters. It edits `config.filters` in place and reports changes,
 // so the JSON view stays the single source of truth.
-import { html, SafeHtml } from "./lib/html";
+import { html, NO_AUTOCORRECT, SafeHtml } from "./lib/html";
 import { t, type Key } from "./i18n";
 import type { Approved, FilterAction, FilterCategory, FilterCondition, FilterDef, FilterField } from "./lib/types";
 
@@ -72,8 +72,8 @@ function conditionRow(c: FilterCondition, fi: number, ci: string): SafeHtml {
     : c.type === "age" ? html`${select("", [["over", "fe.older"], ["under", "fe.newer"]], c.cmp, `${at} data-k="cmp"`)} ${amount(c.days, "fe.days")}`
     : c.type === "has_attachment"
     ? select("", [["true", "fe.withAttachment"], ["false", "fe.withoutAttachment"]], String(c.value !== false), `${at} data-k="attach"`)
-    : html`${c.field === "header" ? html`<input type="text" value="${c.header ?? ""}" placeholder="List-Id" aria-label="${t("fe.headerName")}" title="${t("fe.headerNote")}" class="w-32 bg-white border border-slate-300 rounded px-2 py-1" ${new SafeHtml(`${at} data-k="header"`)} />` : ""}${select("", OPS, c.op, `${at} data-k="op"`)}
-        <input type="text" value="${c.value}" placeholder="${t("fe.value")}" aria-label="${t("fe.valueAria")}" class="flex-1 min-w-0 bg-white border border-slate-300 rounded px-2 py-1" ${new SafeHtml(`${at} data-k="value"`)} />
+    : html`${c.field === "header" ? html`<input type="text" value="${c.header ?? ""}" ${NO_AUTOCORRECT} placeholder="List-Id" aria-label="${t("fe.headerName")}" title="${t("fe.headerNote")}" class="w-32 bg-white border border-slate-300 rounded px-2 py-1" ${new SafeHtml(`${at} data-k="header"`)} />` : ""}${select("", OPS, c.op, `${at} data-k="op"`)}
+        <input type="text" ${NO_AUTOCORRECT} value="${c.value}" placeholder="${t("fe.value")}" aria-label="${t("fe.valueAria")}" class="flex-1 min-w-0 bg-white border border-slate-300 rounded px-2 py-1" ${new SafeHtml(`${at} data-k="value"`)} />
         <label class="flex items-center gap-1 text-slate-500"><input type="checkbox" ${c.negate ? "checked" : ""} ${new SafeHtml(`${at} data-k="negate"`)} /> ${t("fe.not")}</label>`;
   return html`<div class="flex items-center gap-1.5">
     ${select("", FIELDS, field, `${at} data-k="field"`)}${rest}
@@ -82,8 +82,8 @@ function conditionRow(c: FilterCondition, fi: number, ci: string): SafeHtml {
 }
 
 const field = "flex-1 min-w-0 bg-white border border-slate-300 rounded px-2 py-1";
-const textInput = (value: string, placeholder: Key, at: string, k: string): SafeHtml =>
-  html`<input type="text" value="${value}" placeholder="${t(placeholder)}" aria-label="${t(placeholder)}" class="${field}" ${new SafeHtml(`${at} data-k="${k}"`)} />`;
+const textInput = (value: string, placeholder: Key, at: string, k: string, address = false): SafeHtml =>
+  html`<input type="text" ${address ? NO_AUTOCORRECT : ""} value="${value}" placeholder="${t(placeholder)}" aria-label="${t(placeholder)}" class="${field}" ${new SafeHtml(`${at} data-k="${k}"`)} />`;
 
 function pathParam(path: string, approvedList: string[], at: string, pick: "folder" | "program"): SafeHtml {
   const ok = path !== "" && approvedList.includes(path);
@@ -105,7 +105,7 @@ function actionRow(a: FilterAction, fi: number, ai: number, approved: Approved, 
   } else if (a.type === "set_color") {
     param = select("", COLORS, a.color, `${at} data-k="color"`);
   } else if (a.type === "forward" || a.type === "redirect") {
-    param = textInput(a.to, "fe.to", at, "to");
+    param = textInput(a.to, "fe.to", at, "to", true);
     if (a.type === "forward") {
       extra = html`<textarea rows="2" placeholder="${t("fe.note")}" aria-label="${t("fe.note")}" class="w-full mono bg-white border border-slate-300 rounded px-2 py-1" ${new SafeHtml(`${at} data-k="note"`)}>${a.note ?? ""}</textarea>`;
     }

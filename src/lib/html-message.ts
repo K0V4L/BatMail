@@ -48,6 +48,8 @@ export interface RenderOptions {
   cid?: (contentId: string) => string | undefined;
   /** data: URL of a remote image that was downloaded; `undefined` leaves it blocked. */
   remote?: (url: string) => string | undefined;
+  /** More CSS for the document, from the app. */
+  style?: string;
 }
 
 export interface RenderedMessage {
@@ -185,7 +187,7 @@ export function renderMessageHtml(source: string, options: RenderOptions = {}): 
     return m;
   };
   const base = doc.createElement("style");
-  base.textContent = BASE_STYLE;
+  base.textContent = BASE_STYLE + (options.style ?? "");
   head.prepend(
     meta({ "http-equiv": "Content-Security-Policy", content: MESSAGE_CSP }),
     meta({ name: "referrer", content: "no-referrer" }),

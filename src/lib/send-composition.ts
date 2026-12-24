@@ -42,6 +42,15 @@ export function captureSendSnapshot(input: SnapshotInput): Snapshot {
   };
 }
 
+/** Both versions of the text as they are sent, with the signature in its place; the preview shows the same. */
+export async function composedBody(snapshot: Snapshot, resolve: Dependencies["resolve"]): Promise<{ text: string; html: string }> {
+  const signature = await resolve(snapshot.config, {
+    // Every recipient counts for signature rules (an internal-only signature must not reach Bcc outsiders).
+    alias_id: snapshot.aliasId, action: snapshot.action, recipients: [...snapshot.recipients, ...(snapshot.cc ?? []), ...(snapshot.bcc ?? [])],
+  });
+  return (snapshot.html === undefined ? withSignature : withSignatureRich)(snapshot.html ?? snapshot.body, signature.text, signature.html, signature.signature_id, signature.placement);
+}
+
 export class DuplicateDeliveryError extends Error {}
 
 type Dependencies = {
@@ -56,11 +65,7 @@ export class ComposeSender {
   constructor(private readonly dependencies: Dependencies) {}
 
   async send(snapshot: Snapshot): Promise<DeliveryResult> {
-    const signature = await this.dependencies.resolve(snapshot.config, {
-      // Every recipient counts for signature rules (an internal-only signature must not reach Bcc outsiders).
-      alias_id: snapshot.aliasId, action: snapshot.action, recipients: [...snapshot.recipients, ...(snapshot.cc ?? []), ...(snapshot.bcc ?? [])],
-    });
-    const body = (snapshot.html === undefined ? withSignature : withSignatureRich)(snapshot.html ?? snapshot.body, signature.text, signature.html, signature.signature_id, signature.placement);
+    const body = await composedBody(snapshot, this.dependencies.resolve);
     const attachments = await Promise.all(snapshot.files.map((file) => this.dependencies.encode(file)));
     const draft: SendDraft = {
       from_name: snapshot.alias.name,
