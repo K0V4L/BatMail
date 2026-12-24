@@ -7,8 +7,9 @@ describe("theme", () => {
     for (const id of THEMES) expect(parseTheme(id)).toBe(id);
     expect(parseTheme(null)).toBe("green");
     expect(parseTheme("neon")).toBe("green");
-    // Removed theme: a setting or backup that still names it gets the default.
+    // Removed themes: a setting or backup that still names one gets the default.
     expect(parseTheme("thebat")).toBe("green");
+    expect(parseTheme("orange")).toBe("green");
   });
 });
 
