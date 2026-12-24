@@ -8,6 +8,7 @@ import { domainOf as emailDomain, loadPolicy, savePolicy, trustFor, withDomain, 
 import { applyGroup, contactLabel, emptyDetails, groupAddresses, initials as contactInitials, matchingGroups, parseExtraEmails } from "./lib/contacts";
 import { chooseTemplate, quickTemplateAt, quickTemplateMap, type TemplateSource } from "./lib/template-choice";
 import { DEMO_EMAIL, identityLabel, pruneAccountIdentities, pruneDemoIdentities } from "./lib/demo-identities";
+import { LOGOS_KEY, logoOf, parseLogos, withLogo } from "./lib/account-logos";
 import { aliasId, domainOf, parsePort, hostForProtocol, portForSecurity, summarize, type Incoming, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
 import { applyRestoredSettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountSignatureEditor, mountTemplateEditor } from "./template-editor";
@@ -1163,6 +1164,22 @@ function formatSize(n: number): string {
 const AVATAR_COLORS = ["#c0392b", "#2980b9", "#27ae60", "#8e44ad", "#d68910", "#16a085", "#7f8c8d"];
 const initials = (n: string) => n.replace(/[<>"@.]/g, " ").trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
 
+let accountLogos = parseLogos(localStorage.getItem(LOGOS_KEY));
+
+function setAccountLogo(email: string, picture: string): void {
+  const next = withLogo(accountLogos, email, picture);
+  localStorage.setItem(LOGOS_KEY, JSON.stringify(next));
+  accountLogos = next;
+  renderTable();
+}
+
+/** Square next to a message: the logo of the user's own account, else the sender's initials. */
+function senderAvatar(r: MessageRow): SafeHtml {
+  const logo = logoOf(accountLogos, r.from_email);
+  return logo ? html`<img src="${logo}" alt="" draggable="false" class="w-9 h-9 avatar shrink-0 object-cover" />`
+    : html`<div class="w-9 h-9 avatar shrink-0 flex items-center justify-center text-white text-xs font-semibold" style="background:${AVATAR_COLORS[r.from_email.length % AVATAR_COLORS.length]}">${initials(fromLabel(r))}</div>`;
+}
+
 const THREADS_KEY = "batmail.threads";
 /** View > Threads: replies under the message they belong to. */
 let threadView = localStorage.getItem(THREADS_KEY) === "1";
@@ -1250,7 +1267,7 @@ function renderTable(): void {
           <button data-park="${r.id}" data-parked="${r.parked}" aria-label="${t("row.parked")}" title="${t("row.parked")}" class="text-[10px] leading-none border rounded-sm px-0.5 ${r.parked ? "bg-sky-500 text-white border-sky-500" : "border-slate-400 hover:text-sky-400"}">P</button>
           ${replies ? html`<button data-thread="${r.gm_thrid}" aria-expanded="${open}" aria-label="${open ? t("th.collapse") : t("th.expand", { n: replies })}" title="${open ? t("th.collapse") : t("th.expand", { n: replies })}" class="text-[10px] leading-none hover:text-sky-400 ${hiddenUnread ? "font-bold text-sky-400" : ""}">${open ? "▾" : "▸"}${replies + 1}</button>` : ""}
         </div>
-        <div class="w-9 h-9 avatar shrink-0 flex items-center justify-center text-white text-xs font-semibold" style="background:${AVATAR_COLORS[r.from_email.length % AVATAR_COLORS.length]}">${initials(fromLabel(r))}</div>
+        ${senderAvatar(r)}
         <div class="min-w-0 flex-1 text-xs">
           <div class="flex justify-between gap-2"><span class="truncate text-slate-800 ${r.seen && !hiddenUnread ? "" : "font-bold"}">${fromLabel(r)}</span><span class="whitespace-nowrap text-slate-500">${formatDate(date)}</span></div>
           <div class="flex justify-between gap-2 text-slate-700 ${r.seen && !hiddenUnread ? "" : "font-bold"}"><span class="truncate">${r.priority === 1 ? html`<span class="text-red-500" title="${t("pri.high")}">❗</span>` : ""}${r.subject}</span><span class="whitespace-nowrap font-normal text-slate-500">${r.has_attachments ? "📎 " : ""}${formatSize(r.size)}</span></div>
@@ -2269,6 +2286,7 @@ async function deleteAccount(id: number): Promise<void> {
   try {
     const active = await backend.deleteAccount(id);
     await dropIdentitiesWithoutAccount(account.email);
+    setAccountLogo(account.email, "");
     await followAccount(active);
     await selectLabel("INBOX");
     if (state.activeTab === "accounts") await renderAccounts();
@@ -2992,14 +3010,17 @@ function composeTo(to: string[], bcc: string[] = []): void {
   void startNew(to.join(", "), bcc.join(", "));
 }
 
-/** Scales a picked picture down to 128 px (JPEG), so it fits the address book and vCard export. */
-function shrinkPhoto(file: File): Promise<string> {
+/**
+ * Scales a picked picture down to 128 px (JPEG), so it fits the address book and vCard export.
+ * A photo is cropped to the square; with `whole` (a logo) all of it stays, on white.
+ */
+function shrinkPhoto(file: File, whole = false): Promise<string> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       const size = 128;
-      const scale = Math.max(size / img.width, size / img.height);
+      const scale = Math[whole ? "min" : "max"](size / img.width, size / img.height);
       const canvas = document.createElement("canvas");
       canvas.width = size; canvas.height = size;
       const ctx = canvas.getContext("2d");
@@ -3738,9 +3759,12 @@ async function renderAccounts(): Promise<void> {
   const imap = new Set((await mailAccounts.list()).map((a) => a.email.toLowerCase()));
   $("acc-list").innerHTML = accounts.length
     ? accounts.map((a) => html`<li class="flex items-center gap-2 bg-white border border-slate-200 rounded px-2 py-1.5">
+        ${logoOf(accountLogos, a.email) ? html`<img src="${logoOf(accountLogos, a.email)}" alt="" class="w-7 h-7 avatar object-cover shrink-0" />` : ""}
         <span class="flex-1 truncate mono">${a.email}</span>
         ${a.email === DEMO_EMAIL ? html`<span class="text-slate-400">${t("acc.demo")}</span>` : ""}
         ${imap.has(a.email.toLowerCase()) ? html`<span class="text-slate-400">IMAP</span><button data-edit-account="${a.email}" class="px-2 py-0.5 rounded border border-slate-300 hover:bg-slate-100">${t("ma.edit")}</button>` : ""}
+        <button data-logo-account="${a.email}" title="${t("acc.logoHint")}" class="px-2 py-0.5 rounded border border-slate-300 hover:bg-slate-100">${t("acc.logoPick")}</button>
+        ${logoOf(accountLogos, a.email) ? html`<button data-logo-clear="${a.email}" class="px-2 py-0.5 rounded border border-slate-300 hover:bg-slate-100">${t("acc.logoClear")}</button>` : ""}
         <button data-delete-account="${a.id}" class="px-2 py-0.5 rounded border border-red-300 text-red-700 hover:bg-red-50">${t("acc.delete")}</button>
       </li>`.value).join("")
     : html`<li class="text-slate-500">${t("acc.none")}</li>`.value;
@@ -3751,6 +3775,25 @@ $("acc-list").addEventListener("click", (e) => {
   if (id) void deleteAccount(Number(id));
   const edit = (e.target as HTMLElement).closest<HTMLElement>("[data-edit-account]")?.dataset.editAccount;
   if (edit) void openAccountWizard(edit);
+  const logo = (e.target as HTMLElement).closest<HTMLElement>("[data-logo-account]")?.dataset.logoAccount;
+  if (logo) { logoAccount = logo; input("acc-logo-file").click(); }
+  const clear = (e.target as HTMLElement).closest<HTMLElement>("[data-logo-clear]")?.dataset.logoClear;
+  if (clear) { setAccountLogo(clear, ""); void renderAccounts(); }
+});
+
+/** Account whose logo is being picked. */
+let logoAccount = "";
+input("acc-logo-file").addEventListener("change", () => {
+  void (async () => {
+    const file = input("acc-logo-file").files?.[0];
+    const email = logoAccount;
+    input("acc-logo-file").value = "";
+    if (!file || !email) return;
+    try {
+      setAccountLogo(email, await shrinkPhoto(file, true));
+      await renderAccounts();
+    } catch (e) { alert(errorText(e)); }
+  })();
 });
 
 /** Runs a slow Gmail action with the buttons disabled and any error shown in the status line. */
