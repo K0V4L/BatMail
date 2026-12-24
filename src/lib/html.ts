@@ -24,3 +24,6 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): SafeH
   });
   return new SafeHtml(out);
 }
+
+/** For fields holding e-mail addresses, domains and servers: macOS must not capitalize or "correct" them. */
+export const NO_AUTOCORRECT = new SafeHtml('autocapitalize="off" autocorrect="off" spellcheck="false"');

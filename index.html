@@ -59,7 +59,7 @@
       <section id="pane-list" class="w-[22rem] bg-white border-r border-slate-200 flex flex-col shrink-0 min-h-0">
         <div class="flex items-center gap-1 p-2 border-b border-slate-200 shrink-0">
           <span class="text-slate-400 px-1" aria-hidden="true">‹</span>
-          <input id="search-input" type="search" data-i18n-placeholder="search.placeholder" placeholder="Szybkie szukanie" data-i18n-aria="search.aria" aria-label="Szukaj"
+          <input id="search-input" autocapitalize="off" autocorrect="off" spellcheck="false" type="search" data-i18n-placeholder="search.placeholder" placeholder="Szybkie szukanie" data-i18n-aria="search.aria" aria-label="Szukaj"
             class="flex-1 min-w-0 text-xs bg-white border border-slate-300 rounded px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500" />
           <span class="text-slate-400 px-1" aria-hidden="true">›</span>
         </div>
@@ -148,7 +148,7 @@
             <div>
               <label for="comp-to" class="text-[10px] text-slate-500 font-medium" data-i18n="comp.to">Do</label>
               <div class="relative">
-                <input id="comp-to" type="text" autocomplete="off" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1" />
+                <input id="comp-to" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" autocomplete="off" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1" />
                 <div id="to-suggestions" class="hidden absolute left-0 right-0 top-full mt-0.5 z-20 bg-white border border-slate-300 rounded-md shadow-lg overflow-hidden" role="listbox"></div>
               </div>
             </div>
@@ -160,11 +160,11 @@
           <div class="grid grid-cols-1 md:grid-cols-2 gap-2 mb-2 text-xs">
             <div>
               <label for="comp-cc" class="text-[10px] text-slate-500 font-medium" data-i18n="comp.cc">DW (kopia)</label>
-              <input id="comp-cc" type="text" autocomplete="off" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1" />
+              <input id="comp-cc" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" autocomplete="off" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1" />
             </div>
             <div>
               <label for="comp-bcc" class="text-[10px] text-slate-500 font-medium" data-i18n="comp.bcc">UDW (ukryta kopia: adresaci nie widzą siebie nawzajem)</label>
-              <input id="comp-bcc" type="text" autocomplete="off" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1" />
+              <input id="comp-bcc" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" autocomplete="off" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1" />
             </div>
           </div>
 
@@ -245,7 +245,7 @@
     <main id="view-contacts" class="hidden flex-1 flex min-h-0 bg-slate-50">
       <section class="w-96 border-r border-slate-200 bg-white flex flex-col shrink-0">
         <div class="p-2.5 border-b border-slate-200 flex gap-2">
-          <input id="contact-filter" type="search" data-i18n-placeholder="ct.search" placeholder="Szukaj kontaktu…" data-i18n-aria="ct.search" aria-label="Szukaj kontaktu"
+          <input id="contact-filter" autocapitalize="off" autocorrect="off" spellcheck="false" type="search" data-i18n-placeholder="ct.search" placeholder="Szukaj kontaktu…" data-i18n-aria="ct.search" aria-label="Szukaj kontaktu"
             class="flex-1 text-xs bg-white border border-slate-300 rounded-md px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500" />
           <button id="btn-contact-new" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-medium hover:bg-slate-100" data-i18n="ct.new">Nowy</button>
         </div>
@@ -308,9 +308,9 @@
             <input id="contact-last" type="text" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
           </div>
           <div><label for="contact-email" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.email">Adres e-mail</label>
-            <input id="contact-email" type="email" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+            <input id="contact-email" autocapitalize="off" autocorrect="off" spellcheck="false" type="email" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
           <div><label for="contact-emails" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.emails">Dodatkowe adresy e-mail (jeden w wierszu)</label>
-            <textarea id="contact-emails" rows="2" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5"></textarea></div>
+            <textarea id="contact-emails" autocapitalize="off" autocorrect="off" spellcheck="false" rows="2" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5"></textarea></div>
           <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
           <div><label for="contact-phone-work" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.phoneWork">Telefon służbowy</label>
             <input id="contact-phone-work" type="tel" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
@@ -339,7 +339,7 @@
           </div>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
           <div><label for="contact-website" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.website">Strona WWW</label>
-            <input id="contact-website" type="url" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
+            <input id="contact-website" autocapitalize="off" autocorrect="off" spellcheck="false" type="url" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
           <div><label for="contact-birthday" class="block text-[10px] text-slate-500 font-medium" data-i18n="ct.birthday">Data urodzenia</label>
             <input id="contact-birthday" type="date" class="w-full mt-0.5 bg-white border border-slate-300 rounded px-2 py-1.5" /></div>
           </div>
@@ -449,7 +449,7 @@
         </details>
         <div class="grid grid-cols-[8rem_1fr] gap-2 items-center">
           <label for="gm-client-id" class="text-slate-600">Client ID</label>
-          <input id="gm-client-id" type="text" autocomplete="off" spellcheck="false" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+          <input id="gm-client-id" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" autocomplete="off" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
           <label for="gm-client-secret" class="text-slate-600">Client secret</label>
           <input id="gm-client-secret" type="password" autocomplete="off" data-i18n-placeholder="acc.secretUnchanged" placeholder="(bez zmian)" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
           <label for="gm-interval" class="text-slate-600" data-i18n="acc.interval">Sprawdzaj pocztę</label>
@@ -544,11 +544,11 @@
       <h2 id="ma-title" class="text-sm font-semibold text-slate-900" data-i18n="ma.titleNew">Nowe konto pocztowe</h2>
       <div class="grid grid-cols-[8rem_1fr] gap-2 items-center">
         <label for="ma-email" class="text-slate-600" data-i18n="ma.email">Adres e-mail</label>
-        <input id="ma-email" type="email" autocomplete="off" spellcheck="false" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+        <input id="ma-email" autocapitalize="off" autocorrect="off" spellcheck="false" type="email" autocomplete="off" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
         <label for="ma-name" class="text-slate-600" data-i18n="ma.name">Imię i nazwisko</label>
         <input id="ma-name" type="text" autocomplete="off" class="bg-white border border-slate-300 rounded px-2 py-1" />
         <label for="ma-username" class="text-slate-600" data-i18n="ma.username">Login</label>
-        <input id="ma-username" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="ma.usernameSame" placeholder="(taki jak adres)" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+        <input id="ma-username" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" autocomplete="off" data-i18n-placeholder="ma.usernameSame" placeholder="(taki jak adres)" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
         <label for="ma-password" class="text-slate-600" data-i18n="ma.password">Hasło</label>
         <input id="ma-password" type="password" autocomplete="off" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
       </div>
@@ -565,7 +565,7 @@
         <label id="ma-max-row" class="hidden items-center gap-2 mb-2 text-slate-600"><span data-i18n="ma.maxMb">Nie pobieraj większych niż (MB, 0 = bez limitu)</span>
           <input id="ma-max-mb" type="text" inputmode="numeric" class="w-16 bg-white border border-slate-300 rounded px-2 py-1 mono" /></label>
         <div class="grid grid-cols-[1fr_5rem_7rem] gap-2">
-          <input id="ma-imap-host" type="text" spellcheck="false" data-i18n-aria="ma.server" aria-label="Serwer" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+          <input id="ma-imap-host" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" data-i18n-aria="ma.server" aria-label="Serwer" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
           <input id="ma-imap-port" type="text" inputmode="numeric" data-i18n-aria="ma.port" aria-label="Port" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
           <select id="ma-imap-security" data-i18n-aria="ma.security" aria-label="Szyfrowanie" class="bg-white border border-slate-300 rounded px-1 py-1">
             <option value="tls">SSL/TLS</option><option value="starttls">STARTTLS</option>
@@ -575,7 +575,7 @@
       <fieldset class="border border-slate-200 rounded p-2">
         <legend class="px-1 font-medium text-slate-700" data-i18n="ma.outgoing">Poczta wychodząca (SMTP)</legend>
         <div class="grid grid-cols-[1fr_5rem_7rem] gap-2">
-          <input id="ma-smtp-host" type="text" spellcheck="false" data-i18n-aria="ma.server" aria-label="Serwer" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
+          <input id="ma-smtp-host" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" data-i18n-aria="ma.server" aria-label="Serwer" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
           <input id="ma-smtp-port" type="text" inputmode="numeric" data-i18n-aria="ma.port" aria-label="Port" class="bg-white border border-slate-300 rounded px-2 py-1 mono" />
           <select id="ma-smtp-security" data-i18n-aria="ma.security" aria-label="Szyfrowanie" class="bg-white border border-slate-300 rounded px-1 py-1">
             <option value="tls">SSL/TLS</option><option value="starttls">STARTTLS</option>
