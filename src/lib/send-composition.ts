@@ -89,6 +89,6 @@ export class ComposeSender {
 }
 
 /** Attachments may be left out of a forwarded message only after the user agreed. */
-export function canForward(missing: readonly string[], confirmOmission: () => boolean): boolean {
-  return missing.length === 0 || confirmOmission();
+export async function canForward(missing: readonly string[], confirmOmission: () => boolean | Promise<boolean>): Promise<boolean> {
+  return missing.length === 0 || await confirmOmission();
 }

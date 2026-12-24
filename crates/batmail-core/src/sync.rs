@@ -964,6 +964,43 @@ mod tests {
     }
 
     #[test]
+    fn emptying_trash_also_removes_messages_from_the_servers_trash() {
+        let (mut store, acc) = setup();
+        let mut srv = FakeServer {
+            validity: 1,
+            messages: vec![
+                msg(1, 10, "Kosz na serwerze", "a", &["TRASH"], true),
+                msg(2, 20, "Usunięta lokalnie", "b", &["INBOX"], true),
+                msg(3, 30, "Zostaje", "c", &["INBOX"], true),
+            ],
+            ..Default::default()
+        };
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        let rows = store.list_messages(acc, "INBOX", None, 10).unwrap();
+        let id = rows
+            .iter()
+            .find(|m| m.subject == "Usunięta lokalnie")
+            .unwrap()
+            .id;
+        store.trash_local_message(acc, id).unwrap();
+        assert_eq!(
+            store.list_messages(acc, "TRASH", None, 10).unwrap().len(),
+            2
+        );
+
+        assert_eq!(store.empty_trash(acc).unwrap(), 2);
+        // The next mail check neither brings them back nor deletes anything on the server.
+        sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        assert!(store
+            .list_messages(acc, "TRASH", None, 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(store.message_count().unwrap(), 1);
+        assert_eq!(srv.messages.len(), 3);
+        assert!(srv.applied.is_empty());
+    }
+
+    #[test]
     fn a_local_delete_is_not_undone_by_a_full_download() {
         let (mut store, acc) = setup();
         let mut srv = FakeServer {

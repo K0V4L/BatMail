@@ -41,6 +41,7 @@ import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./u
 import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files";
 import { MAX_TEXT_PREVIEW_BYTES, attachmentIcon, blobType, blockedRemoteCount, decodeText, htmlPreviewDocument, previewKind } from "./lib/attachment-preview";
 import { canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "./lib/send-composition";
+import { confirmed } from "./lib/confirm";
 import { deleteLocalMessage } from "./lib/delete-message";
 import { composerSecurity, decryptedBody, ensureSendReady, formDialog, importKeyFromAttachment, initSecurity, prefillForReply, renderKeys, setComposerSecurity, showMessageSecurity, wasEncrypted } from "./security";
 import { decodeFile, DraftKeeper, draftMatches, newSession, withoutSignature, type DraftPayload, type StoredDraft } from "./lib/drafts";
@@ -330,7 +331,7 @@ async function editQueued(id: number): Promise<void> {
 }
 
 async function retryQueued(id: number, button: HTMLButtonElement): Promise<void> {
-  if (state.outbox.find((r) => r.id === id)?.send_at && !window.confirm(t("ob.scheduledConfirm"))) return;
+  if (state.outbox.find((r) => r.id === id)?.send_at && !await confirmed(t("ob.scheduledConfirm"))) return;
   button.disabled = true;
   try {
     const r = await gmail.retry(id);
@@ -340,7 +341,7 @@ async function retryQueued(id: number, button: HTMLButtonElement): Promise<void>
 }
 
 async function deleteQueued(id: number): Promise<void> {
-  if (!window.confirm(t("ob.deleteConfirm"))) return;
+  if (!await confirmed(t("ob.deleteConfirm"))) return;
   try { await backend.deleteQueued(id); } catch (e) { mailStatus(errorText(e), true); }
   await outboxChanged();
 }
@@ -391,21 +392,21 @@ async function releaseComposer(): Promise<boolean> {
   const s = session;
   if (!composerOpen() || !s.dirty || s.closed) return true;
   if (confidential()) {
-    if (!window.confirm(t("dr.confirmConfidential"))) return false;
+    if (!await confirmed(t("dr.confirmConfidential"))) return false;
     await keeper.close(s);
     return true;
   }
   try {
     await keeper.save(s, capturePayload(), state.composeAttachments);
   } catch (e) {
-    return window.confirm(t("dr.confirmSaveFailed", { e: errorText(e) }));
+    return await confirmed(t("dr.confirmSaveFailed", { e: errorText(e) }));
   }
   await draftsChanged();
   return true;
 }
 
 async function discardComposer(): Promise<void> {
-  if ((session.dirty || session.id !== null) && !window.confirm(t("dr.confirmDiscard"))) return;
+  if ((session.dirty || session.id !== null) && !await confirmed(t("dr.confirmDiscard"))) return;
   $("composer-pane").classList.add("hidden");
   await keeper.close(session);
   await draftsChanged();
@@ -415,7 +416,7 @@ async function discardComposer(): Promise<void> {
 async function deleteDraft(id: number): Promise<void> {
   const draft = state.drafts.find((d) => d.id === id);
   if (await composerWindows.focus(id)) return;
-  if (!draft || !window.confirm(t("dr.confirmDelete", { subject: draft.payload.subject || t("comp.noSubject") }))) return;
+  if (!draft || !await confirmed(t("dr.confirmDelete", { subject: draft.payload.subject || t("comp.noSubject") }))) return;
   if (session.id === id) {
     $("composer-pane").classList.add("hidden");
     await keeper.close(session);
@@ -488,7 +489,7 @@ async function messageFiles(m: StoredMessage): Promise<{ files: File[]; missing:
   return { files, missing };
 }
 
-const confirmMissing = (missing: string[]) => canForward(missing, () => window.confirm(t("att.forwardMissing", { list: missing.join(", ") })));
+const confirmMissing = (missing: string[]) => canForward(missing, () => confirmed(t("att.forwardMissing", { list: missing.join(", ") })));
 
 /** "Edit as new": a copy of any message, e.g. a draft started in Gmail, as a new message. */
 async function editAsNew(m: StoredMessage): Promise<void> {
@@ -496,7 +497,7 @@ async function editAsNew(m: StoredMessage): Promise<void> {
   const secret = wasEncrypted(m.id);
   if (!(await releaseComposer())) return;
   const { files, missing } = await messageFiles(m);
-  if (!confirmMissing(missing)) return;
+  if (!(await confirmMissing(missing))) return;
   const own = ownEmails().has(m.from_email.toLowerCase());
   const alias = Object.entries(config.aliases).find(([, a]) => a.email.toLowerCase() === m.from_email.toLowerCase())?.[0];
   session = newSession({ confidential: secret, filesDirty: files.length > 0 });
@@ -658,7 +659,7 @@ async function startForward(): Promise<void> {
   if (!parent) return;
   const secret = wasEncrypted(parent.id);
   const { files, missing } = await messageFiles(parent);
-  if (!confirmMissing(missing) || !(await releaseComposer())) return;
+  if (!(await confirmMissing(missing)) || !(await releaseComposer())) return;
   session = newSession({ confidential: secret, filesDirty: files.length > 0 });
   state.composeAttachments = files;
   setSendOptions();
@@ -883,7 +884,7 @@ async function autoBackupSettings(): Promise<void> {
     if (!v) return;
     const days = Number(v.days);
     const password = v.none ? "" : String(v.pass) || null;
-    if (days && !password && (v.none || !s.has_password) && !window.confirm(t("bp.noPassConfirm"))) return;
+    if (days && !password && (v.none || !s.has_password) && !await confirmed(t("bp.noPassConfirm"))) return;
     if (days && (!s.folder || v.other) && !(await autoBackup.folder())) return;
     await autoBackup.save(days, Number(v.keep), password);
     backupRetryAt = 0;
@@ -1124,14 +1125,14 @@ async function freeAttachments(): Promise<void> {
   const before = Math.floor(day.getTime() / 1000), min = Math.round(Number(v.mb) * 1048576);
   const found = await maintenance.attachments(before, min, false);
   if (!found.attachments) { mailStatus(t("mt.nothing")); return; }
-  if (!window.confirm(t("mt.confirm", { n: found.attachments, size: megabytes(found.bytes) }))) return;
+  if (!await confirmed(t("mt.confirm", { n: found.attachments, size: megabytes(found.bytes) }))) return;
   const freed = await maintenance.attachments(before, min, true);
   mailStatus(t("mt.freed", { n: freed.attachments, size: megabytes(freed.bytes) }));
   renderReader();
 }
 
 async function deleteVirtual(v: VirtualFolder): Promise<void> {
-  if (!window.confirm(t("fd.deleteConfirm", { name: v.name }))) return;
+  if (!await confirmed(t("fd.deleteConfirm", { name: v.name }))) return;
   virtualFolders = virtualFolders.filter((f) => f.id !== v.id);
   saveVirtual(virtualFolders);
   if (state.activeLabel === savedLabel(v.id)) await selectLabel("INBOX"); else await renderFolders();
@@ -1368,7 +1369,7 @@ async function senderFor(id: number): Promise<{ name: string; email: string }> {
 async function redirectMessage(m: StoredMessage): Promise<void> {
   const list = m.has_attachments ? await backend.listAttachments(m.id).catch(() => null) : null;
   const missing = m.has_attachments ? (list?.items.length ? list.items.filter((a) => !a.available).map((a) => a.filename) : [m.subject]) : [];
-  if (!confirmMissing(missing)) return;
+  if (!(await confirmMissing(missing))) return;
   const v = await formDialog({
     title: t("rd.title"), note: t("rd.note"), submit: t("rd.send"),
     fields: [{ id: "to", label: t("rd.to"), type: "text" }],
@@ -1780,7 +1781,7 @@ async function previewAttachment(id: number): Promise<void> {
 async function openAttachment(id: number): Promise<void> {
   const item = findAttachment(id);
   if (!item?.available) return;
-  if (item.risky && !window.confirm(t("att.riskyConfirm", { name: item.filename }))) return;
+  if (item.risky && !await confirmed(t("att.riskyConfirm", { name: item.filename }))) return;
   try {
     await backend.openAttachment(id, item.risky);
     attachmentStatus(t("att.opened", { name: item.filename }));
@@ -1811,7 +1812,7 @@ async function deleteAttachment(id: number): Promise<void> {
   const item = findAttachment(id);
   const messageId = state.selectedId;
   if (!item?.available || messageId === null) return;
-  if (!window.confirm(t("att.deleteConfirm", { name: item.filename }))) return;
+  if (!await confirmed(t("att.deleteConfirm", { name: item.filename }))) return;
   try {
     await backend.deleteAttachment(id);
     const list = await backend.listAttachments(messageId);
@@ -1970,10 +1971,12 @@ async function restoreMessages(ids: number[]): Promise<void> {
   }
 }
 
-/** Deletes for good the local copies of everything in the local Trash, after confirmation. */
+/** Deletes for good the local copies of everything shown in Trash, after confirmation. */
 async function emptyTrash(): Promise<void> {
-  if (!window.confirm(t("msg.confirmEmptyTrash"))) return;
+  if (!await confirmed(t("msg.confirmEmptyTrash"))) return;
   try {
+    // It waits for a mail check that is running, so say that something is happening.
+    listStatus(t("msg.deleting"));
     const n = await backend.emptyTrash();
     $("delete-message-status").textContent = t("msg.trashEmptied", { n: String(n) });
     if (state.activeLabel === TRASH) clearSelection();
@@ -2000,7 +2003,7 @@ async function removeMessages(rows: MessageRow[], onServer = false): Promise<voi
   try {
     const removed = await deleteLocalMessage(
       ids,
-      () => (!onServer && !forever) || window.confirm(question()),
+      () => (!onServer && !forever) || confirmed(question()),
       async (ids) => {
         $("delete-message-status").textContent = t(onServer ? "msg.deletingServer" : "msg.deleting");
         if (!onServer) {
@@ -2233,7 +2236,7 @@ $("img-trusted").addEventListener("click", (e) => {
 $("enc-toggle").addEventListener("click", async () => {
   const btn = $<HTMLButtonElement>("enc-toggle");
   const on = btn.dataset.on !== "true";
-  if (!window.confirm(t(on ? "sec.encConfirmOn" : "sec.encConfirmOff"))) return;
+  if (!await confirmed(t(on ? "sec.encConfirmOn" : "sec.encConfirmOff"))) return;
   btn.disabled = true;
   $("enc-state").textContent = t("sec.encWorking");
   try {
@@ -2282,7 +2285,7 @@ async function deleteAccount(id: number): Promise<void> {
   const isGmail = !!st.email && st.email.toLowerCase() === account.email.toLowerCase();
   const isImap = (await mailAccounts.list()).some((a) => a.email.toLowerCase() === account.email.toLowerCase());
   const extra = account.email === DEMO_EMAIL ? t("acc.deleteDemo") : isGmail ? t("acc.deleteGmail") : isImap ? t("acc.deleteImap") : "";
-  if (!window.confirm(t("acc.deleteConfirm", { email: account.email, extra }))) return;
+  if (!await confirmed(t("acc.deleteConfirm", { email: account.email, extra }))) return;
   try {
     const active = await backend.deleteAccount(id);
     await dropIdentitiesWithoutAccount(account.email);
@@ -2394,7 +2397,7 @@ async function renameFolder(label: string): Promise<void> {
 async function deleteFolder(label: string): Promise<void> {
   const mode = await backend.folderMode();
   const ask = mode === "gmail" ? "fo.deleteGmail" : mode === "imap" ? "fo.deleteImap" : "fo.deleteLocal";
-  if (!window.confirm(t(ask, { folder: label }))) return;
+  if (!await confirmed(t(ask, { folder: label }))) return;
   await folderAction(async () => {
     await backend.deleteFolder(label);
     if (state.activeLabel === label) state.activeLabel = "INBOX";
@@ -2942,7 +2945,7 @@ async function manageBooks(): Promise<void> {
     { label: `${t("bo.new")}…`, run: run(async () => { const id = await editBook(books, null); if (id) await select({ book: id }); }) },
     { label: `${t("bo.rename")}…`, disabled: !book, run: run(async () => { if (await editBook(books, book!)) await renderContacts(); }) },
     { label: `${t("bo.delete")}…`, disabled: !book, run: run(async () => {
-      if (!window.confirm(t("bo.confirmDelete", { name: book!.name, n: book!.contacts }))) return;
+      if (!await confirmed(t("bo.confirmDelete", { name: book!.name, n: book!.contacts }))) return;
       await books.remove(book!.id);
       await select({ book: null });
     }) },
@@ -2950,7 +2953,7 @@ async function manageBooks(): Promise<void> {
     { label: `${t("ld.new")}…`, run: run(async () => { const id = await editDirectory(books, null); if (id) await select({ directory: id }); }) },
     { label: `${t("ld.edit")}…`, disabled: !d, run: run(async () => { if (await editDirectory(books, d!)) await renderContacts(); }) },
     { label: `${t("ld.delete")}…`, disabled: !d, run: run(async () => {
-      if (!window.confirm(t("ld.confirmDelete", { name: d!.name }))) return;
+      if (!await confirmed(t("ld.confirmDelete", { name: d!.name }))) return;
       await books.removeDirectory(d!.id);
       await select({ book: null });
     }) },
@@ -3135,7 +3138,7 @@ $("btn-group-save").addEventListener("click", () => {
 $("btn-group-delete").addEventListener("click", () => {
   void (async () => {
     const g = groupsCache.find((x) => x.id === groupFilter);
-    if (!g || !window.confirm(t("gr.confirmDelete", { name: g.name }))) return;
+    if (!g || !await confirmed(t("gr.confirmDelete", { name: g.name }))) return;
     await backend.deleteGroup(g.id);
     groupFilter = 0;
     $("group-status").textContent = t("gr.deleted");
@@ -3446,9 +3449,9 @@ $("to-suggestions").addEventListener("mousedown", (e) => {
 $("btn-run-filters").addEventListener("click", () => {
   void (async () => {
     const out = $("filters-result");
-    if ((await backend.folderMode()) !== "local" && !window.confirm(t("rules.confirmServer"))) return;
+    if ((await backend.folderMode()) !== "local" && !await confirmed(t("rules.confirmServer"))) return;
     const deleting = (config.filters ?? []).filter((f) => deletes(f as FilterDef)).map((f) => (f as FilterDef).name || (f as FilterDef).id);
-    if (deleting.length && !window.confirm(t("rules.confirmDelete", { names: deleting.join(", ") }))) return;
+    if (deleting.length && !await confirmed(t("rules.confirmDelete", { names: deleting.join(", ") }))) return;
     try {
       const r = await backend.runFilters(config.filters ?? []);
       out.textContent = r.skipped_effects
@@ -3675,7 +3678,7 @@ async function askBackupPassword(): Promise<string | null> {
   });
   if (!v) return null;
   const pass = String(v.pass);
-  if (!pass && !window.confirm(t("bk.noPassConfirm"))) return null;
+  if (!pass && !await confirmed(t("bk.noPassConfirm"))) return null;
   return pass;
 }
 
@@ -3719,7 +3722,7 @@ async function restoreBackup(): Promise<void> {
     }
     if (!info) return;
     const date = new Date(info.created_at * 1000).toLocaleString(locale());
-    if (!window.confirm(t("bk.confirm", { date, version: info.app_version || "?", accounts: info.accounts, messages: info.messages, contacts: info.contacts }))) return;
+    if (!await confirmed(t("bk.confirm", { date, version: info.app_version || "?", accounts: info.accounts, messages: info.messages, contacts: info.contacts }))) return;
     backupStatus(t("bk.restoring"));
     const restored = await backups.restore(picked.path, password);
     const { disabled } = applyRestoredSettings(localStorage, restored.ui_settings);

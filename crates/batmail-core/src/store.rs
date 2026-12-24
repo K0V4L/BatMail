@@ -458,6 +458,24 @@ impl Default for ListView {
     }
 }
 
+/// Deletes one local message with its search index and remembers it as deleted.
+fn delete_local(conn: &Connection, account_id: i64, message_id: i64) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO deleted_messages(account_id, gm_msgid)
+         SELECT account_id, gm_msgid FROM messages WHERE account_id = ?1 AND id = ?2",
+        params![account_id, message_id],
+    )?;
+    let deleted = conn.execute(
+        "DELETE FROM messages WHERE account_id = ?1 AND id = ?2",
+        params![account_id, message_id],
+    )?;
+    if deleted != 1 {
+        return Err(crate::Error::Invalid("nie znaleziono wiadomości".into()));
+    }
+    conn.execute("DELETE FROM messages_fts WHERE rowid = ?1", [message_id])?;
+    Ok(())
+}
+
 impl Store {
     /// Opens (or creates) the database; an encrypted file is unlocked with the key registered
     /// by [`crate::dbcrypt::set_key`].
@@ -801,20 +819,24 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes for good every message in the local Trash (local copies only). Returns how many.
+    /// Deletes for good the local copies of everything shown in Trash: messages deleted here and
+    /// those in the server's Trash. The server is not changed. Returns how many.
     pub fn empty_trash(&mut self, account_id: i64) -> Result<usize> {
-        let ids: Vec<i64> = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id FROM messages WHERE account_id = ?1 AND trashed = 1")?;
+        let tx = self.conn.transaction()?;
+        let ids = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM messages m WHERE account_id = ?1 AND (trashed = 1 OR EXISTS
+                 (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label = 'TRASH'))",
+            )?;
             let v = stmt
-                .query_map([account_id], |r| r.get(0))?
+                .query_map([account_id], |r| r.get::<_, i64>(0))?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             v
         };
         for id in &ids {
-            self.delete_local_message(account_id, *id)?;
+            delete_local(&tx, account_id, *id)?;
         }
+        tx.commit()?;
         Ok(ids.len())
     }
 
@@ -822,19 +844,7 @@ impl Store {
     /// message is remembered as deleted, so a later sync does not download it again.
     pub fn delete_local_message(&mut self, account_id: i64, message_id: i64) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT OR IGNORE INTO deleted_messages(account_id, gm_msgid)
-             SELECT account_id, gm_msgid FROM messages WHERE account_id = ?1 AND id = ?2",
-            params![account_id, message_id],
-        )?;
-        let deleted = tx.execute(
-            "DELETE FROM messages WHERE account_id = ?1 AND id = ?2",
-            params![account_id, message_id],
-        )?;
-        if deleted != 1 {
-            return Err(crate::Error::Invalid("nie znaleziono wiadomości".into()));
-        }
-        tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [message_id])?;
+        delete_local(&tx, account_id, message_id)?;
         tx.commit()?;
         Ok(())
     }

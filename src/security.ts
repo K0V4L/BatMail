@@ -7,6 +7,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { html, SafeHtml } from "./lib/html";
 import { locale, t, type Key } from "./i18n";
+import { confirmed } from "./lib/confirm";
 
 export type Scheme = "pgp" | "smime";
 export interface SecurityRequest { scheme: Scheme; sign: boolean; encrypt: boolean }
@@ -465,19 +466,19 @@ export function initSecurity(opts: { rerenderReader: () => void; identity: () =>
   $("btn-key-forget").addEventListener("click", () => {
     void invoke("crypto_forget_passphrases").then(() => keysNote(t("sec.forgotten")), (e) => keysNote(errorText(e)));
   });
-  $("keys-list").addEventListener("click", (e) => {
+  $("keys-list").addEventListener("click", async (e) => {
     const target = e.target as HTMLElement;
     const exp = target.closest<HTMLElement>("[data-key-export]");
     const expSecret = target.closest<HTMLElement>("[data-key-export-secret]");
     const del = target.closest<HTMLElement>("[data-key-delete]");
     if (exp) void invoke<boolean>("crypto_export_key", { id: Number(exp.dataset.keyExport), secret: false }).then((ok) => ok && keysNote(t("sec.exported")), (err) => keysNote(errorText(err)));
-    if (expSecret && window.confirm(t("sec.exportSecretConfirm"))) {
+    if (expSecret && await confirmed(t("sec.exportSecretConfirm"))) {
       void invoke<boolean>("crypto_export_key", { id: Number(expSecret.dataset.keyExportSecret), secret: true }).then((ok) => ok && keysNote(t("sec.exported")), (err) => keysNote(errorText(err)));
     }
     if (del) {
       const label = del.dataset.keyLabel ?? "";
       const question = del.dataset.keySecret ? t("sec.deleteSecretConfirm", { key: label }) : t("sec.deleteConfirm", { key: label });
-      if (window.confirm(question)) {
+      if (await confirmed(question)) {
         void invoke("crypto_delete_key", { id: Number(del.dataset.keyDelete) }).then(() => { keysNote(t("sec.deleted")); return renderKeys(); }, (err) => keysNote(errorText(err)));
       }
     }

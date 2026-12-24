@@ -107,11 +107,11 @@ describe("sending a composed message", () => {
 });
 
 describe("forwarding attachments", () => {
-  it("requires explicit confirmation before omitting attachments", () => {
+  it("requires explicit confirmation before omitting attachments", async () => {
     const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
-    expect(canForward(["a.pdf"], confirm)).toBe(false);
-    expect(canForward(["a.pdf"], confirm)).toBe(true);
-    expect(canForward([], confirm)).toBe(true);
+    expect(await canForward(["a.pdf"], confirm)).toBe(false);
+    expect(await canForward(["a.pdf"], confirm)).toBe(true);
+    expect(await canForward([], confirm)).toBe(true);
     expect(confirm).toHaveBeenCalledTimes(2);
   });
 });
