@@ -6,7 +6,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { onLangChange, t } from "./i18n";
 
 const AUTO_KEY = "batmail.updates.auto";
-const RELEASES_URL = "https://github.com/K0V4L/BatMail/releases";
+const RELEASES_URL = "https://github.com/K0V4L/StormBOX/releases";
 
 export const autoCheckEnabled = (): boolean => localStorage.getItem(AUTO_KEY) !== "off";
 export function setAutoCheck(on: boolean): void {

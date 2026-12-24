@@ -32,7 +32,7 @@ Wiadomości na serwerze poczty zostają, dopóki sam ich nie usuniesz.
 
 ## Kontakt i zmiany
 
-Pytania: [zgłoszenia w repozytorium StormBOX](https://github.com/K0V4L/BatMail/issues). Zgłoszenia są publiczne, więc nie podawaj w nich danych prywatnych. Zmiany tej polityki będą publikowane na tej stronie.
+Pytania: [zgłoszenia w repozytorium StormBOX](https://github.com/K0V4L/StormBOX/issues). Zgłoszenia są publiczne, więc nie podawaj w nich danych prywatnych. Zmiany tej polityki będą publikowane na tej stronie.
 
 ---
 
@@ -70,4 +70,4 @@ Messages on the mail server stay until you delete them yourself.
 
 ## Contact and changes
 
-Questions: [issues in the StormBOX repository](https://github.com/K0V4L/BatMail/issues). Issues are public, so do not put private data in them. Changes to this policy will be published on this page.
+Questions: [issues in the StormBOX repository](https://github.com/K0V4L/StormBOX/issues). Issues are public, so do not put private data in them. Changes to this policy will be published on this page.

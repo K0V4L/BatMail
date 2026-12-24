@@ -124,7 +124,7 @@ Opcje › Bezpieczeństwo › „Zaszyfruj bazę” przepisuje lokalną bazę (p
 
 ## Wydania i aktualizacje
 
-Aplikacja sprawdza `https://github.com/K0V4L/BatMail/releases/latest/download/latest.json` (wtyczka `tauri-plugin-updater`). Paczki aktualizacji są podpisane kluczem updatera; klucz publiczny jest w `src-tauri/tauri.conf.json`, a prywatny tylko w sekretach repozytorium (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). Bez tego klucza nie da się wydać aktualizacji, którą przyjmą zainstalowane kopie, więc trzymaj jego kopię zapasową (np. w menedżerze haseł).
+Aplikacja sprawdza `https://github.com/K0V4L/StormBOX/releases/latest/download/latest.json` (wtyczka `tauri-plugin-updater`). Paczki aktualizacji są podpisane kluczem updatera; klucz publiczny jest w `src-tauri/tauri.conf.json`, a prywatny tylko w sekretach repozytorium (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). Bez tego klucza nie da się wydać aktualizacji, którą przyjmą zainstalowane kopie, więc trzymaj jego kopię zapasową (np. w menedżerze haseł).
 
 Numer wersji to `0.<numer PR>.0`: po każdym zmergowaniu pull requesta do `main` workflow `Version from PR` ustawia wersję w `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock` i `src-tauri/tauri.conf.json` i commituje ją do `main` (np. PR 44 daje wersję 0.44.0). Ręcznie: `node scripts/bump-version.mjs --pr 44` albo `node scripts/bump-version.mjs 0.44.0`.
 

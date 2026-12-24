@@ -3,7 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { onLangChange, t } from "./i18n";
 
 export const AUTHOR = "Storm32@Robert Magdziarz";
-export const REPO_URL = "https://github.com/K0V4L/BatMail";
+export const REPO_URL = "https://github.com/K0V4L/StormBOX";
 export const PRIVACY_URL = `${REPO_URL}/blob/main/PRIVACY.md`;
 
 /** Opens in the default browser: the app stops navigation to the web and hands the address over. */
