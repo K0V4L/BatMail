@@ -84,7 +84,7 @@ export interface MessageRow {
 export interface ListView { sort: "date" | "from" | "subject"; desc: boolean; only: "all" | "unread" | "flagged" | "parked"; limit: number; /** Threads kept together, oldest message first in each. */ threads?: boolean }
 export interface AccountInfo { id: number; email: string; display_name: string }
 export interface GmailStatus { client_id: string; has_secret: boolean; email: string; connected: boolean; mark_seen_on_server: boolean }
-export interface SyncSummary { folder: string; added: number; refreshed: number; skipped: number; marked_seen: number }
+export interface SyncSummary { folder: string; added: number; refreshed: number; skipped: number; marked_seen: number; more?: boolean }
 export interface LabelInfo { label: string; total: number; unread: number }
 export interface StoredMessage {
   id: number;
@@ -145,7 +145,8 @@ export interface SendDraft {
   /** OpenPGP or S/MIME signing/encryption (done in Rust when sending). */
   security?: { scheme: "pgp" | "smime"; sign: boolean; encrypt: boolean } | null;
 }
-export interface DeliveryResult { id: number; status: string; error: string }
+/** `warning`: sent, but the server's Sent folder has no copy, and why. */
+export interface DeliveryResult { id: number; status: string; error: string; warning?: string }
 export interface AttachmentInfo { id: number; filename: string; content_type: string; size: number; available: boolean; risky: boolean; content_id?: string | null }
 export interface AttachmentList { state: string; items: AttachmentInfo[] }
 export interface ImportReport { found: number; added: number; duplicates: number; skipped: number }

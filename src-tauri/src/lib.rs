@@ -1131,7 +1131,7 @@ async fn send_gmail(
         if protected && result.is_ok() {
             state.secrets.used();
         }
-        result
+        fetch_sent(&app, result)
     })
     .await
     .map_err(err)?
@@ -1166,11 +1166,12 @@ async fn redirect_message(
             sorting::redirect_draft(&store, account_id, id, &to, &from).map_err(err)?
         };
         let no_passphrases = Default::default();
-        if accounts::owns(&state.data_dir, account_id) {
+        let result = if accounts::owns(&state.data_dir, account_id) {
             accounts::send(&state.data_dir, account_id, draft, &no_passphrases)
         } else {
             gmail::send(&state.data_dir, account_id, draft, &no_passphrases)
-        }
+        };
+        fetch_sent(&app, result)
     })
     .await
     .map_err(err)?
@@ -1247,7 +1248,7 @@ async fn send_due(app: tauri::AppHandle) -> CmdResult<DueReport> {
             .map_err(err)?;
         let mut report = DueReport::default();
         for (account_id, id) in due {
-            let error = match retry_delivery(&state.data_dir, account_id, id) {
+            let error = match retry_delivery(&app, account_id, id) {
                 Ok(r) if r.status == "sent" => {
                     report.sent += 1;
                     continue;
@@ -1269,15 +1270,29 @@ async fn send_due(app: tauri::AppHandle) -> CmdResult<DueReport> {
 }
 
 fn retry_delivery(
-    dir: &std::path::Path,
+    app: &tauri::AppHandle,
     account_id: i64,
     id: i64,
 ) -> CmdResult<gmail::DeliveryResult> {
-    if accounts::owns(dir, account_id) {
+    let dir = &app.state::<AppState>().data_dir;
+    let result = if accounts::owns(dir, account_id) {
         accounts::retry(dir, account_id, id)
     } else {
         gmail::retry(dir, account_id, id)
+    };
+    fetch_sent(app, result)
+}
+
+/// After a message went out the window gets mail, so its copy shows in Sent at once.
+fn fetch_sent(
+    app: &tauri::AppHandle,
+    result: CmdResult<gmail::DeliveryResult>,
+) -> CmdResult<gmail::DeliveryResult> {
+    use tauri::Emitter;
+    if result.as_ref().is_ok_and(|r| r.status == "sent") {
+        let _ = app.emit("mail-arrived", ());
     }
+    result
 }
 
 fn unix_now() -> CmdResult<i64> {
@@ -1319,12 +1334,9 @@ async fn retry_gmail(app: tauri::AppHandle, id: i64) -> CmdResult<gmail::Deliver
         let store = state.store.lock().map_err(err)?;
         store.delivery_account(id).map_err(err)?
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        retry_delivery(&state.data_dir, account_id, id)
-    })
-    .await
-    .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || retry_delivery(&app, account_id, id))
+        .await
+        .map_err(err)?
 }
 
 #[tauri::command]
@@ -1508,6 +1520,7 @@ async fn sync_all_accounts(app: tauri::AppHandle) -> CmdResult<Vec<accounts::Acc
                         pushed: r.pushed,
                         removed: r.removed,
                         too_big: 0,
+                        more: r.more,
                         error: r.push_error.unwrap_or_default(),
                     },
                     Err(error) => accounts::AccountSync {

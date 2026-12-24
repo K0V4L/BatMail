@@ -20,8 +20,10 @@ describe("singleFlight", () => {
     const a = run();
     const b = run();
     expect(a).toBe(b);
+    expect(run.running()).toBe(a);
     release();
     expect(await a).toBe(1);
+    expect(run.running()).toBeNull();
     const c = run();
     release();
     expect(await c).toBe(2);

@@ -206,6 +206,17 @@ impl MailServer for DemoServer {
             .collect())
     }
 
+    fn fetch_newest(
+        &mut self,
+        folder: &str,
+        above_uid: u32,
+        up_to_uid: u32,
+        limit: u32,
+    ) -> Result<Vec<FetchedMessage>> {
+        let mut all = self.fetch_after(folder, above_uid, u32::MAX)?;
+        all.retain(|m| m.meta.uid <= up_to_uid);
+        Ok(all.split_off(all.len().saturating_sub(limit as usize)))
+    }
     fn fetch_state(&mut self, _: &str, _: u32) -> Result<Vec<GmailMeta>> {
         Ok(Vec::new())
     }

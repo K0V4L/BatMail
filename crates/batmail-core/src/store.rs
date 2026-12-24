@@ -186,7 +186,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 "#;
 
-pub(crate) const SCHEMA_VERSION: i64 = 21;
+pub(crate) const SCHEMA_VERSION: i64 = 22;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -684,6 +684,18 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        // v22: older mail still to be downloaded (see `gap`).
+        let has_gap = conn
+            .prepare("SELECT 1 FROM pragma_table_info('folders') WHERE name = 'gap_high'")?
+            .exists([])?;
+        if !has_gap {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE folders ADD COLUMN gap_low INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE folders ADD COLUMN gap_high INTEGER NOT NULL DEFAULT 0;
+                 COMMIT;",
+            )?;
+        }
         // v18: files packed in winmail.dat by mail stored earlier.
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < 18 {
@@ -773,6 +785,25 @@ impl Store {
         Ok(())
     }
 
+    /// Older messages a first download has not brought yet: `low < uid <= high`. It goes from the
+    /// newest down, so `high` falls to `low`. `None`: nothing is missing.
+    pub fn gap(&self, folder_id: i64) -> Result<Option<(u32, u32)>> {
+        let (low, high): (u32, u32) = self.conn.query_row(
+            "SELECT gap_low, gap_high FROM folders WHERE id = ?1",
+            [folder_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((high > low).then_some((low, high)))
+    }
+
+    pub fn set_gap(&self, folder_id: i64, low: u32, high: u32) -> Result<()> {
+        self.conn.execute(
+            "UPDATE folders SET gap_low = ?2, gap_high = ?3 WHERE id = ?1",
+            params![folder_id, low, high],
+        )?;
+        Ok(())
+    }
+
     pub fn folder_message_count(&self, folder_id: i64) -> Result<u32> {
         Ok(self.conn.query_row(
             "SELECT count(*) FROM messages WHERE folder_id = ?1",
@@ -782,6 +813,8 @@ impl Store {
     }
 
     /// UIDVALIDITY changed: every cached UID is meaningless, so drop the folder's messages.
+    /// In plain IMAP the ids of messages deleted here are made of UIDs too: kept, they would hide
+    /// new messages that got the same UIDs.
     pub fn reset_folder(&mut self, folder_id: i64) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -789,7 +822,23 @@ impl Store {
             [folder_id],
         )?;
         tx.execute("DELETE FROM messages WHERE folder_id = ?1", [folder_id])?;
-        tx.execute("UPDATE folders SET last_uid = 0 WHERE id = ?1", [folder_id])?;
+        let (account_id, name): (i64, String) = tx.query_row(
+            "SELECT account_id, name FROM folders WHERE id = ?1",
+            [folder_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        tx.execute(
+            "DELETE FROM deleted_messages WHERE account_id = ?1 AND gm_msgid BETWEEN ?2 AND ?3",
+            params![
+                account_id,
+                crate::imap::synthetic_msgid(&name, 0) as i64,
+                crate::imap::synthetic_msgid(&name, u32::MAX) as i64
+            ],
+        )?;
+        tx.execute(
+            "UPDATE folders SET last_uid = 0, gap_low = 0, gap_high = 0 WHERE id = ?1",
+            [folder_id],
+        )?;
         tx.commit()?;
         Ok(())
     }
