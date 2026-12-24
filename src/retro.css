@@ -46,9 +46,8 @@
 }
 [data-theme="retro"] .dark button.bg-blue-600:not([aria-current]) { --face: #2b62c8; }
 [data-theme="retro"] .dark button.bg-emerald-600 { --face: #2a7d3c; }
-/* „Wyślij” w kompozytorze jest pomarańczowe; ciemny napis, bo biały byłby na nim nieczytelny. */
-[data-theme="retro"] .dark #btn-send-msg { --face: #ff8a2b; color: #0b1026; }
-[data-theme="retro"] .dark .action-pill.bg-slate-800 { --face: #a3286f; }
+/* „Wyślij” i wybrane Nowa / Re: / Fwd: w kompozytorze są pomarańczowe; ciemny napis, bo biały byłby na nich nieczytelny. */
+[data-theme="retro"] .dark :is(#btn-send-msg, .action-pill.bg-slate-800) { --face: #ff8a2b; color: #0b1026; }
 [data-theme="retro"] .dark :is(button.border, button.bg-blue-600, button.bg-emerald-600, .action-pill, .att-tool):not([data-park], [aria-current], :disabled):hover { filter: brightness(1.2); }
 [data-theme="retro"] .dark :is(button.border, button.bg-blue-600, button.bg-emerald-600, .action-pill, .att-tool):not([data-park], [aria-current], :disabled):active { box-shadow: inset 0 2px 0 rgb(0 0 0 / 0.4); }
 /* VT323 jest szersza od czcionki systemowej: niech łamie się podpowiedź obok, nie przycisk. */
