@@ -94,6 +94,8 @@ export function formDialog(opts: {
           control.type = f.type;
           control.autocomplete = "off";
           control.spellcheck = false;
+          control.setAttribute("autocapitalize", "off");
+          control.setAttribute("autocorrect", "off");
           if (f.type === "number") control.min = "0";
           control.value = f.value ?? "";
         }

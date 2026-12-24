@@ -1,6 +1,6 @@
 // Editor of message templates, signatures and the rules that choose a signature. It edits the
 // configuration in place and reports changes, so the JSON view stays the single source of truth.
-import { escapeHtml, html, SafeHtml } from "./lib/html";
+import { escapeHtml, html, NO_AUTOCORRECT, SafeHtml } from "./lib/html";
 import { t, type Key } from "./i18n";
 import { confirmed } from "./lib/confirm";
 import { renderTemplate } from "./lib/signatures";
@@ -260,8 +260,8 @@ export function mountSignatureEditor(root: HTMLElement, hooks: Pick<EditorHooks,
         <button type="button" ${at} data-rdel aria-label="${t("sg.delRule")}" class="px-1.5 text-slate-400 hover:text-red-600">🗑</button>
       </div>
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600">${ACTIONS.map(([a, label]) => html`<label class="flex items-center gap-1"><input type="checkbox" ${at} data-rk="action" value="${a}" ${!m.actions || m.actions.includes(a) ? "checked" : ""} /> ${t(label)}</label>`)}
-        <label>${t("sg.onlyDomains")} <input type="text" ${at} data-rk="only" value="${(m.all_recipients_match_domain ?? []).join(", ")}" placeholder="firma.pl" class="w-36 ${field}" /></label>
-        <label>${t("sg.notDomains")} <input type="text" ${at} data-rk="not" value="${(m.recipient_domains_exclude ?? []).join(", ")}" placeholder="firma.pl" class="w-36 ${field}" /></label></div>
+        <label>${t("sg.onlyDomains")} <input type="text" ${NO_AUTOCORRECT} ${at} data-rk="only" value="${(m.all_recipients_match_domain ?? []).join(", ")}" placeholder="firma.pl" class="w-36 ${field}" /></label>
+        <label>${t("sg.notDomains")} <input type="text" ${NO_AUTOCORRECT} ${at} data-rk="not" value="${(m.recipient_domains_exclude ?? []).join(", ")}" placeholder="firma.pl" class="w-36 ${field}" /></label></div>
     </li>`;
   }
 
