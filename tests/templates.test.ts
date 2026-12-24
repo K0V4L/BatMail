@@ -28,6 +28,15 @@ describe("signature placement", () => {
     expect(r.text).toBe("Hej\n\n-- \nJan\n\n> cytat");
     expect(r.html).toContain('data-sig-id="sig1"');
   });
+  it.each([[1, 0], [2, 1], [4, 3]])("%i line ends before the signature leave %i empty lines", (ends, empty) => {
+    const r = sig(`Hej${"\n".repeat(ends)}${SIGNATURE_MARKER}`, "below_quote");
+    expect(r.html).toBe(`<div>Hej</div>${"<div><br></div>".repeat(empty)}\n<div data-sig-id="sig1"><b>Jan</b></div>`);
+    expect(r.text).toBe(`Hej${"\n".repeat(Math.max(1, empty) + 1)}-- \nJan`);
+  });
+  it("keeps empty lines before the signature without a marker too", () => {
+    expect(sig("Hej\n", "below_quote").html).toContain("<div>Hej</div><div><br></div>\n<div data-sig-id");
+    expect(sig("Hej\n\n> cytat", "above_quote").html).toContain("<div>Hej</div><div><br></div>\n<div data-sig-id");
+  });
   it("without a marker, above_quote puts the signature before the quote", () => {
     expect(sig("Hej\n> cytat", "above_quote").text).toBe("Hej\n\n-- \nJan\n\n> cytat");
   });
