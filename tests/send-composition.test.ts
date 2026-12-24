@@ -32,8 +32,7 @@ describe("sending a composed message", () => {
     input.config.aliases.me.email = "other-sender@example.org";
     input.parent.references.push("<changed@example.org>");
     input.files.splice(0, 1, new File(["other"], "other.txt"));
-    await Promise.resolve();
-    expect(encode).toHaveBeenCalledWith(snapshot.files[0]);
+    await vi.waitFor(() => expect(encode).toHaveBeenCalledWith(snapshot.files[0]));
     input.recipients[0] = "changed-during-encoding@example.org";
     input.subject = "Changed during encoding";
     input.body = "Changed during encoding";

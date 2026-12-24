@@ -53,6 +53,7 @@ Aplikacja nazywała się wcześniej BatMail. Stara nazwa zostaje w miejscach, od
 - Drukowanie i PDF (⌘P, menu Wiadomość): zaznaczone wiadomości, każda od nowej strony, tak jak w podglądzie (HTML lub tekst, zablokowane obrazki zostają zablokowane). Plik PDF zapisuje przycisk PDF w systemowym oknie drukowania.
 - Źródło wiadomości (F9, menu Wiadomość): oryginał z serwera, bez oznaczania go jako przeczytany. Gdy nie da się go odczytać (POP3, import, brak połączenia), okno pokazuje wiadomość odtworzoną z lokalnej kopii i mówi o tym.
 - Szablony (domyślne, konta, folderu, kontaktu lub domeny), podpisy i reguły wyboru podpisu edytuje się w zakładce „Stopki i reguły”, z listą makr i podglądem. Całość jako JSON: menu Opcje › Zaawansowane.
+- Podgląd przed wysłaniem: przycisk „Podgląd” w kompozytorze pokazuje całą wiadomość tak, jak ją dostanie odbiorca, ze stopką w miejscu `[[STOPKA]]` i logo pobranym z internetu. Treść powstaje tym samym kodem co przy wysyłce (`composedBody`).
 - „Edytuj jako nową” (menu Wiadomość, prawy przycisk): kopia dowolnej wiadomości z załącznikami w kompozytorze.
 - Foldery wirtualne w drzewie: Wszystkie wiadomości, Nieprzeczytane, Zaparkowane, Z załącznikami (obok Oznaczone gwiazdką).
 - Parked (przycisk P na karcie, zakładka Parked, menu Wiadomość) i rozmiar wiadomości na karcie (schemat bazy v4).

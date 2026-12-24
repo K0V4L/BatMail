@@ -39,8 +39,9 @@ import { INTERVALS, Scheduler, checkInterval, setCheckInterval, singleFlight } f
 import { openPrivacyPolicy, showAbout } from "./about";
 import { appVersion, autoCheckEnabled, checkForUpdates, setAutoCheck } from "./updates";
 import { encodeAttachment, withinAttachmentLimit } from "./lib/attachment-files";
+import { showPreview } from "./compose-preview";
 import { MAX_TEXT_PREVIEW_BYTES, attachmentIcon, blobType, blockedRemoteCount, decodeText, htmlPreviewDocument, previewKind } from "./lib/attachment-preview";
-import { canForward, captureSendSnapshot, ComposeSender, DuplicateDeliveryError } from "./lib/send-composition";
+import { canForward, captureSendSnapshot, composedBody, ComposeSender, DuplicateDeliveryError } from "./lib/send-composition";
 import { confirmed } from "./lib/confirm";
 import { deleteLocalMessage } from "./lib/delete-message";
 import { composerSecurity, decryptedBody, ensureSendReady, formDialog, importKeyFromAttachment, initSecurity, prefillForReply, renderKeys, setComposerSecurity, showMessageSecurity, wasEncrypted } from "./security";
@@ -739,6 +740,39 @@ async function sendMessage(sendAt?: number): Promise<void> {
     void outboxChanged();
   }
 }
+
+/** Shows the message as the recipient will get it; nothing is saved or sent. */
+async function previewMessage(): Promise<void> {
+  try {
+    const aliasId = input("comp-from").value;
+    if (!config.aliases[aliasId]) throw new Error(t("comp.signatureError"));
+    const [recipients, cc, bcc] = ["comp-to", "comp-cc", "comp-bcc"].map((id) => splitRecipients(input(id).value));
+    const snapshot = captureSendSnapshot({
+      config, aliasId, action: state.action, recipients, cc, bcc,
+      subject: input("comp-subject").value.trim() || t("comp.noSubject"),
+      body: bodyText(), html: bodyHtml(), parent: null, files: state.composeAttachments,
+    });
+    const { html: body } = await composedBody(snapshot, resolveSignature);
+    if (!composerOpen()) return;
+    const { name, email } = snapshot.alias;
+    await showPreview({
+      subject: snapshot.subject,
+      headers: [
+        [t("hdr.from"), name ? `${name} <${email}>` : email],
+        [t("hdr.to"), recipients.join(", ") || "—"],
+        ...(cc.length ? [[t("hdr.cc"), cc.join(", ")] as [string, string]] : []),
+        ...(bcc.length ? [[t("pv.bcc"), bcc.join(", ")] as [string, string]] : []),
+        ...(snapshot.files.length ? [[t("pr.attachments"), snapshot.files.map((f) => `${f.name} (${formatSize(f.size)})`).join(", ")] as [string, string]] : []),
+      ],
+      html: body,
+    }, {
+      // Only the signature can have pictures from the web, and it is the user's own.
+      image: async (url) => remoteImages.get(url) ?? await fetchRemoteImage(url),
+      send: () => $("btn-send-msg").click(),
+    });
+  } catch (e) { $("comp-status").textContent = t("comp.error", { e: errorText(e) }); }
+}
+$("btn-preview-msg").addEventListener("click", () => void previewMessage());
 
 const whenText = (ts: number): string => new Date(ts * 1000).toLocaleString(locale(), { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
@@ -1560,6 +1594,19 @@ function renderImagesBar(m: StoredMessage): void {
     ${!trust && domain ? html`<button data-img="domain">${t("img.trustDomain", { domain })}</button>` : ""}`.value;
 }
 
+/** Downloads one image through Rust and remembers it; null when it failed. */
+async function fetchRemoteImage(url: string): Promise<string | null> {
+  let got: string | null = null;
+  try { got = await reader.fetchImage(url); } catch { got = null; }
+  // Only a well-formed image data: URL goes into the message.
+  if (got !== null && !/^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]*$/i.test(got)) got = null;
+  remoteImages.set(url, got);
+  // Keep the cache bounded: the oldest images go first.
+  // (well above one message's MAX_REMOTE_IMAGES, so a message never evicts its own).
+  while (remoteImages.size > 5 * MAX_REMOTE_IMAGES) remoteImages.delete(remoteImages.keys().next().value as string);
+  return got;
+}
+
 /** Downloads the message's remote images through Rust, a few at a time, then shows them. */
 async function downloadImages(messageId: number, urls: string[]): Promise<void> {
   const todo = urls.filter((u) => !remoteImages.has(u) && !imagesInFlight.has(u));
@@ -1569,15 +1616,8 @@ async function downloadImages(messageId: number, urls: string[]): Promise<void> 
   const worker = async () => {
     while (next < todo.length) {
       const url = todo[next++];
-      let got: string | null = null;
-      try { got = await reader.fetchImage(url); } catch { got = null; }
-      // Only a well-formed image data: URL goes into the message.
-      if (got !== null && !/^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]*$/i.test(got)) got = null;
-      remoteImages.set(url, got);
+      await fetchRemoteImage(url);
       imagesInFlight.delete(url);
-      // Keep the cache bounded: the oldest images go first.
-      // (well above one message's MAX_REMOTE_IMAGES, so a message never evicts its own).
-      while (remoteImages.size > 5 * MAX_REMOTE_IMAGES) remoteImages.delete(remoteImages.keys().next().value as string);
       if (state.current?.id === messageId) renderImagesBar(state.current);
     }
   };
