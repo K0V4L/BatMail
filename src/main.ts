@@ -7,7 +7,7 @@ import { cidOf, renderMessageHtml } from "./lib/html-message";
 import { domainOf as emailDomain, loadPolicy, savePolicy, trustFor, withDomain, withSender, type ImagePolicy } from "./lib/image-policy";
 import { applyGroup, contactLabel, emptyDetails, groupAddresses, initials as contactInitials, matchingGroups, parseExtraEmails } from "./lib/contacts";
 import { chooseTemplate, quickTemplateAt, quickTemplateMap, type TemplateSource } from "./lib/template-choice";
-import { DEMO_EMAIL, identityLabel, pruneDemoIdentities } from "./lib/demo-identities";
+import { DEMO_EMAIL, identityLabel, pruneAccountIdentities, pruneDemoIdentities } from "./lib/demo-identities";
 import { aliasId, domainOf, parsePort, hostForProtocol, portForSecurity, summarize, type Incoming, type MailAccount, type MailAccountView, type Security } from "./lib/accounts";
 import { applyRestoredSettings, backupFileName, collectSettings } from "./lib/backup";
 import { mountSignatureEditor, mountTemplateEditor } from "./template-editor";
@@ -914,19 +914,20 @@ function renderIdentities(): void {
   }
 }
 
-/** Demo senders exist only while the demo account does (also for users who deleted it earlier). */
-async function dropDemoIdentitiesWithoutDemo(): Promise<void> {
-  const accounts = await backend.listAccounts();
-  if (accounts.some((a) => a.email === DEMO_EMAIL) || !pruneDemoIdentities(config)) return;
+/**
+ * A sender exists only while its account does. Runs after deleting an account and at startup, which
+ * also cleans up after versions that left the sender of a deleted account in the saved config.
+ */
+async function dropIdentitiesWithoutAccount(deleted = ""): Promise<void> {
+  // An error here must not pass for "no accounts": then nothing is removed.
+  const [accounts, servers, connected] = await Promise.all([backend.listAccounts(), mailAccounts.list(), gmail.status()]);
+  const emails = [...accounts, ...servers].map((a) => a.email);
+  if (connected.email) emails.push(connected.email);
+  const demo = !accounts.some((a) => a.email === DEMO_EMAIL) && pruneDemoIdentities(config);
+  const own = pruneAccountIdentities(config, emails, deleted);
+  if (!demo && !own) return;
   saveConfig();
   renderIdentities();
-}
-
-function removeIdentity(id: string): void {
-  delete config.aliases[id];
-  for (const selectId of ["sidebar-alias", "comp-from"]) {
-    Array.from($<HTMLSelectElement>(selectId).options).find((o) => o.value === id)?.remove();
-  }
 }
 
 let activeAccountId = 0;
@@ -2267,9 +2268,7 @@ async function deleteAccount(id: number): Promise<void> {
   if (!window.confirm(t("acc.deleteConfirm", { email: account.email, extra }))) return;
   try {
     const active = await backend.deleteAccount(id);
-    if (isGmail) removeIdentity("__gmail_account");
-    if (isImap) removeIdentity(aliasId(account.email));
-    if (account.email === DEMO_EMAIL && pruneDemoIdentities(config)) { saveConfig(); renderIdentities(); }
+    await dropIdentitiesWithoutAccount(account.email);
     await followAccount(active);
     await selectLabel("INBOX");
     if (state.activeTab === "accounts") await renderAccounts();
@@ -3445,7 +3444,7 @@ $("comp-status").title = t("comp.engine", { name: runtimeName() });
 renderIdentities();
 renderQuickSelect();
 if (alone) void startAlone();
-else void dropDemoIdentitiesWithoutDemo()
+else void dropIdentitiesWithoutAccount().catch(() => undefined)
   .then(() => Promise.all([renderFolders(), refreshList()]))
   .then(async () => { await followAccount(await backend.activeAccount()); await updateComposerPreview(); await firstStart(); });
 
