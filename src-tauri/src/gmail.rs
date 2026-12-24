@@ -271,6 +271,8 @@ pub struct SyncSummary {
     pub(crate) removed: u32,
     /// Changes Gmail did not accept; they stay queued for the next sync.
     pub(crate) push_error: Option<String>,
+    /// Older mail of the first download is still missing; the next sync goes on with it.
+    pub(crate) more: bool,
 }
 
 #[derive(Serialize)]
@@ -278,6 +280,8 @@ pub struct DeliveryResult {
     pub(crate) id: i64,
     pub(crate) status: String,
     pub(crate) error: String,
+    /// Sent, but no copy could be put in the server's Sent folder: why.
+    pub(crate) warning: String,
 }
 
 fn delivery_context(dir: &Path, account_id: i64) -> Result<(Settings, Store), String> {
@@ -331,6 +335,7 @@ pub(crate) fn schedule(
         id,
         status: "scheduled".into(),
         error: String::new(),
+        warning: String::new(),
     })
 }
 
@@ -418,6 +423,7 @@ fn deliver(
                 id,
                 status: "pending".into(),
                 error,
+                warning: String::new(),
             });
         }
     };
@@ -450,6 +456,7 @@ pub(crate) fn finish_attempt(
         id,
         status: status.into(),
         error,
+        warning: String::new(),
     })
 }
 
@@ -523,6 +530,9 @@ pub(crate) fn lock_sync() -> Result<std::sync::MutexGuard<'static, ()>, String> 
         .map_err(|e| format!("blokada synchronizacji: {e}"))
 }
 
+/// How long one check downloads older mail of a first download before the next look for new mail.
+pub(crate) const OLDER_MAIL: Duration = Duration::from_secs(45);
+
 /// How long Gmail may stay silent while mail is downloaded; large mailboxes take it a while.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -571,6 +581,8 @@ pub fn sync(dir: &Path, progress: Progress) -> Result<SyncSummary, String> {
         &folder,
         SyncOptions {
             mark_seen_on_server: s.mark_seen_on_server,
+            older_until: Some(std::time::Instant::now() + OLDER_MAIL),
+            only_older: false,
         },
         progress,
     )
@@ -610,6 +622,7 @@ pub fn sync(dir: &Path, progress: Progress) -> Result<SyncSummary, String> {
         pushed: report.pushed,
         removed: report.removed,
         push_error: report.push_error,
+        more: report.more,
     })
 }
 

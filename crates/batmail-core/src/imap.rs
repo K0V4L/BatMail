@@ -318,6 +318,60 @@ fn special_label(name: &str, attrs: &[String]) -> String {
     }
 }
 
+/// Usual names of the special folders, for servers that do not say which they are.
+const USUAL_NAMES: [(&str, &[&str]); 4] = [
+    (
+        "SENT",
+        &[
+            "sent",
+            "sent items",
+            "sent messages",
+            "sent mail",
+            "wysłane",
+            "elementy wysłane",
+            "wiadomości wysłane",
+        ],
+    ),
+    (
+        "DRAFT",
+        &["drafts", "draft", "szkice", "kopie robocze", "robocze"],
+    ),
+    (
+        "SPAM",
+        &["spam", "junk", "junk e-mail", "junk email", "niechciane"],
+    ),
+    (
+        "TRASH",
+        &[
+            "trash",
+            "deleted items",
+            "deleted messages",
+            "kosz",
+            "elementy usunięte",
+        ],
+    ),
+];
+
+/// Gives the special labels no folder was marked with to folders with the usual names, at the top
+/// level or under INBOX.
+fn label_by_name(folders: &mut [ServerFolder], delimiter: &str) {
+    let inbox = format!("inbox{delimiter}");
+    for (label, names) in USUAL_NAMES {
+        if folders.iter().any(|f| f.label == label) {
+            continue;
+        }
+        let found = names.iter().find_map(|usual| {
+            folders.iter().position(|f| {
+                let name = f.name.to_lowercase();
+                f.label == f.name && name.trim_start_matches(inbox.as_str()) == *usual
+            })
+        });
+        if let Some(i) = found {
+            folders[i].label = label.into();
+        }
+    }
+}
+
 /// A selectable folder on the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerFolder {
@@ -693,6 +747,9 @@ impl<S: Read + Write> ImapClient<S> {
             if !seen.insert(f.label.clone()) {
                 f.label = f.name.clone();
             }
+        }
+        if self.plain.is_some() {
+            label_by_name(&mut out, &self.delimiter);
         }
         self.spam_folder = out
             .iter()
@@ -1096,6 +1153,27 @@ impl<S: Read + Write> ImapClient<S> {
         Ok(label.to_string())
     }
 
+    /// Server name of the folder for sent mail; created when there is none.
+    pub fn sent_folder(&mut self) -> Result<String> {
+        let folders = self.list_folders()?;
+        if let Some(f) = folders.into_iter().find(|f| f.label == "SENT") {
+            return Ok(f.name);
+        }
+        // Some servers keep every folder under INBOX. Not `create_folder`: the user may not take
+        // this name.
+        let mut name = "Sent".to_string();
+        match self.command(&format!("CREATE {}", quote(&name))) {
+            Err(e) if e.is_connection() => return Err(e),
+            Err(_) => {
+                name = format!("INBOX{}Sent", self.delimiter);
+                self.command(&format!("CREATE {}", quote(&name)))?;
+            }
+            Ok(_) => {}
+        }
+        let _ = self.command(&format!("SUBSCRIBE {}", quote(&name)));
+        Ok(name)
+    }
+
     /// Creates a folder (Gmail: a label).
     pub fn create_folder(&mut self, name: &str) -> Result<()> {
         crate::changes::check_folder_name(name)?;
@@ -1292,6 +1370,60 @@ impl<S: Read + Write> MailServer for ImapClient<S> {
                     .collect());
             }
             from = last + 1;
+        }
+        Ok(Vec::new())
+    }
+
+    fn fetch_newest(
+        &mut self,
+        folder: &str,
+        above_uid: u32,
+        up_to_uid: u32,
+        limit: u32,
+    ) -> Result<Vec<FetchedMessage>> {
+        self.ensure_selected(folder)?;
+        let mut to = up_to_uid;
+        let mut span = limit.max(1);
+        while to > above_uid {
+            let from = to.saturating_sub(span - 1).max(above_uid + 1);
+            let mut sizes: Vec<(u32, u64)> = self
+                .fetch(&format!("{from}:{to}"), "UID RFC822.SIZE")?
+                .iter()
+                .filter(|i| i.uid >= from && i.uid <= to)
+                .map(|i| (i.uid, i.size))
+                .collect();
+            sizes.sort_unstable_by(|a, b| b.cmp(a));
+            let mut bytes = 0u64;
+            let Some(first) = sizes
+                .iter()
+                .take(BODIES_PER_FETCH)
+                .enumerate()
+                .take_while(|(n, (_, size))| {
+                    bytes = bytes.saturating_add(*size);
+                    *n == 0 || bytes <= BYTES_PER_FETCH
+                })
+                .map(|(_, (uid, _))| *uid)
+                .last()
+            else {
+                // Long runs of deleted messages are passed in growing steps.
+                span = span.saturating_mul(4).min(20_000);
+                to = from - 1;
+                continue;
+            };
+            let last = sizes[0].0;
+            let mut items = self.fetch(&format!("{first}:{last}"), self.fetch_items(true))?;
+            items.retain(|i| i.uid >= first && i.uid <= last && i.body.is_some());
+            if !items.is_empty() {
+                items.sort_by_key(|i| i.uid);
+                return Ok(items
+                    .into_iter()
+                    .map(|i| FetchedMessage {
+                        meta: self.meta(folder, &i),
+                        raw: i.body.unwrap_or_default(),
+                    })
+                    .collect());
+            }
+            to = first - 1;
         }
         Ok(Vec::new())
     }
@@ -2041,7 +2173,7 @@ mod tests {
             "* OK ready\r\n\
              * 2 EXISTS\r\n* OK [UIDVALIDITY 5] v\r\n* OK [UIDNEXT 8] n\r\nA1 OK selected\r\n\
              * 2 FETCH (UID 7 RFC822.SIZE 90)\r\n* 1 FETCH (UID 3 RFC822.SIZE 80)\r\nA2 OK sizes\r\n\
-             {f2}{f1}A3 OK fetch done\r\n",
+             {f2}{f1}A3 OK fetch done\r\nA4 OK nothing older\r\n",
             f1 = fetch_line(1, 3, "\\Seen", "\\Inbox \"Fakt&AVs-\"", &m1),
             f2 = fetch_line(2, 7, "\\Flagged", "\\Sent \\Starred", &m2),
         );
@@ -2112,6 +2244,67 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_bodies_are_asked_for_first() {
+        let m = mail("a@klient.pl", "T", "x");
+        // 401:500 is empty, so the next look goes further down; 2 MB + 3 MB is over the limit.
+        let script = format!(
+            "* OK ready\r\n* OK [UIDVALIDITY 5] v\r\n* OK [UIDNEXT 501] n\r\nA1 OK\r\nA2 OK\r\n\
+             * 1 FETCH (UID 250 RFC822.SIZE 3000000)\r\n* 2 FETCH (UID 300 RFC822.SIZE 2000000)\r\nA3 OK\r\n\
+             {}A4 OK\r\nA5 OK\r\n",
+            fetch_line(2, 300, "", "", &m)
+        );
+        let mut c = ImapClient::new(scripted(&script)).unwrap();
+        let got = c.fetch_newest("X", 10, 500, 100).unwrap();
+        assert_eq!((got.len(), got[0].meta.uid), (1, 300));
+        assert!(c.fetch_newest("X", 10, 20, 100).unwrap().is_empty());
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        for sent in [
+            "A2 UID FETCH 401:500 (UID RFC822.SIZE)",
+            "A3 UID FETCH 11:400 (UID RFC822.SIZE)",
+            "A4 UID FETCH 300:300 (UID FLAGS",
+            "A5 UID FETCH 11:20 (UID RFC822.SIZE)",
+        ] {
+            assert!(out.contains(sent), "{sent}: {out}");
+        }
+    }
+
+    #[test]
+    fn special_folders_are_known_by_name_when_the_server_does_not_say() {
+        let labels = |list: &str| {
+            let mut c =
+                ImapClient::new(scripted(&format!("* OK ready\r\n{list}A1 OK\r\n"))).unwrap();
+            c.plain_mode();
+            let folders = c.list_folders().unwrap();
+            folders.into_iter().map(|f| f.label).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(
+                "* LIST () \".\" INBOX\r\n* LIST () \".\" INBOX.Sent\r\n\
+                 * LIST () \".\" \"INBOX.Elementy usuni&ARk-te\"\r\n* LIST () \".\" INBOX.Klient.Sent\r\n"
+            ),
+            ["INBOX", "SENT", "TRASH", "INBOX.Klient.Sent"]
+        );
+        // What the server says goes first.
+        assert_eq!(
+            labels("* LIST () \"/\" Sent\r\n* LIST (\\Sent) \"/\" Poczta\r\n"),
+            ["Sent", "SENT"]
+        );
+    }
+
+    #[test]
+    fn a_missing_sent_folder_is_created_where_the_server_allows() {
+        let mut c = ImapClient::new(scripted(
+            "* OK ready\r\n* LIST () \".\" INBOX\r\nA1 OK\r\nA2 NO prefix INBOX. needed\r\n\
+             A3 OK\r\nA4 OK\r\n",
+        ))
+        .unwrap();
+        c.plain_mode();
+        assert_eq!(c.sent_folder().unwrap(), "INBOX.Sent");
+        let out = String::from_utf8(c.stream.output.clone()).unwrap();
+        assert!(out.contains("A3 CREATE \"INBOX.Sent\"\r\n"), "{out}");
+    }
+
+    #[test]
     fn plain_account_login_lists_folders_and_syncs_each_into_its_label() {
         let m1 = mail("p1@klient.pl", "Witaj", "Treść w skrzynce");
         let m2 = mail("p2@klient.pl", "Re: Witaj", "Wysłana odpowiedź");
@@ -2133,10 +2326,10 @@ mod tests {
              A2 OK List done\r\n\
              * OK [UIDVALIDITY 9] v\r\n* OK [UIDNEXT 5] n\r\nA3 OK selected\r\n\
              * 1 FETCH (UID 4 RFC822.SIZE 90)\r\nA4 OK sizes\r\n\
-             {f1}A5 OK fetched\r\n\
-             * OK [UIDVALIDITY 3] v\r\n* OK [UIDNEXT 2] n\r\nA6 OK selected\r\n\
-             * 1 FETCH (UID 1 RFC822.SIZE 90)\r\nA7 OK sizes\r\n\
-             {f2}A8 OK fetched\r\n",
+             {f1}A5 OK fetched\r\nA6 OK nothing older\r\n\
+             * OK [UIDVALIDITY 3] v\r\n* OK [UIDNEXT 2] n\r\nA7 OK selected\r\n\
+             * 1 FETCH (UID 1 RFC822.SIZE 90)\r\nA8 OK sizes\r\n\
+             {f2}A9 OK fetched\r\n",
         );
         let mut client = ImapClient::new(scripted(&script)).unwrap();
         client.plain_mode();
@@ -2192,7 +2385,7 @@ mod tests {
             out.contains("A3 SELECT \"INBOX\"\r\nA4 UID FETCH 1:4 (UID RFC822.SIZE)\r\nA5 UID FETCH 4:4 (UID FLAGS BODY.PEEK[])"),
             "{out}"
         );
-        assert!(out.contains("A6 SELECT \"Wys&AUI-ane\""), "{out}");
+        assert!(out.contains("A7 SELECT \"Wys&AUI-ane\""), "{out}");
         assert!(!out.contains("X-GM"), "{out}");
     }
 

@@ -31,6 +31,15 @@ pub trait MailServer {
         after_uid: u32,
         limit: u32,
     ) -> Result<Vec<FetchedMessage>>;
+    /// The newest messages with `above_uid < uid <= up_to_uid`, at most `limit`, oldest first.
+    /// Empty only when there are none.
+    fn fetch_newest(
+        &mut self,
+        folder: &str,
+        above_uid: u32,
+        up_to_uid: u32,
+        limit: u32,
+    ) -> Result<Vec<FetchedMessage>>;
     /// Current flags and labels of messages with `uid <= up_to_uid` (to pick up read/starred/label changes).
     fn fetch_state(&mut self, folder: &str, up_to_uid: u32) -> Result<Vec<GmailMeta>>;
     /// Adds `\Seen` to these messages on the server. Never deletes or moves anything.
@@ -79,6 +88,11 @@ pub struct SyncOptions {
     /// "keep Gmail's copy and mark it as read"). Not applied to the first full download, so an
     /// existing unread backlog is left as it is.
     pub mark_seen_on_server: bool,
+    /// Older mail of a first download is fetched until then (at least one portion), and the rest
+    /// by the next call. `None`: all of it now.
+    pub older_until: Option<std::time::Instant>,
+    /// Go on with that older mail only.
+    pub only_older: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -95,6 +109,8 @@ pub struct SyncReport {
     pub removed: u32,
     /// Changes that could not be pushed stay queued; this is the server's reply.
     pub push_error: Option<String>,
+    /// Older mail is still to be downloaded.
+    pub more: bool,
 }
 
 /// Order in which queued changes are sent: flags and labels, then moves, then deleting.
@@ -277,10 +293,9 @@ pub fn sync_folder_resuming<S: MailServer>(
     progress: Progress,
 ) -> Result<SyncReport> {
     let mut report = SyncReport::default();
-    let folder_id = store.ensure_folder(account_id, folder)?;
     let mut failures = 0;
     loop {
-        let (_, before) = store.folder_state(folder_id)?;
+        let before = report.added + report.skipped_unparsable;
         let mut error = match sync_folder_into(
             store,
             server,
@@ -294,7 +309,7 @@ pub fn sync_folder_resuming<S: MailServer>(
             Err(e) if e.is_connection() => e,
             Err(e) => return Err(e),
         };
-        if store.folder_state(folder_id)?.1 > before {
+        if report.added + report.skipped_unparsable > before {
             failures = 0;
         }
         loop {
@@ -345,6 +360,61 @@ pub fn sync_folder_with(
     Ok(report)
 }
 
+/// Stores one downloaded message. Returns its UID and id when it should be marked read on the
+/// server; `mark_from`: the first UID to mark, if any.
+fn store_fetched(
+    store: &mut Store,
+    account_id: i64,
+    folder_id: i64,
+    f: FetchedMessage,
+    mark_from: Option<u32>,
+    report: &mut SyncReport,
+) -> Result<Option<(u32, u64)>> {
+    if store.is_deleted_here(account_id, f.meta.gm_msgid)? {
+        // Deleted here by the user: not downloaded again.
+        return Ok(None);
+    }
+    let Ok(parsed) = parse_message(&f.raw) else {
+        report.skipped_unparsable += 1;
+        return Ok(None);
+    };
+    let mut meta = f.meta;
+    if meta.gm_thrid == 0 {
+        meta.gm_thrid = header_thread_id(&parsed, meta.gm_msgid);
+    }
+    store.adopt_moved(folder_id, &meta, &parsed.message_id)?;
+    match store.upsert_message(account_id, folder_id, &meta, &parsed)? {
+        Upserted::Inserted(_) => {
+            report.added += 1;
+            if !meta.seen && mark_from.is_some_and(|from| meta.uid >= from) {
+                return Ok(Some((meta.uid, meta.gm_msgid)));
+            }
+        }
+        Upserted::Updated(_) => report.refreshed += 1,
+    }
+    Ok(None)
+}
+
+/// Marks new messages read on the server, after each batch, so an interrupted sync leaves at most
+/// one batch unmarked.
+fn mark_downloaded(
+    store: &mut Store,
+    server: &mut dyn MailServer,
+    account_id: i64,
+    folder: &str,
+    to_mark: Vec<(u32, u64)>,
+    report: &mut SyncReport,
+) -> Result<()> {
+    if to_mark.is_empty() {
+        return Ok(());
+    }
+    let (uids, ids): (Vec<u32>, Vec<u64>) = to_mark.into_iter().unzip();
+    server.mark_seen(folder, &uids)?;
+    store.set_remote_seen(account_id, &ids)?;
+    report.marked_seen += uids.len() as u32;
+    Ok(())
+}
+
 /// Adds to `report` as it goes, so what was done before an error is still counted.
 fn sync_folder_into(
     store: &mut Store,
@@ -359,7 +429,10 @@ fn sync_folder_into(
     let status = server.select(folder)?;
     let (known_validity, mut last_uid) = store.folder_state(folder_id)?;
 
-    if known_validity != 0 && known_validity != status.uidvalidity {
+    // UIDs only grow: a next UID at or below one already seen means another mailbox under the same
+    // UIDVALIDITY (e.g. the account moved to another server).
+    let went_back = status.uid_next != 0 && last_uid >= status.uid_next;
+    if known_validity != 0 && (known_validity != status.uidvalidity || went_back) {
         store.reset_folder(folder_id)?;
         last_uid = 0;
         report.uidvalidity_reset = true;
@@ -374,6 +447,26 @@ fn sync_folder_into(
             status.uid_next
         }
     };
+
+    // The first download goes from the newest message down, so new mail shows at once however large
+    // the mailbox is. Also one that an older version began from the oldest message and left
+    // unfinished.
+    if status.uid_next != 0
+        && store.gap(folder_id)?.is_none()
+        && last_uid.saturating_add(1) < backlog_end
+    {
+        let newest = status.uid_next - 1;
+        store.set_gap(folder_id, last_uid, newest)?;
+        store.set_folder_state(folder_id, status.uidvalidity, newest)?;
+        // Nothing of a first download is here yet to be refreshed below.
+        last_uid = if last_uid == 0 { 0 } else { newest };
+    }
+    let mark_from = opts.mark_seen_on_server.then_some(backlog_end);
+    if opts.only_older {
+        return fetch_gap(
+            store, server, account_id, folder, folder_id, status, opts, mark_from, report, progress,
+        );
+    }
 
     // Changes made here go to the server first, so the refresh below does not undo them.
     let (pushed, push_error) = push_changes(store, server, account_id, folder, status)?;
@@ -405,13 +498,12 @@ fn sync_folder_into(
         }
     }
 
+    last_uid = last_uid.max(store.folder_state(folder_id)?.1);
     loop {
         let batch = server.fetch_after(folder, last_uid, BATCH)?;
         if batch.is_empty() {
             break;
         }
-        let mut progressed = false;
-        // (uid, X-GM-MSGID) of new unread messages to mark read on the server.
         let mut to_mark: Vec<(u32, u64)> = Vec::new();
         for f in batch {
             if f.meta.uid <= last_uid {
@@ -420,52 +512,70 @@ fn sync_folder_into(
                     f.meta.uid
                 )));
             }
-            progressed = true;
             last_uid = f.meta.uid;
-            if store.is_deleted_here(account_id, f.meta.gm_msgid)? {
-                // Deleted here by the user: not downloaded again.
-                store.set_folder_state(folder_id, status.uidvalidity, last_uid)?;
-                continue;
-            }
-            match parse_message(&f.raw) {
-                Ok(parsed) => {
-                    let mut meta = f.meta;
-                    if meta.gm_thrid == 0 {
-                        meta.gm_thrid = header_thread_id(&parsed, meta.gm_msgid);
-                    }
-                    store.adopt_moved(folder_id, &meta, &parsed.message_id)?;
-                    match store.upsert_message(account_id, folder_id, &meta, &parsed)? {
-                        Upserted::Inserted(_) => {
-                            report.added += 1;
-                            if opts.mark_seen_on_server && meta.uid >= backlog_end && !meta.seen {
-                                to_mark.push((meta.uid, meta.gm_msgid));
-                            }
-                        }
-                        Upserted::Updated(_) => report.refreshed += 1,
-                    }
-                }
-                Err(_) => report.skipped_unparsable += 1,
-            }
+            to_mark.extend(store_fetched(
+                store, account_id, folder_id, f, mark_from, report,
+            )?);
             // Persist progress per message so an interrupted sync resumes where it stopped.
             store.set_folder_state(folder_id, status.uidvalidity, last_uid)?;
         }
-        if !progressed {
-            break;
-        }
-        // After each batch, so an interrupted sync leaves at most one batch unmarked.
-        if !to_mark.is_empty() {
-            let (uids, ids): (Vec<u32>, Vec<u64>) = to_mark.into_iter().unzip();
-            server.mark_seen(folder, &uids)?;
-            store.set_remote_seen(account_id, &ids)?;
-            report.marked_seen += uids.len() as u32;
-        }
-        if last_uid < backlog_end {
-            if let Some(total) = status.exists {
-                progress(store.folder_message_count(folder_id)?.min(total), total);
-            }
-        }
+        mark_downloaded(store, server, account_id, folder, to_mark, report)?;
     }
     store.set_folder_state(folder_id, status.uidvalidity, last_uid)?;
+    fetch_gap(
+        store, server, account_id, folder, folder_id, status, opts, mark_from, report, progress,
+    )
+}
+
+/// Downloads the older mail still missing (see [`Store::gap`]), the newest first, until
+/// `opts.older_until`.
+#[allow(clippy::too_many_arguments)]
+fn fetch_gap(
+    store: &mut Store,
+    server: &mut dyn MailServer,
+    account_id: i64,
+    folder: &str,
+    folder_id: i64,
+    status: FolderStatus,
+    opts: SyncOptions,
+    mark_from: Option<u32>,
+    report: &mut SyncReport,
+    progress: Progress,
+) -> Result<()> {
+    report.more = false;
+    while let Some((low, high)) = store.gap(folder_id)? {
+        let batch = server.fetch_newest(folder, low, high, BATCH)?;
+        if batch.is_empty() {
+            store.set_gap(folder_id, 0, 0)?;
+            break;
+        }
+        let mut to_mark: Vec<(u32, u64)> = Vec::new();
+        let mut above = high.saturating_add(1);
+        for f in batch.into_iter().rev() {
+            let uid = f.meta.uid;
+            if uid <= low || uid >= above {
+                return Err(Error::Server(format!(
+                    "server returned uid {uid} outside {low}..{above}"
+                )));
+            }
+            above = uid;
+            to_mark.extend(store_fetched(
+                store, account_id, folder_id, f, mark_from, report,
+            )?);
+            store.set_gap(folder_id, low, uid - 1)?;
+        }
+        mark_downloaded(store, server, account_id, folder, to_mark, report)?;
+        if let Some(total) = status.exists {
+            progress(store.folder_message_count(folder_id)?.min(total), total);
+        }
+        if opts
+            .older_until
+            .is_some_and(|t| std::time::Instant::now() >= t)
+        {
+            report.more = store.gap(folder_id)?.is_some();
+            break;
+        }
+    }
     Ok(())
 }
 
@@ -477,6 +587,8 @@ pub(crate) mod fake {
     pub struct FakeServer {
         pub validity: u32,
         pub messages: Vec<FetchedMessage>,
+        /// UIDNEXT; never falls, also when the newest message is deleted.
+        pub next: u32,
         /// Changes StormBox pushed, in order.
         pub applied: Vec<(ChangeAction, Vec<u32>)>,
         /// Refuse every change (server error).
@@ -493,10 +605,11 @@ pub(crate) mod fake {
 
     impl MailServer for FakeServer {
         fn select(&mut self, _: &str) -> Result<FolderStatus> {
-            let uid_next = self.messages.iter().map(|m| m.meta.uid).max().unwrap_or(0) + 1;
+            let above = self.messages.iter().map(|m| m.meta.uid).max().unwrap_or(0) + 1;
+            self.next = self.next.max(above);
             Ok(FolderStatus {
                 uidvalidity: self.validity,
-                uid_next,
+                uid_next: self.next,
                 exists: Some(self.messages.len() as u32),
             })
         }
@@ -515,6 +628,22 @@ pub(crate) mod fake {
             v.sort_by_key(|m| m.meta.uid);
             v.truncate(limit as usize);
             Ok(v)
+        }
+        fn fetch_newest(
+            &mut self,
+            _: &str,
+            above_uid: u32,
+            up_to_uid: u32,
+            limit: u32,
+        ) -> Result<Vec<FetchedMessage>> {
+            let mut v: Vec<_> = self
+                .messages
+                .iter()
+                .filter(|m| m.meta.uid > above_uid && m.meta.uid <= up_to_uid)
+                .cloned()
+                .collect();
+            v.sort_by_key(|m| m.meta.uid);
+            Ok(v.split_off(v.len().saturating_sub(limit as usize)))
         }
         fn fetch_state(&mut self, _: &str, up_to_uid: u32) -> Result<Vec<GmailMeta>> {
             Ok(self
@@ -814,6 +943,7 @@ mod tests {
         let (mut store, acc) = setup();
         let opts = SyncOptions {
             mark_seen_on_server: true,
+            ..Default::default()
         };
         let mut srv = FakeServer {
             validity: 1,
@@ -1072,13 +1202,22 @@ mod tests {
             self.inner.select(f)
         }
         fn fetch_after(&mut self, f: &str, after: u32, _: u32) -> Result<Vec<FetchedMessage>> {
+            self.inner.fetch_after(f, after, self.batch)
+        }
+        fn fetch_newest(
+            &mut self,
+            f: &str,
+            above: u32,
+            up_to: u32,
+            _: u32,
+        ) -> Result<Vec<FetchedMessage>> {
             if self.left == 0 {
                 return Err(Error::Server(
                     "read: Resource temporarily unavailable (os error 35)".into(),
                 ));
             }
             self.left -= 1;
-            self.inner.fetch_after(f, after, self.batch)
+            self.inner.fetch_newest(f, above, up_to, self.batch)
         }
         fn fetch_state(&mut self, f: &str, up_to: u32) -> Result<Vec<GmailMeta>> {
             self.inner.fetch_state(f, up_to)
@@ -1108,6 +1247,8 @@ mod tests {
 
     const MARK: SyncOptions = SyncOptions {
         mark_seen_on_server: true,
+        older_until: None,
+        only_older: false,
     };
 
     #[test]
@@ -1128,7 +1269,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!((r.added, r.marked_seen), (10, 0));
-        assert_eq!(waits, [RECONNECT_WAITS[0]; 5]);
+        assert_eq!(waits, [RECONNECT_WAITS[0]; 4]);
         assert_eq!(shown, [(2, 10), (4, 10), (6, 10), (8, 10), (10, 10)]);
     }
 
@@ -1185,5 +1326,95 @@ mod tests {
         let mut srv = mailbox(6);
         let r = sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, MARK).unwrap();
         assert_eq!((r.added, r.marked_seen), (4, 0));
+    }
+
+    fn uids(store: &Store) -> Vec<u32> {
+        let mut stmt = store
+            .conn
+            .prepare("SELECT uid FROM messages ORDER BY uid")
+            .unwrap();
+        let v = stmt.query_map([], |r| r.get(0)).unwrap();
+        v.map(|r| r.unwrap()).collect()
+    }
+
+    #[test]
+    fn new_mail_shows_before_a_large_first_download_ends() {
+        let (mut store, acc) = setup();
+        let now = || SyncOptions {
+            older_until: Some(std::time::Instant::now()),
+            ..MARK
+        };
+        let mut srv = flaky(10, 100);
+        let r = sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, now()).unwrap();
+        assert!(r.more);
+        assert_eq!(uids(&store), [9, 10], "the newest come first");
+        // A message sent and an answer to it, while most of the mailbox is still missing.
+        for uid in [11, 12] {
+            let m = msg(uid, uid as u64, "Nowa", "x", &["INBOX"], false);
+            srv.inner.messages.push(m);
+        }
+        let r = sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, now()).unwrap();
+        assert_eq!((r.added, r.marked_seen, r.more), (4, 2, true));
+        assert_eq!(uids(&store), [7, 8, 9, 10, 11, 12]);
+        // The rest, without looking for new mail.
+        let older = SyncOptions {
+            only_older: true,
+            ..MARK
+        };
+        let r = sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, older).unwrap();
+        assert_eq!((r.added, r.marked_seen, r.more), (6, 0, false));
+        assert_eq!(uids(&store), (1..=12).collect::<Vec<_>>());
+        let r = sync_folder(&mut store, &mut srv, acc, ALL_MAIL).unwrap();
+        assert_eq!((r.added, r.removed), (0, 0));
+    }
+
+    #[test]
+    fn a_download_begun_from_the_oldest_mail_goes_on_from_the_newest() {
+        let (mut store, acc) = setup();
+        sync_folder(&mut store, &mut mailbox(4), acc, ALL_MAIL).unwrap();
+        // As version 0.83 left it: four of ten messages.
+        let folder = store.ensure_folder(acc, ALL_MAIL).unwrap();
+        store.set_first_download_end(folder, 11).unwrap();
+        let opts = SyncOptions {
+            older_until: Some(std::time::Instant::now()),
+            ..MARK
+        };
+        let mut srv = flaky(12, 100);
+        let r = sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, opts).unwrap();
+        assert_eq!((r.added, r.marked_seen, r.more), (2, 2, true));
+        assert_eq!(uids(&store), [1, 2, 3, 4, 11, 12]);
+        let r = sync_folder_with(&mut store, &mut srv, acc, ALL_MAIL, MARK).unwrap();
+        assert_eq!((r.added, r.marked_seen, r.more), (6, 0, false));
+        assert_eq!(uids(&store).len(), 12);
+    }
+
+    #[test]
+    fn another_mailbox_under_the_same_address_is_downloaded_whole() {
+        let plain = |uid: u32, subject: &str| {
+            let mut m = msg(uid, 0, subject, "x", &["INBOX"], true);
+            m.meta.gm_msgid = crate::imap::synthetic_msgid("INBOX", uid);
+            m
+        };
+        // The new server counts UIDs from 1 again, with another UIDVALIDITY or the same one.
+        for validity in [2, 1] {
+            let (mut store, acc) = setup();
+            let mut old = FakeServer {
+                validity: 1,
+                messages: (1..=5).map(|u| plain(u, "Stara")).collect(),
+                ..Default::default()
+            };
+            sync_folder(&mut store, &mut old, acc, "INBOX").unwrap();
+            for m in store.list_messages(acc, "INBOX", None, 10).unwrap() {
+                store.delete_local_message(acc, m.id).unwrap();
+            }
+            let mut new = FakeServer {
+                validity,
+                messages: vec![plain(1, "Nowa"), plain(2, "Nowa")],
+                ..Default::default()
+            };
+            let r = sync_folder(&mut store, &mut new, acc, "INBOX").unwrap();
+            assert!(r.uidvalidity_reset);
+            assert_eq!(r.added, 2, "UIDVALIDITY {validity}");
+        }
     }
 }

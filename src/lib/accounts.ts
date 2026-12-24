@@ -40,6 +40,8 @@ export interface AccountSync {
   removed: number;
   /** New messages over the size limit, left on the server. */
   too_big?: number;
+  /** Older mail of the first download is still missing; the next check goes on with it. */
+  more?: boolean;
   error: string;
 }
 

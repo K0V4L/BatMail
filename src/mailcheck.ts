@@ -19,12 +19,13 @@ export function setCheckInterval(minutes: number): void {
  * Runs `task` at most once at a time: a call while one is running gets the same promise
  * instead of starting a second sync over the same database.
  */
-export function singleFlight<T>(task: () => Promise<T>): () => Promise<T> {
+export function singleFlight<T>(task: () => Promise<T>): (() => Promise<T>) & { running(): Promise<T> | null } {
   let running: Promise<T> | null = null;
-  return () => {
+  const run = () => {
     running ??= task().finally(() => { running = null; });
     return running;
   };
+  return Object.assign(run, { running: () => running });
 }
 
 /** Periodic timer that can be restarted with a new interval (minutes, 0 = stopped). */

@@ -306,6 +306,8 @@ pub struct AccountSync {
     pub removed: u32,
     /// New messages over the account's size limit, left on the server.
     pub too_big: u32,
+    /// Older mail of the first download is still missing; the next sync goes on with it.
+    pub more: bool,
     /// Empty when everything went well; otherwise the first problem (other folders still synced).
     pub error: String,
 }
@@ -368,7 +370,13 @@ fn sync_into(
         let folders = c.list_folders()?;
         Ok((c, folders))
     };
-    let (mut client, folders) = connect().map_err(crate::gmail::sync_error)?;
+    let (mut client, mut folders) = connect().map_err(crate::gmail::sync_error)?;
+    // What the user waits for first; one broken folder further on does not hold it up.
+    folders.sort_by_key(|f| match f.label.as_str() {
+        "INBOX" => 0,
+        "SENT" => 1,
+        _ => 2,
+    });
     let mut store = Store::open(dir.join("batmail.sqlite")).map_err(|e| e.to_string())?;
     let account = store
         .ensure_account(&a.email, &a.name)
@@ -377,38 +385,63 @@ fn sync_into(
     store
         .set_server_folders(account, &labels)
         .map_err(|e| e.to_string())?;
-    for f in &folders {
-        match sync_folder_resuming(
-            &mut store,
-            &mut client,
-            &mut || connect().map(|(c, _)| c),
-            &mut std::thread::sleep,
-            account,
-            &f.name,
-            SyncOptions::default(),
-            progress,
-        ) {
-            Ok(r) => {
-                out.folders += 1;
-                out.added += r.added;
-                out.refreshed += r.refreshed;
-                out.skipped += r.skipped_unparsable;
-                out.pushed += r.pushed;
-                out.removed += r.removed;
-                if let Some(e) = r.push_error {
-                    if out.error.is_empty() {
-                        out.error = format!("{}: {e}", f.name);
+    // New mail of every folder with the newest part of its older mail, then the rest of that for
+    // a while. What is left waits for the next check, which looks for new mail first again.
+    let older_until = std::time::Instant::now() + crate::gmail::OLDER_MAIL;
+    let mut unfinished = Vec::new();
+    for only_older in [false, true] {
+        let round = match only_older {
+            false => folders.iter().collect(),
+            true => std::mem::take(&mut unfinished),
+        };
+        for f in round {
+            let now = std::time::Instant::now();
+            if only_older && now >= older_until {
+                out.more = true;
+                break;
+            }
+            let opts = SyncOptions {
+                older_until: Some(if only_older { older_until } else { now }),
+                only_older,
+                ..SyncOptions::default()
+            };
+            match sync_folder_resuming(
+                &mut store,
+                &mut client,
+                &mut || connect().map(|(c, _)| c),
+                &mut std::thread::sleep,
+                account,
+                &f.name,
+                opts,
+                progress,
+            ) {
+                Ok(r) => {
+                    out.folders += u32::from(!only_older);
+                    out.added += r.added;
+                    out.refreshed += r.refreshed;
+                    out.skipped += r.skipped_unparsable;
+                    out.pushed += r.pushed;
+                    out.removed += r.removed;
+                    if r.more && only_older {
+                        out.more = true;
+                    } else if r.more {
+                        unfinished.push(f);
+                    }
+                    if let Some(e) = r.push_error {
+                        if out.error.is_empty() {
+                            out.error = format!("{}: {e}", f.name);
+                        }
                     }
                 }
-            }
-            Err(e) => {
-                // Reconnecting did not help either: the other folders would only wait as long.
-                let lost = e.is_connection();
-                if out.error.is_empty() {
-                    out.error = format!("{}: {}", f.name, crate::gmail::sync_error(e));
-                }
-                if lost {
-                    return Ok(());
+                Err(e) => {
+                    // Reconnecting did not help either: the other folders would only wait as long.
+                    let lost = e.is_connection();
+                    if out.error.is_empty() {
+                        out.error = format!("{}: {}", f.name, crate::gmail::sync_error(e));
+                    }
+                    if lost {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -600,7 +633,7 @@ fn deliver(
     account_id: i64,
     id: i64,
     a: MailAccount,
-    store: Store,
+    mut store: Store,
 ) -> Result<DeliveryResult, String> {
     let (json, _) = store
         .delivery(account_id, id)
@@ -636,30 +669,51 @@ fn deliver(
                 id,
                 status: "pending".into(),
                 error,
+                warning: String::new(),
             });
         }
     };
-    let result = gmail::finish_attempt(&store, account_id, id, || {
+    let mut result = gmail::finish_attempt(&store, account_id, id, || {
         smtp::send_with(&transport, &delivery)
     })?;
     if result.status == "sent" {
         // Unlike Gmail, a plain server keeps no copy of what was sent: put one in Sent.
-        let _ = save_sent_copy(&a, &pw, &delivery);
+        result.warning = save_sent_copy(&a, &pw, &delivery, &mut store, account_id);
     }
     Ok(result)
 }
 
-fn save_sent_copy(a: &MailAccount, pw: &str, delivery: &smtp::Delivery) -> Result<(), String> {
-    let raw = smtp::sent_copy(delivery).map_err(|e| e.to_string())?;
+/// Puts the copy in the server's Sent folder. When that fails, and for POP3, which has no folders,
+/// it is kept here. Returns why the server has no copy, if it should have one.
+fn save_sent_copy(
+    a: &MailAccount,
+    pw: &str,
+    delivery: &smtp::Delivery,
+    store: &mut Store,
+    account_id: i64,
+) -> String {
+    let raw = match smtp::sent_copy(delivery) {
+        Ok(raw) => raw,
+        Err(e) => return e.to_string(),
+    };
+    let on_server = match a.incoming {
+        Incoming::Pop3 => None,
+        Incoming::Imap => Some(append_to_sent(a, pw, &raw)),
+    };
+    if let Some(Ok(())) = on_server {
+        return String::new();
+    }
+    let here = batmail_core::import::import_into(store, account_id, &raw, "SENT");
+    let mut problems: Vec<String> = on_server.and_then(Result::err).into_iter().collect();
+    problems.extend(here.err().map(|e| e.to_string()));
+    problems.join("; ")
+}
+
+fn append_to_sent(a: &MailAccount, pw: &str, raw: &[u8]) -> Result<(), String> {
     let mut c = imap::connect_password(&a.imap_host, a.imap_port, a.imap_security, &a.username, pw)
         .map_err(|e| e.to_string())?;
-    let folders = c.list_folders().map_err(|e| e.to_string())?;
-    let sent = folders
-        .iter()
-        .find(|f| f.label == "SENT")
-        .ok_or("brak folderu Wysłane")?;
-    c.append(&sent.name, "\\Seen", &raw)
-        .map_err(|e| e.to_string())?;
+    let sent = c.sent_folder().map_err(|e| e.to_string())?;
+    c.append(&sent, "\\Seen", raw).map_err(|e| e.to_string())?;
     let _ = c.logout();
     Ok(())
 }
@@ -730,6 +784,34 @@ mod tests {
         );
         forget(&d, "jan@wp.pl").unwrap();
         assert!(load(&d).is_empty() && secret::load(&d, "jan@wp.pl").is_none());
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn a_sent_message_is_kept_here_when_the_server_cannot_hold_it() {
+        let d = tmp("sent");
+        let mut store = Store::open(d.join("batmail.sqlite")).unwrap();
+        let mut a = account("jan@wp.pl");
+        a.imap_host = "127.0.0.1".into();
+        a.imap_port = 1; // nothing listens there
+        for (incoming, sent, warned) in [(Incoming::Pop3, 1, false), (Incoming::Imap, 2, true)] {
+            a.incoming = incoming;
+            let id = store.ensure_account("jan@wp.pl", "").unwrap();
+            let draft = Draft {
+                from_email: "jan@wp.pl".into(),
+                to: vec!["a@b.pl".into()],
+                subject: "Oferta".into(),
+                body_text: "t".into(),
+                body_html: "t".into(),
+                ..Default::default()
+            };
+            let delivery = smtp::prepare_with(draft, None).unwrap();
+            let warning = save_sent_copy(&a, "x", &delivery, &mut store, id);
+            assert_eq!(!warning.is_empty(), warned, "{warning}");
+            let rows = store.list_messages(id, "SENT", None, 10).unwrap();
+            assert_eq!(rows.len(), sent);
+        }
+        drop(store);
         std::fs::remove_dir_all(d).ok();
     }
 

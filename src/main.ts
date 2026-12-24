@@ -336,7 +336,7 @@ async function retryQueued(id: number, button: HTMLButtonElement): Promise<void>
   button.disabled = true;
   try {
     const r = await gmail.retry(id);
-    mailStatus(deliveryStatus(r), r.status !== "sent");
+    mailStatus(deliveryStatus(r), r.status !== "sent" || !!r.warning);
   } catch (e) { mailStatus(errorText(e), true); }
   await outboxChanged();
 }
@@ -678,7 +678,7 @@ async function startForward(): Promise<void> {
 function deliveryStatus(result: DeliveryResult): string {
   const key = result.status === "sent" ? "comp.sent" : result.status === "pending" ? "comp.pending"
     : result.status === "failed" ? "comp.failed" : "comp.uncertain";
-  return t(key, { id: result.id, error: result.error });
+  return t(key, { id: result.id, error: result.error }) + (result.warning ? ` ${t("comp.noSentCopy", { e: result.warning })}` : "");
 }
 
 function renderComposeAttachments(): void {
@@ -725,7 +725,7 @@ async function sendMessage(sendAt?: number): Promise<void> {
       void leaveWindow(draftsChanged());
     } else if (result.status === "sent") {
       // Back to the message list; anything else stays open, so the text can be corrected or sent again.
-      mailStatus(deliveryStatus(result));
+      mailStatus(deliveryStatus(result), !!result.warning);
       if (sending === session) $("composer-pane").classList.add("hidden");
       const cleared = keeper.close(sending).then(draftsChanged).catch((e) => mailStatus(errorText(e)));
       void leaveWindow(cleared, parent ? sortingEvent("replied", [parent.id]) : Promise.resolve());
@@ -3899,8 +3899,16 @@ const syncMail = singleFlight(async () => {
     mailStatus(t("mc.new", { n: r.added, time: clock() }));
     await sortingEvent("incoming");
   }
+  if (r.more) getOlderMail();
   return r;
 });
+
+/** The first download of a large mailbox goes on in further checks, each looking for new mail first. */
+let olderMail: ReturnType<typeof setTimeout> | undefined;
+function getOlderMail(): void {
+  clearTimeout(olderMail);
+  olderMail = setTimeout(() => void getNewMail(true), 500);
+}
 
 const clock = () => new Date().toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
 function mailStatus(text: string, bad = false): void {
@@ -3933,7 +3941,11 @@ async function getNewMail(quiet = false): Promise<void> {
     }
     const { added, errors } = summarize(results);
     const big = results.reduce((n, r) => n + (r.too_big ?? 0), 0);
+    // After an error the next periodic check goes on instead.
+    const more = results.some((r) => r.more && !r.error);
+    if (more) getOlderMail();
     if (errors.length) mailStatus(t("mc.error", { msg: errors.join("; ") }), true);
+    else if (more) { /* the progress of the download stays shown */ }
     else if (added > 0 || !quiet) {
       mailStatus([added > 0 ? t("mc.new", { n: added, time: clock() }) : t("mc.none", { time: clock() }), big ? t("mc.tooBig", { n: big }) : ""].filter(Boolean).join(" "));
     }
@@ -4017,10 +4029,12 @@ input("gm-instant").addEventListener("change", () => {
 if (!alone) void mailAccounts.setInstant(instantMail());
 
 let arrivals = 0;
-/** Mail that comes during a check is fetched by one more check after it. */
+/** Mail that comes (or is sent) during a check is fetched by one more check after it. */
 async function mailArrived(): Promise<void> {
   if (++arrivals > 1) return;
   try {
+    // One already running may have passed the folder with the new message.
+    await syncAllMail.running()?.catch(() => undefined);
     for (let seen = 0; seen < arrivals;) {
       seen = arrivals;
       await getNewMail(true);
