@@ -1926,6 +1926,41 @@ fn open_mailbox(dir: &std::path::Path) -> batmail_core::Result<(Store, i64)> {
     Ok((store, account_id))
 }
 
+/// "About StormBOX" in the macOS menu bar.
+#[cfg(target_os = "macos")]
+const ABOUT_MENU: &str = "about-stormbox";
+
+/// The default macOS menu bar, with "About" opening the app's own window (src/about.ts)
+/// instead of the system panel.
+#[cfg(target_os = "macos")]
+fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem};
+    let menu = Menu::default(app)?;
+    // The app menu comes first, and the system "About" is its first item.
+    if let Some(first) = menu.items()?.first().and_then(|i| i.as_submenu()) {
+        let label = format!("About {}", app.package_info().name);
+        let about = MenuItem::with_id(app, ABOUT_MENU, label, true, None::<&str>)?;
+        first.remove_at(0)?;
+        first.insert(&about, 0)?;
+    }
+    Ok(menu)
+}
+
+/// Brings the main window to the front and asks it to show "About".
+#[cfg(target_os = "macos")]
+fn on_menu(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
+    use tauri::Emitter;
+    if event.id() != ABOUT_MENU {
+        return;
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        let _ = app.emit_to("main", "show-about", ());
+    }
+}
+
 /// The demo mailbox is for development builds; `BATMAIL_DEMO=1` or `0` decides otherwise.
 fn demo_wanted() -> bool {
     match std::env::var("BATMAIL_DEMO") {
@@ -1939,6 +1974,8 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_notification::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(app_menu).on_menu_event(on_menu);
     builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
